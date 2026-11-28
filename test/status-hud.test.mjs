@@ -28,17 +28,16 @@ function makeCfg(modOverrides = {}) {
   };
 }
 
-test('computeHudSegments returns ctx and eta when compactGuard & sessionWatchdog are enabled', () => {
+test('computeHudSegments keeps a turn estimate off the capsule', () => {
   const segs = statusPill.computeHudSegments({
     cfg: makeCfg({ compactGuard: true, sessionWatchdog: true }),
     snap: { usedPct: 42, usedTokens: 210000, maxTokens: 500000 },
     watchdog: { estimatedTurnsLeft: 6, stalled: false, spikeDetected: false },
     strings: enStrings,
   });
-  assert.deepEqual(segs.map((s) => s.id), ['ctx', 'eta']);
+  assert.deepEqual(segs.map((s) => s.id), ['ctx']);
   assert.equal(segs[0].text, '42%');
   assert.equal(segs[0].pct, 42);
-  assert.equal(segs[1].text, '≈6 turns');
 });
 
 test('computeHudSegments hides eta when sessionWatchdog module is disabled', () => {
@@ -74,20 +73,20 @@ test('computeHudSegments falls back to brand when all modules are disabled and n
   assert.equal(segs[0].text, enStrings.brandShort);
 });
 
-test('computeHudSegments formats quota warning with observedPct and warn tone', () => {
+test('computeHudSegments keeps observed weekly usage out of the short-window balance', () => {
   const segs = statusPill.computeHudSegments({
     cfg: makeCfg({ compactGuard: false, sessionWatchdog: false, quotaPulse: true }),
     quota: {
       health: 'warn',
-      observed: { observedPct: 87 },
+      observed: { bucket: 'weekly', observedPct: 78, balanceKnown: true },
       localEstimate: { turns5h: 50, turns7d: 120, warn5hRatio: 0.83 },
       limits: { softTurns5h: 60, softTurns7d: 350 },
     },
     strings: enStrings,
   });
   assert.equal(segs.length, 1);
-  assert.equal(segs[0].id, 'quota');
-  assert.equal(segs[0].text, '5h 87%');
+  assert.equal(segs[0].id, 'quota-7d');
+  assert.match(segs[0].text, /Weekly quota 22% remaining/);
   assert.equal(segs[0].tone, 'warn');
 });
 
@@ -150,4 +149,29 @@ test('computeHudSegments omits nov when connected & idle, and surfaces nov warn 
   assert.equal(segsAlert[3].text, 'NOV · ⏳2');
   assert.equal(segsAlert[3].tone, 'warn');
   assert.ok(segsAlert[3].title.includes('agy-NOV'));
+});
+
+test('quota rows distinguish zero, unavailable, rate limit, and a passed reset', () => {
+  const now = Date.parse('2026-11-28T12:00:00Z');
+  const summary = { fetchedAt: now - 60000, groups: [{ id: 'gemini', fiveHour: { remainingPct: 0, resetInMs: 120000 } }] };
+  const rows = statusPill.quotaRows(summary, null, 'Gemini', '', now).rows;
+  assert.equal(rows[0].remaining, 0);
+  assert.equal(rows[1].remaining, null);
+  assert.equal(statusPill.quotaRows(summary, null, 'Gemini', '', now + 60000).rows[0].state, 'waiting');
+  assert.equal(statusPill.quotaRows(summary, null, 'Claude', '', now).rows[0].remaining, null);
+  const limited = statusPill.quotaRows(null, { bucket: 'weekly', rateLimited: true }, '', '', now).rows[1];
+  assert.equal(limited.state, 'limited');
+  assert.equal(limited.remaining, null);
+  assert.equal(statusPill.quotaRows(null, { bucket: '5h', observedPct: 40 }).rows[0].remaining, null);
+});
+
+test('status copy covers the ten built-in locales and preserves placeholders', () => {
+  const locales = ['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de', 'ru', 'pt-BR'];
+  const packs = locales.map((locale) => i18n.getStatusStrings(locale));
+  assert.equal(new Set(packs.map((pack) => pack.title)).size, locales.length);
+  const placeholders = (value) => value?.match(/\{[^}]+\}/g)?.sort() || [];
+  for (const pack of packs) for (const [key, english] of Object.entries(packs[0])) {
+    assert.ok(pack[key]);
+    assert.deepEqual(placeholders(pack[key]), placeholders(english));
+  }
 });

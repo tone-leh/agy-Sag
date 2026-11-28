@@ -18,6 +18,10 @@
     return typeof v === 'number' && Number.isFinite(v);
   }
 
+  function isWindowEstimate(v) {
+    return isFiniteNum(v) && v >= 0 && v <= 1;
+  }
+
   function setLocalTelemetrySnapshot(snap, nowMs = Date.now()) {
     if (!snap || typeof snap !== 'object') {
       localTelemetryCache = null;
@@ -67,7 +71,7 @@
         let used = isFiniteNum(xray.usedTokens) ? xray.usedTokens : null;
         if (frac === null && used !== null) frac = used / max;
         if (used === null && frac !== null) used = Math.round(frac * max);
-        if (frac !== null) {
+        if (isWindowEstimate(frac)) {
           return { source: 'nov-xray', usedFraction: frac, usedTokens: used, maxTokens: max, compactedCount: Number(xray.compactedCount) || 0, compacted: Boolean(xray.compacted) };
         }
       }
@@ -90,8 +94,10 @@
     } else if (frac === null) frac = used / max;
     else if (used === null) used = Math.round(frac * max);
 
+    // Transcript and aggregate counters can exceed the live context window.
+    if (!isWindowEstimate(frac)) return null;
     return {
-      source: snap.dataSource === 'nov-xray' ? 'nov-xray' : 'local-disk',
+      source: 'local-disk',
       usedFraction: frac,
       usedTokens: used,
       maxTokens: max,
@@ -345,10 +351,10 @@
       const sr = hosts[i]?.shadowRoot;
       if (!sr) continue;
       const pctText = sr.getElementById?.('context-percent')?.textContent || '';
-      const pm = pctText.match(/(\d+(?:\.\d+)?)\s*%/);
+      const pm = pctText.match(/(-?\d+(?:\.\d+)?)\s*%/);
       if (!pm) continue;
       const usedFraction = Number(pm[1]) / 100;
-      if (!isFiniteNum(usedFraction)) continue;
+      if (!isWindowEstimate(usedFraction)) continue;
       const tokText = sr.getElementById?.('context-tokens')?.textContent || '';
       const tm = tokText.match(/([\d.]+)\s*([kKmM]?)\s*\/\s*([\d.]+)\s*([kKmM]?)/);
       const parseUnit = (num, u) => {
@@ -554,7 +560,7 @@
     let usedTokens = isFiniteNum(ctx.usedTokens) ? ctx.usedTokens : null;
     if (usedFraction === null && usedTokens !== null) usedFraction = usedTokens / maxTokens;
     if (usedTokens === null && usedFraction !== null) usedTokens = Math.round(usedFraction * maxTokens);
-    if (usedFraction === null) return null;
+    if (usedFraction === null || (payload.connection === 'local-estimate' && !isWindowEstimate(usedFraction))) return null;
 
     const compArr = payload.compactedAtStepIndices || payload.speed?.compactedAtStepIndices || ctx.compactedAtStepIndices;
     const compactedCount = Array.isArray(compArr) ? compArr.length : ctx.compacted ? 1 : 0;
@@ -673,7 +679,7 @@
 
     // 5) Lightweight native active conversation DOM fallback
     const est = estimateFromConversationDom(doc, scopeEl);
-    if (est) {
+    if (est && isWindowEstimate(est.usedFraction)) {
       return attachTelemetry({
         cascadeId,
         streaming,

@@ -1206,6 +1206,7 @@ function compactCorePart(part) {
       const i18nMod = evalUmdModuleInSandbox(part.code);
       code = packStaticJsonConst(code, 'PACKS', i18nMod?.PACKS);
       code = packStaticJsonConst(code, 'SAG_UI_PACKS', i18nMod?.SAG_UI_PACKS);
+      code = packStaticJsonConst(code, 'STATUS_COPY', i18nMod?.STATUS_COPY);
     } catch {}
   }
   return code;

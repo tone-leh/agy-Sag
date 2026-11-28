@@ -614,12 +614,12 @@ test('Settings Hub & Status Pill polish: thought translation mt hides form, zh-C
     const card = doc.querySelector('[data-testid="ag-sg-status-card"]');
     assert.ok(card);
     assert.equal(card.hidden, false);
-    const vh = card.querySelector('.ag-sg-vw .ag-sg-vh');
-    assert.ok(vh);
-    assert.ok(vh.textContent.includes('CTX'));
+    assert.ok(card.querySelector('.ag-sg-vt'));
+    assert.match(card.textContent, /上下文 · 暂无数据/);
+    assert.equal(card.querySelector('.ag-sg-vf'), null);
     assert.equal(card.querySelector('[data-ag-sag-card-metric="nov"]'), null);
     assert.equal(card.textContent.includes('将于 80% 自动压缩'), false);
-    assert.ok(card.textContent.includes('80% 自动压缩'));
+    assert.ok(card.textContent.includes('达到 80% 时压缩'));
 
     // 6. Zero user-facing jargon leaks in SAG_UI_PACKS & nov-synergy metadata
     const i18nMod = require('../packages/core/i18n.js');

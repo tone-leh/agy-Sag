@@ -548,7 +548,7 @@ test('3. Antigravity v2.36.0 dual-composer sidebar isolation, Option+Cmd+/ yield
   const pill = statusPillMod.createStatusPillController({ win, doc });
   pill.sync({ snap: { usedPct: 30, usedTokens: 50000, maxTokens: 200000 } });
   assert.equal(sideFoot.querySelector('[data-testid="ag-sg-status-pill"]'), null);
-  assert.ok(mainFoot.querySelector('[data-testid="ag-sg-status-pill"]'));
+  assert.ok(mainBox.querySelector('[data-testid="ag-sg-status-pill"]'), 'Capsule stays in the main composer, including its separate-row fallback');
   pill.destroy();
 
   const pl = promptLibMod.createPromptLibraryController({ win, doc, enabled: true, autoObserve: false });

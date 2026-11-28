@@ -91,6 +91,8 @@
     // Strip non-quota resource usage phrases so "Context usage: 78%" / "CPU usage: 45%" are never misread as quota
     const src = String(text || '').replace(/\b(?:context|memory|cpu|disk|ram|gpu|battery)\s+usage\b[^.,;\n]*/gi, '');
     // Require quota/usage/limit keyword near percentage so generic percentages like "Build 78%" are ignored
+    const balance = /(?:quota|allowance|额度|配额)\s*(?:remaining|left|剩余|餘額)\s*[:：]?\s*(\d{1,3}(?:\.\d+)?)\s*%|(\d{1,3}(?:\.\d+)?)\s*%\s*(?:remaining|left)\b/i.exec(src);
+    if (balance && Number(balance[1] ?? balance[2]) <= 100) return 100 - Math.round(Number(balance[1] ?? balance[2]));
     const patterns = [
       /\b(?:weekly|7[\s-]?d(?:ay)?|5[\s-]?h(?:our)?|rolling|daily)?\s*(?:quota|usage|limit|allowance|budget)(?:\s+(?:used|usage|consumed|reached|at))?\s*[:\-]?\s*(\d{1,3}(?:\.\d+)?)\s*%/i,
       /(\d{1,3}(?:\.\d+)?)\s*%\s*(?:of\s+)?(?:(?:your|the)\s+)?(?:weekly|7[\s-]?d(?:ay)?|5[\s-]?h(?:our)?|rolling)?\s*(?:quota|usage\s+limit|limit|allowance)/i,
@@ -122,16 +124,13 @@
     );
   }
 
-  function detectBucket(text, resetSeconds) {
+  function detectBucket(text) {
     const src = String(text || '');
-    if (/\b(?:weekly|7[\s-]?d(?:ay)?s?|per\s+week|this\s+week)\b/i.test(src) || /(?:周配额|每周)/.test(src)) {
+    if (/\b(?:weekly|7[\s-]?d(?:ay)?s?|per\s+week|this\s+week)\b/i.test(src) || /(?:周配额|周额度|每周)/.test(src)) {
       return 'weekly';
     }
     if (/\b(?:5[\s-]?h(?:our|r)?s?|rolling\s+window|short[\s-]?term\s+quota)\b/i.test(src) || /(?:5\s*小时|短期配额)/.test(src)) {
       return '5h';
-    }
-    if (typeof resetSeconds === 'number' && Number.isFinite(resetSeconds) && resetSeconds > 5 * 3600) {
-      return 'weekly';
     }
     return 'unknown';
   }
@@ -153,7 +152,7 @@
     const rateLimited = detectRateLimited(cleaned);
     const observedPct = parseObservedPct(cleaned);
     const matched = Boolean(rateLimited || resetSeconds !== null || observedPct !== null);
-    const bucket = matched ? detectBucket(cleaned, resetSeconds) : 'unknown';
+    const bucket = matched ? detectBucket(cleaned) : 'unknown';
 
     return {
       matched,
@@ -161,6 +160,7 @@
       bucket,
       resetSeconds,
       observedPct,
+      balanceKnown: observedPct !== null && /\b(?:used|usage|consumed|remaining|left|of)\b|已用|用量|使用率|消耗|剩余|餘額/i.test(cleaned),
       rawSnippet: matched ? cleaned.slice(0, 160) : '',
     };
   }
@@ -352,6 +352,7 @@
             resetAt: parseOptionalFiniteNumber(parsed.observed.resetAt),
             observedPct: parsedPct !== null ? Math.max(0, Math.min(100, Math.round(parsedPct))) : null,
             observedAt: parseOptionalFiniteNumber(parsed.observed.observedAt),
+            balanceKnown: parsed.observed.balanceKnown === true,
             snippet: typeof parsed.observed.snippet === 'string' ? parsed.observed.snippet.slice(0, 160) : '',
           };
         }
@@ -401,7 +402,7 @@
         if (diffSec <= 0) {
           // Cooldown window has elapsed
           rateLimited = false;
-          resetAt = null;
+          if (observed.bucket === 'unknown' || nowMs - resetAt > OBSERVED_PCT_TTL_MS) resetAt = null;
           remainingSec = 0;
           observedPct = null;
         } else {
@@ -415,7 +416,7 @@
         observedPct = null;
       }
 
-      const hasActiveSignal = Boolean(rateLimited || (resetAt !== null && remainingSec > 0) || observedPct !== null);
+      const hasActiveSignal = Boolean(rateLimited || resetAt !== null || observedPct !== null);
       if (!hasActiveSignal) {
         return {
           rateLimited: false,
@@ -433,6 +434,7 @@
         resetAt,
         remainingSec,
         observedPct,
+        balanceKnown: observed.balanceKnown,
         source: 'observed-ui',
       };
     }
@@ -531,18 +533,20 @@
 
     function applyObservedSignal(signal, nowMs) {
       if (!signal || !signal.matched) return false;
+      const sameBucket = signal.bucket !== 'unknown' && signal.bucket === observed.bucket;
       const resetAt =
         typeof signal.resetSeconds === 'number' && Number.isFinite(signal.resetSeconds) && signal.resetSeconds > 0
           ? nowMs + signal.resetSeconds * 1000
-          : observed.resetAt && observed.resetAt > nowMs
+          : sameBucket && observed.resetAt && observed.resetAt > nowMs
             ? observed.resetAt
             : null;
 
       observed = {
         rateLimited: Boolean(signal.rateLimited),
-        bucket: signal.bucket !== 'unknown' ? signal.bucket : observed.bucket || 'unknown',
+        bucket: signal.bucket,
         resetAt,
-        observedPct: signal.observedPct !== null ? signal.observedPct : signal.rateLimited ? observed.observedPct : null,
+        observedPct: signal.observedPct,
+        balanceKnown: signal.balanceKnown,
         observedAt: nowMs,
         snippet: signal.rawSnippet || '',
       };

@@ -919,6 +919,7 @@ test('9. v1.5 Official local LS RetrieveUserQuotaSummary (real 5h & weekly remai
     doc,
     coexist,
     getLang: () => 'zh-CN',
+    now: () => nowMs,
     getConfig: () => ({
       ...coexist.DEFAULT_CONFIG,
       modules: { ...coexist.DEFAULT_CONFIG.modules, quotaPulse: true },
@@ -937,7 +938,7 @@ test('9. v1.5 Official local LS RetrieveUserQuotaSummary (real 5h & weekly remai
     assert.ok(card && !card.hidden);
     assert.ok(card.textContent.includes('97%'), 'Must display real 5h remaining 97%');
     assert.ok(card.textContent.includes('29%'), 'Must display real weekly remaining 29%');
-    assert.ok(card.textContent.includes('4h55m'), 'Must display 5h reset countdown');
+    assert.ok(/4\s*小时\s*55\s*分钟/.test(card.textContent), 'Must display 5h reset countdown');
     assert.equal(card.textContent.includes('/60'), false, 'Must never display fake turn counts');
     assert.equal(card.querySelector('[data-ag-sg-card-act="export-md"]'), null, 'Card footer must not contain low-frequency Export');
     const claudeTab = card.querySelector('[data-ag-sag-qgroup="claude"]');

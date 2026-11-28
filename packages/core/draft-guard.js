@@ -193,13 +193,13 @@
     let activePaneEl = null;
     let currentCid = '';
     let lastLiveDraftByCid = new Map();
-    let lastTurnCountByCid = new Map();
     let dismissedCids = new Set();
     let saveTimer = null;
     let cidSwitchedAtMs = 0;
     let hydrationTimer = null;
     let boundEditor = null;
     let boundEditorOff = null;
+    let pendingSend = null;
     let barEl = null;
     let msgEl = null;
     let restoreBtn = null;
@@ -434,6 +434,23 @@
       return Math.min(99, count);
     }
 
+    function confirmSend(scope, cid, liveText, turnCount) {
+      if (!pendingSend || pendingSend.cid !== cid || pendingSend.editor !== ctxSrc.findComposerEditor(doc, scope)) return false;
+      if (liveText || isInHydrationGrace() || turnCount <= pendingSend.turnCount) return false;
+      const sentText = pendingSend.text;
+      pendingSend = null;
+      markCurrentSent(cid, sentText);
+      return true;
+    }
+
+    function noteSend(scope, editor) {
+      const text = ctxSrc.readComposerDraft(doc, scope);
+      if (!editor || !text || /^\/(?:compact|clear)(?:\s|$)/i.test(text)) return;
+      const cid = ctxSrc.detectCascadeId(doc, win, scope);
+      pendingSend = { cid, editor, text, turnCount: countUserTurns(scope) };
+      flushNow(cid);
+    }
+
     function flushNow(explicitCid = null) {
       if (saveTimer) {
         clearTimeout(saveTimer);
@@ -450,14 +467,12 @@
       const liveText = ctxSrc.readComposerDraft(doc, scope);
       const prevText = lastLiveDraftByCid.get(cid) || '';
       const turnCount = countUserTurns(scope);
-      const prevTurns = lastTurnCountByCid.get(cid);
-      const streaming = ctxSrc.isTurnStreaming(doc, scope);
+      if (confirmSend(scope, cid, liveText, turnCount)) return null;
 
       if (isSaveableDraft(liveText)) {
         clearHydrationTimer();
         cidSwitchedAtMs = 0;
         lastLiveDraftByCid.set(cid, liveText);
-        lastTurnCountByCid.set(cid, turnCount);
         dismissedCids.delete(cid);
         const saved = saveDraft(storage, cid, liveText, nowFn(), {
           attachmentCount: countComposerAttachments(scope),
@@ -467,25 +482,13 @@
       }
 
       if (isInHydrationGrace()) {
-        lastTurnCountByCid.set(cid, turnCount);
         return null;
       }
 
-      // If editor cleared because user sent the message (streaming started or turn count increased), clear stored draft
-      const sentDetected =
-        !liveText &&
-        (streaming || (prevTurns !== undefined && turnCount > prevTurns)) &&
-        prevText.length > 0;
-      if (sentDetected) {
-        clearDraft(storage, cid);
-        lastLiveDraftByCid.delete(cid);
-        dismissedCids.delete(cid);
-      } else if (!liveText && prevText.length > 0 && !streaming) {
-        // User manually deleted their own live text while staying in the same session
+      if (!liveText && prevText && pendingSend?.cid !== cid) {
         clearDraft(storage, cid);
         lastLiveDraftByCid.delete(cid);
       }
-      lastTurnCountByCid.set(cid, turnCount);
       return null;
     }
 
@@ -621,6 +624,7 @@
           enterHydrationGrace(prevCid);
         }
         const txt = ctxSrc.readComposerDraft(doc, getScope());
+        if (txt && pendingSend?.text !== txt) pendingSend = null;
         if (txt) {
           clearHydrationTimer();
           cidSwitchedAtMs = 0;
@@ -639,10 +643,7 @@
           return;
         }
         if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
-          // User submitted prompt via Enter -> record into sent history & clear cached draft
-          const cid = ctxSrc.detectCascadeId(doc, win, getScope());
-          const liveText = ctxSrc.readComposerDraft(doc, getScope());
-          markCurrentSent(cid, liveText);
+          if (!ev.defaultPrevented) noteSend(getScope(), ed);
         }
       };
       ed.addEventListener('input', onInput);
@@ -751,26 +752,17 @@
       }
       const liveText = ctxSrc.readComposerDraft(doc, scope);
       const turnCount = countUserTurns(scope);
-      const prevTurns = lastTurnCountByCid.get(cid);
-      const streaming = ctxSrc.isTurnStreaming(doc, scope);
+      if (cid !== prevCid) pendingSend = null;
+      confirmSend(scope, cid, liveText, turnCount);
 
       if (isSaveableDraft(liveText)) {
         clearHydrationTimer();
         cidSwitchedAtMs = 0;
         lastLiveDraftByCid.set(cid, liveText);
-        lastTurnCountByCid.set(cid, turnCount);
         saveDraft(storage, cid, liveText, nowFn(), {
           attachmentCount: countComposerAttachments(scope),
         });
-      } else if (
-        !liveText &&
-        !isInHydrationGrace() &&
-        cid === prevCid &&
-        (streaming || (prevTurns !== undefined && turnCount > prevTurns))
-      ) {
-        markCurrentSent(cid);
       }
-      lastTurnCountByCid.set(cid, turnCount);
       renderBar();
     }
 
@@ -785,6 +777,7 @@
       const rootPane = ctxSrc.findPaneRootForNode(ev.target, doc);
       if (rootPane && rootPane !== activePaneEl) {
         flushNow();
+        pendingSend = null;
         activePaneEl = rootPane;
         sync();
       }
@@ -795,8 +788,10 @@
       const btn = ev.target.closest?.(
         '[data-testid="input-send-button"], [data-testid="send-button"], button[type="submit"]'
       );
-      if (!btn || ctxSrc?.isSidebarOrAuxiliaryNode?.(btn)) return;
-      markCurrentSent();
+      const scope = getScope();
+      const box = findBarAnchor(scope);
+      if (ev.defaultPrevented || !btn || btn.disabled || btn.getAttribute?.('aria-disabled') === 'true' || !box?.contains?.(btn)) return;
+      noteSend(scope, ctxSrc.findComposerEditor(doc, scope));
     };
 
     addL(doc, 'pointerdown', onPaneFocus, true);
@@ -813,6 +808,7 @@
       if (destroyed) return;
       enabled = Boolean(v);
       if (!enabled) {
+        pendingSend = null;
         if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
         clearHydrationTimer();
         cidSwitchedAtMs = 0;
@@ -837,7 +833,6 @@
       barEl = msgEl = restoreBtn = discardBtn = createdStyleEl = null;
       activePaneEl = null;
       lastLiveDraftByCid.clear();
-      lastTurnCountByCid.clear();
       dismissedCids.clear();
     }
 

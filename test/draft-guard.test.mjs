@@ -185,9 +185,17 @@ test('DraftGuard controller: auto-saves unsent draft, recovers after reload with
   assert.equal(bar.hidden, true);
   assert.equal(restoredEvents.length, 1);
 
-  // Simulate pressing Enter to submit -> clears saved draft so it won't falsely prompt again
   dom2.ta.dispatchEvent({ type: 'keydown', key: 'Enter', shiftKey: false, isComposing: false });
-  assert.equal(draftMod.loadDraft(storage, cid, now + 6000), null, 'Submitting prompt must clear stored draft');
+  assert.equal(draftMod.loadDraft(storage, cid, now + 6000)?.text, draftText, 'Enter alone must retain the draft');
+  dom2.ta.value = '';
+  guard2.draftGuard.sync();
+  assert.equal(draftMod.loadDraft(storage, cid, now + 6000)?.text, draftText, 'An empty editor alone must retain the draft');
+  const sent = dom2.doc.createElement('div');
+  sent.setAttribute('data-testid', 'user-message-bubble');
+  sent.textContent = draftText;
+  dom2.conv.appendChild(sent);
+  guard2.draftGuard.sync();
+  assert.equal(draftMod.loadDraft(storage, cid, now + 6000), null, 'A new user turn confirms that the draft was sent');
 
   // Toggle module off via updateConfig
   guard2.updateConfig({ modules: { ...guard2.getConfig().modules, draftGuard: false } });

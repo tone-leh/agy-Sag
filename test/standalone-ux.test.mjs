@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const core = require('../packages/core/index.js');
+const ctxSrc = require('../packages/core/context-source.js');
 const statusPill = require('../packages/core/status-pill.js');
 const prismBridge = require('../packages/core/prism-bridge.js');
 
@@ -283,4 +284,142 @@ test('Combined user (WITH Obsidian Prism Pulse bar): embeds directly inside Pris
   assert.equal(doc.querySelectorAll('[data-ag-sg-owned="1"]').length, 0);
   assert.equal(pulseSr.querySelector(`[data-testid="${statusPill.PRISM_SEC_TESTID}"]`), null, 'destroy() must clean Shadow DOM section');
   assert.equal(pulseSr.getElementById(statusPill.PRISM_STYLE_ID), null, 'destroy() must clean Shadow DOM style');
+});
+
+test('Composer measures native controls inside a full-width group and recovers from narrow mode', () => {
+  const { doc, footer } = createHostDom();
+  const rect = (left, right, top = 814, height = 32) => ({ left, right, width: right - left, top, bottom: top + height, height });
+  const [left, right] = footer.children;
+  const model = doc.createElement('button');
+  model.setAttribute('data-testid', 'model-selector-trigger');
+  model.textContent = 'Gemini 4 Hydrogen';
+  left.appendChild(model);
+  const send = doc.createElement('button');
+  right.appendChild(send);
+  let rightEdge = 1034;
+  let sendLeft = 944;
+  footer.getBoundingClientRect = () => rect(279, rightEdge);
+  left.getBoundingClientRect = () => rect(283, rightEdge);
+  model.getBoundingClientRect = () => rect(283, 450);
+  right.getBoundingClientRect = send.getBoundingClientRect = () => rect(sendLeft, rightEdge);
+  const win = { document: doc, innerWidth: 1400, innerHeight: 900 };
+  const ctl = statusPill.createStatusPillController({
+    win, doc,
+    getConfig: () => ({ modules: { compactGuard: true, quotaPulse: true } }),
+  });
+  try {
+    const pill = doc.querySelector('[data-testid="ag-sg-status-pill"]');
+    const wrap = pill.parentElement;
+    wrap.style = {};
+    wrap.getBoundingClientRect = () => {
+      const space = wrap.getAttribute('data-overlay') === '1';
+      const width = space ? [300, 180, 24][Number(pill.getAttribute('data-compact'))] : 24;
+      const x = 275 + (Number.parseFloat(wrap.style.left) || 0);
+      return rect(x, x + width, 770 + (Number.parseFloat(wrap.style.top) || 0), 24);
+    };
+    // A squeezed button box must never be used to determine a layout tier.
+    pill.getBoundingClientRect = () => rect(1010, 1034, 846, 24);
+    ctl.sync({
+      snap: { usedPct: 7 },
+      quotaSummary: { groups: [{ id: 'gemini', fiveHour: { remainingPct: 67 }, weekly: { remainingPct: 22 } }] },
+    });
+    for (const [edge, expected, inFooter] of [[944, '0', true], [650, '1', true], [500, '2', true], [470, '2', false], [944, '0', true]]) {
+      sendLeft = edge;
+      rightEdge = edge + 90;
+      ctl.sync();
+      assert.equal(pill.getAttribute('data-compact'), expected);
+      assert.equal(wrap.parentElement, inFooter ? footer : footer.parentElement);
+      assert.equal(wrap.getAttribute('data-row'), inFooter ? null : '1');
+      if (inFooter) {
+        assert.deepEqual(footer.children, [left, wrap, right]);
+        const box = wrap.getBoundingClientRect();
+        assert.equal(box.top, 818);
+        assert.ok(box.left >= 454);
+        assert.ok(box.right <= sendLeft - 4);
+      }
+    }
+    assert.match(pill.textContent, /5 小时额度 剩余 67%上下文已用 7%/);
+    assert.match(pill.textContent, /每周额度 剩余 22%/);
+  } finally {
+    ctl.destroy();
+  }
+});
+
+test('An out-of-range estimate cannot replace live context with a false overflow', async () => {
+  const { doc } = createHostDom();
+  const view = doc.querySelector('[data-testid="conversation-view"]');
+  const cascadeId = view.getAttribute('data-cascade-id');
+  let connection = 'live';
+  let usedFraction = 0.078125;
+  const win = {
+    document: doc,
+    agPulseHost: { getMetrics: async () => ({ connection, context: { usedFraction } }) },
+  };
+  const guard = core.mountSag({ win, doc, autoPoll: false, autoObserve: false });
+  try {
+    await guard.evaluateNow();
+    const pill = doc.querySelector('[data-testid="ag-sg-status-pill"]');
+    const card = doc.querySelector('[data-testid="ag-sg-status-card"]');
+    pill.click();
+    assert.match(pill.textContent, /上下文已用 8%/);
+    assert.match(card.textContent, /40K \/ 512K/);
+    pill.click();
+
+    connection = 'local-estimate';
+    usedFraction = 9.07;
+    ctxSrc.setLocalTelemetrySnapshot({
+      dataSource: 'local-disk', session: { cascadeId, usedTokens: 4643840, maxTokens: 512000 },
+    });
+    await guard.evaluateNow();
+    assert.equal(guard.getDebugState().compactGuard.lastSnapshot?.source, 'dom-est');
+
+    view.querySelector('[data-testid="user-message-bubble"]').textContent = 'x'.repeat(15000000);
+    await guard.evaluateNow();
+    assert.equal(guard.getDebugState().compactGuard.lastSnapshot, null);
+    assert.equal(pill.getAttribute('data-tone'), 'idle');
+    assert.doesNotMatch(pill.textContent, /907%/);
+    assert.equal(doc.querySelector('.ag-sg-banner'), null);
+    pill.click();
+    assert.match(card.textContent, /上下文 · 暂无数据/);
+
+    connection = 'live';
+    usedFraction = 1.06;
+    await guard.evaluateNow();
+    assert.equal(guard.getDebugState().compactGuard.lastSnapshot?.usedPct, 106);
+    assert.equal(pill.getAttribute('data-tone'), 'danger');
+    assert.match(pill.textContent, /上下文已用 >100%/);
+    assert.match(card.textContent, /上下文已用 >100%/);
+
+    usedFraction = 0.078125;
+    await guard.evaluateNow();
+    assert.match(pill.textContent, /上下文已用 8%/);
+    assert.equal(pill.getAttribute('data-tone'), 'ok');
+  } finally {
+    ctxSrc.setLocalTelemetrySnapshot(null);
+    guard.destroy();
+  }
+});
+
+test('Draft actions wait for a choice', () => {
+  const { doc } = createHostDom();
+  const win = { document: doc };
+  const actions = [];
+  const ctl = statusPill.createStatusPillController({ win, doc, onCleanRestart: (choice) => actions.push(choice) });
+  try {
+    const card = doc.querySelector('[data-testid="ag-sg-status-card"]');
+    const composer = doc.querySelector('textarea');
+    composer.value = 'unsent draft';
+    ctl.open();
+    const restart = card.querySelector('[data-ag-sg-card-act="clean-restart"]');
+    restart.click();
+    assert.equal(actions.length, 0);
+    card.querySelectorAll('button').find((button) => button.textContent === '取消').click();
+    assert.equal(composer.value, 'unsent draft');
+    restart.click();
+    card.querySelectorAll('button').find((button) => button.textContent === '附上草稿文字').click();
+    assert.equal(actions[0].draftMode, 'append');
+    assert.equal(composer.value, 'unsent draft');
+  } finally {
+    ctl.destroy();
+  }
 });

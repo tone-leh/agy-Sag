@@ -173,12 +173,13 @@ test('Phase 9: sessionWatchdog records lastTurnElapsedSec on stream completion &
       snap: { usedPct: 48, usedTokens: 96000, maxTokens: 200000 },
       watchdog: done,
       quota: { health: 'warm', localEstimate: { turns5h: 30 }, limits: { softTurns5h: 60 } },
+      quotaSummary: { groups: [{ id: 'gemini', fiveHour: { remainingPct: 68 } }] },
     });
     sp.open();
 
     const lens = doc.querySelector('[data-testid="ag-sag-ctx-lens"]');
     assert.ok(lens, 'Context breakdown lens must render inside quick card');
-    assert.ok(doc.querySelector('.ag-sg-card-meta').textContent.includes('16s'), 'Elapsed turn timing must display in card header');
+    assert.ok(doc.querySelector('.ag-sg-card-meta').textContent.includes('16s'), 'Elapsed turn timing must remain available in usage details');
     assert.ok(doc.querySelector('.ag-sag-quota-bar-fill'), 'Quota progress bar must render');
 
     const jumpBtn = doc.querySelector('[data-ag-sag-jump-turn="1"]');

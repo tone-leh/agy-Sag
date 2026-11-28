@@ -255,6 +255,7 @@
 
       if (pending.brief) {
         const ok = writeEditor(pending.brief);
+        if (!ok) savePendingClear(storage, pending, pending.createdAtMs);
         if (ok && typeof options.onCleanRestartApplied === 'function') {
           try { options.onCleanRestartApplied(pending); } catch {}
         }
@@ -282,13 +283,12 @@
       applyTimer?.unref?.();
     }
 
-    function triggerCleanClear({ mode = 'keep', focus = '' } = {}) {
-      if (destroyed || !doc) return { ok: false, reason: 'destroyed' };
-      if (ctxSrc.isTurnStreaming(doc)) {
+    function triggerCleanClear({ mode = 'keep', focus = '', draftMode, scope = ctxSrc.resolveActivePaneScope?.(doc) || doc } = {}) {
+      if (destroyed || !doc || scope?.isConnected === false) return { ok: false, reason: 'destroyed' };
+      if (ctxSrc.isTurnStreaming(doc, scope)) {
         return { ok: false, reason: 'streaming' };
       }
 
-      const scope = ctxSrc.resolveActivePaneScope ? ctxSrc.resolveActivePaneScope(doc) : doc;
       const fromCid = ctxSrc.detectCascadeId(doc, win, scope);
       const projectId = extractProjectId(win);
       let brief = '';
@@ -299,15 +299,25 @@
         brief = buildCleanRestartBrief({ turns, bookmarks: bm, focus, strings: S() });
       }
 
-      // Clear any saved draft on the old session (e.g. "/clear") so it won't re-prompt
-      draftMod?.clearDraft?.(storage, fromCid);
-      clearEditor();
-
-      if (brief) {
-        savePendingClear(storage, { mode, fromCascadeId: fromCid, projectId, brief }, nowFn());
+      const trigger = findNewConversationTrigger(doc, win);
+      if (!trigger?.el && !options.onNavigateNewConversation && !win?.location?.assign) {
+        return { ok: false, reason: 'no-new-trigger' };
+      }
+      if (draftMode) {
+        const draft = ctxSrc.readComposerDraft(doc, scope);
+        if (draft && !draftMod?.saveDraft?.(storage, fromCid, draft, nowFn())) {
+          return { ok: false, reason: 'draft-not-saved' };
+        }
+        if (draft && draftMode === 'append') brief = [brief, draft].filter(Boolean).join('\n\n');
+      }
+      if (brief && !savePendingClear(storage, { mode, fromCascadeId: fromCid, projectId, brief }, nowFn())) {
+        return { ok: false, reason: 'handoff-not-saved' };
+      }
+      if (!draftMode) {
+        draftMod?.clearDraft?.(storage, fromCid);
+        clearEditor();
       }
 
-      const trigger = findNewConversationTrigger(doc, win);
       if (typeof options.onNavigateNewConversation === 'function') {
         options.onNavigateNewConversation({ mode, fromCascadeId: fromCid, projectId, brief, triggerKind: trigger?.kind || 'callback' });
       } else if (trigger?.el && typeof trigger.el.click === 'function') {

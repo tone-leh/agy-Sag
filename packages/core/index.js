@@ -810,7 +810,12 @@
           getLang: options.getLang,
           getConfig: () => compactGuard.getConfig(),
           onUpdateConfig: (patch) => api.updateConfig(patch),
-          onCompactNow: () => compactGuard.insertCompact({ submit: true }),
+          now: options.now,
+          onCompactNow: ({ editor }) => {
+            if (!editor) return { ok: false };
+            editor.focus?.({ preventScroll: true });
+            return compactGuard.insertCompact({ submit: true });
+          },
           onCleanRestart: (opts) => cleanSlate?.triggerCleanClear?.(opts),
           onRequestQuotaRefresh: () => refreshQuotaSummary(),
           onOpenVault: openVault,

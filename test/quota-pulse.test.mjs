@@ -101,6 +101,10 @@ test('QuotaPulse: parseQuotaSignalsFromText accurately parses reset countdowns, 
   assert.equal(p1.rateLimited, false);
   assert.equal(p1.bucket, 'weekly');
   assert.equal(p1.observedPct, 78);
+  assert.equal(p1.balanceKnown, false);
+  const balance = quotaPulse.parseQuotaSignalsFromText('Weekly quota remaining: 22%');
+  assert.equal(balance.observedPct, 78);
+  assert.equal(balance.balanceKnown, true);
 
   const p2 = quotaPulse.parseQuotaSignalsFromText('5h quota 62%');
   assert.equal(p2.matched, true);
@@ -274,7 +278,9 @@ test('QuotaPulse: scanDomForSignals ignores owned nodes, observes host alerts, e
   fakeNow += 2701 * 1000;
   summary = ctl.getSummary();
   assert.equal(summary.observed.rateLimited, false);
-  assert.equal(summary.observed.source, 'none');
+  assert.equal(summary.observed.source, 'observed-ui');
+  assert.equal(summary.observed.remainingSec, 0);
+  assert.equal(summary.observed.observedPct, null);
   assert.equal(summary.health, 'ok');
   assert.equal(summary.adviceKey, 'none');
 

@@ -19,18 +19,13 @@
   const PRISM_SEC_TESTID = 'ag-sg-pv-sec';
   const PRISM_STYLE_ID = 'ag-sg-pv-style';
 
-  const QUOTA_TONE_MAP = Object.freeze({
-    ok: 'ok',
-    warm: 'warm',
-    warn: 'warn',
-    limited: 'danger',
-  });
-
   function resolveDep(globalKey, relPath) {
     if (globalRoot && globalRoot[globalKey]) return globalRoot[globalKey];
     if (typeof require === 'function') return require(relPath);
     return null;
   }
+
+  const contextPctLabel = (pct) => pct > 100 ? '>100' : pct;
 
   function computeTone(snap, cfg, watchdog) {
     if (watchdog?.stalled && !watchdog?.stallDismissed) return 'warn';
@@ -67,42 +62,52 @@
     return null;
   }
 
-  function computeQuotaPct(quota) {
-    if (!quota) return 0;
-    const obsPct = quota.observed?.observedPct;
-    if (typeof obsPct === 'number' && Number.isFinite(obsPct)) return Math.max(0, Math.round(obsPct));
-    const ratio = Number(quota.localEstimate?.warn5hRatio) || 0;
-    return Math.max(0, Math.round(ratio * 100));
+  function pickActiveQuotaGroup(groups, modelText) {
+    const model = String(modelText || '');
+    const id = /argon/i.test(model) ? 'argon'
+      : /claude|anthropic|sonnet|opus|haiku|gpt|openai/i.test(model) ? 'claude'
+      : /gemini|google/i.test(model) ? 'gemini' : '';
+    return id ? groups.find((group) => group.id === id) || null : groups.find((group) => group.id === 'gemini') || groups[0] || null;
   }
 
-  function pickActiveQuotaGroup(groups, modelText = '', selectedId = '') {
-    if (!Array.isArray(groups) || groups.length === 0) return null;
-    if (selectedId) {
-      const hit = groups.find((g) => g && (g.id === selectedId || g.shortName === selectedId));
-      if (hit) return hit;
-    }
-    const ml = String(modelText || '').toLowerCase();
-    if (/argon/i.test(ml)) {
-      const a = groups.find((g) => g && g.id === 'argon');
-      if (a) return a;
-    }
-    if (/claude|anthropic|sonnet|opus|haiku|gpt|openai/i.test(ml)) {
-      const c = groups.find((g) => g && g.id === 'claude');
-      if (c) return c;
-    }
-    return groups.find((g) => g && g.id === 'gemini') || groups[0] || null;
+  function quotaRows(summary, observed, model, selectedId = '', now = Date.now()) {
+    const groups = Array.isArray(summary?.groups) ? summary.groups.filter(Boolean) : [];
+    const group = groups.find((item) => item.id === selectedId) || pickActiveQuotaGroup(groups, model);
+    const fetchedAt = Number(summary?.fetchedAt) || 0;
+    const rows = ['5h', 'weekly'].map((window) => {
+      const bucket = window === '5h' ? group?.fiveHour : group?.weekly;
+      if (bucket) {
+        const remaining = bucket.remainingPct ?? (Number.isFinite(bucket.remainingFraction) ? bucket.remainingFraction * 100 : null);
+        const resetAt = Date.parse(bucket.resetAt || '') || (fetchedAt && bucket.resetInMs > 0 ? fetchedAt + bucket.resetInMs : 0);
+        const waiting = resetAt > 0 && resetAt <= now;
+        return {
+          window, source: 'host', updatedAt: fetchedAt, resetAt,
+          remaining: !waiting && Number.isFinite(remaining) ? Math.max(0, Math.min(100, Math.round(remaining))) : null,
+          state: waiting ? 'waiting' : '',
+        };
+      }
+      if (!groups.length && observed?.bucket === window) {
+        const resetAt = observed.resetAt || 0;
+        const waiting = resetAt > 0 && resetAt <= now;
+        const remaining = observed.balanceKnown ? observed.observedPct : null;
+        return {
+          window, source: 'observed', resetAt,
+          remaining: !waiting && Number.isFinite(remaining) ? 100 - remaining : null,
+          state: waiting ? 'waiting' : observed.rateLimited ? 'limited' : '',
+        };
+      }
+      return { window, remaining: null };
+    });
+    return { groups, group, rows };
   }
 
-  function formatResetDurationMs(ms) {
-    const val = Number(ms);
-    if (!Number.isFinite(val) || val <= 0) return '';
-    const s = Math.max(1, Math.round(val / 1000));
-    const d = Math.floor(s / 86400);
-    const h = Math.floor((s % 86400) / 3600);
-    const m = Math.floor((s % 3600) / 60);
-    if (d > 0) return h > 0 ? `${d}d${h}h` : `${d}d`;
-    if (h > 0) return m > 0 ? `${h}h${m}m` : `${h}h`;
-    return `${Math.max(1, m)}m`;
+  function formatTime(ms, lang) {
+    const minutes = Math.ceil(ms / 60000);
+    const units = minutes >= 1440 ? [[1440, 'day'], [60, 'hour']] : [[60, 'hour'], [1, 'minute']];
+    return units.map(([size, unit], i) => {
+      const n = Math.floor((i ? minutes % units[0][0] : minutes) / size);
+      return n ? new Intl.NumberFormat(lang, { style: 'unit', unit, unitDisplay: 'short' }).format(n) : '';
+    }).filter(Boolean).join(' ');
   }
 
   function remainingTone(pct) {
@@ -124,6 +129,8 @@
     nov = null,
     strings = {},
     sagStrings = null,
+    statusStrings = null,
+    now = Date.now(),
     formatTokens = null,
   } = {}) {
     const mods = cfg?.modules || {};
@@ -135,10 +142,12 @@
       const fmt = typeof formatTokens === 'function' ? formatTokens : (n) => String(n ?? '—');
       const used = fmt(snap.usedTokens);
       const max = fmt(snap.maxTokens);
-      const ctxTitle = `${strings.cardContextLabel || 'Context'}: ${snap.usedPct}% (${used} / ${max})`;
+      const labelPct = contextPctLabel(snap.usedPct);
+      const ctxTitle = `${strings.cardContextLabel || 'Context'}: ${labelPct}% (${used} / ${max})`;
       segs.push({
         id: 'ctx',
-        text: `${snap.usedPct}%`,
+        text: `${labelPct}%`,
+        label: statusStrings ? formatTpl(statusStrings.context, { pct: labelPct }) : ctxTitle,
         tone: computeTone(snap, cfg, watchdog),
         title: ctxTitle,
         pct,
@@ -156,58 +165,21 @@
           tone: 'warn',
           title: text,
         });
-      } else if (Number(watchdog.estimatedTurnsLeft) > 0) {
-        const turns = Number(watchdog.estimatedTurnsLeft);
-        const text = formatTpl(strings.hudEtaShort || '≈{n} turns', { n: turns });
-        let title = formatTpl(strings.pillBurnEta || '· ~{turns} turns left', { turns }).replace(/^[·\s]+/, '');
-        if (watchdog.spikeDetected && Number(watchdog.lastDeltaPct) > 0) {
-          title += ` ${formatTpl(strings.pillSpikeHint || '· +{delta}%', { delta: watchdog.lastDeltaPct })}`;
-        }
-        segs.push({
-          id: 'eta',
-          text,
-          tone: watchdog.spikeDetected ? 'warm' : 'idle',
-          title,
-        });
       }
     }
 
-    // 3. quota segment — prefer official local LS remaining % over local estimate
-    const liveGroups = Array.isArray(quotaSummary?.groups) ? quotaSummary.groups : [];
-    const activeGroup = mods.quotaPulse ? pickActiveQuotaGroup(liveGroups, activeModel) : null;
-    if (activeGroup && (activeGroup.fiveHour || activeGroup.weekly)) {
-      const b5 = activeGroup.fiveHour;
-      const bw = activeGroup.weekly;
-      const mainBucket = b5 || bw;
-      const remPct = Math.max(0, Math.min(100, Math.round(Number(mainBucket.remainingPct ?? (Number(mainBucket.remainingFraction) * 100)) || 0)));
-      const minPct = Math.min(
-        b5 ? Number(b5.remainingPct ?? 100) : 100,
-        bw ? Number(bw.remainingPct ?? 100) : 100
-      );
-      const parts = [activeGroup.shortName || activeGroup.displayName];
-      if (b5) parts.push(`5h ${b5.remainingPct}%${b5.resetInMs > 0 ? ` (${formatResetDurationMs(b5.resetInMs)})` : ''}`);
-      if (bw) parts.push(`7d ${bw.remainingPct}%${bw.resetInMs > 0 ? ` (${formatResetDurationMs(bw.resetInMs)})` : ''}`);
-      segs.push({
-        id: 'quota',
-        text: `${b5 ? '5h' : '7d'} ${remPct}%`,
-        tone: remainingTone(minPct),
-        title: parts.join(' · '),
-      });
-    } else if (mods.quotaPulse && quota) {
-      const qPct = computeQuotaPct(quota);
-      const turns5h = Number(quota.localEstimate?.turns5h) || 0;
-      const soft5h = Number(quota.limits?.softTurns5h) || 60;
-      const turns7d = Number(quota.localEstimate?.turns7d) || 0;
-      const soft7d = Number(quota.limits?.softTurns7d) || 350;
-      if (quota.observed?.rateLimited || quota.observed?.observedPct !== null || turns5h > 0) {
+    if (mods.quotaPulse) {
+      const { rows } = quotaRows(quotaSummary, quota?.observed, activeModel, '', now);
+      for (const row of rows) {
+        if (row.state !== 'limited' && row.remaining === null) continue;
+        const weekly = row.window === 'weekly';
+        const label = weekly ? statusStrings?.week || 'Weekly quota' : statusStrings?.five || '5-hour quota';
+        const value = row.state === 'limited' ? statusStrings?.limited || 'Limit reached'
+          : formatTpl(statusStrings?.remain || '{pct}% remaining', { pct: row.remaining });
+        const title = [label, value, row.source === 'observed' ? statusStrings?.observed : ''].filter(Boolean).join(' · ');
         segs.push({
-          id: 'quota',
-          text: `5h ${qPct}%`,
-          tone: QUOTA_TONE_MAP[quota.health] || 'ok',
-          title: formatTpl(
-            strings.hudQuotaTitle || 'Quota Pulse · 5h {turns5h}/{soft5h} · 7d {turns7d}/{soft7d}',
-            { turns5h, soft5h, turns7d, soft7d }
-          ),
+          id: weekly ? 'quota-7d' : 'quota', text: `${label} ${value}`, title,
+          tone: row.state === 'limited' ? 'danger' : remainingTone(row.remaining),
         });
       }
     }
@@ -310,22 +282,13 @@
     return segs;
   }
 
-  // Scoped Shadow DOM styles that inherit Obsidian Prism's exact light/dark variables (--f, --mu, --d, --ct, --sl, --ac)
   const PRISM_SHADOW_CSS =
     '#context-card[data-ag-pulse-vial-mode="vial"] .ag-sg-pv-sec{grid-column:2;}' +
-    '.ag-sg-pv-sec{margin-top:8px;padding-top:8px;border-top:1px solid var(--d,rgba(148,163,184,.18));display:flex;flex-direction:column;gap:6px;}' +
-    '.ag-sg-pv-head{display:flex;align-items:center;justify-content:space-between;gap:8px;}' +
-    '.ag-sg-pv-title-wrap{display:inline-flex;align-items:center;gap:6px;min-width:0;}' +
-    '.ag-sg-pv-title{font-size:11px;font-weight:600;color:var(--f,#eef1f7);white-space:nowrap;}' +
-    '.ag-sg-pv-bm{appearance:none;border:0;padding:0 5px;height:18px;border-radius:999px;background:rgba(245,158,11,.14);color:#d97706;font:600 10px/18px inherit;cursor:pointer;white-space:nowrap;}' +
-    '.ag-sg-pv-bm:hover{filter:brightness(1.08);}' +
-    '.ag-sg-pv-act{appearance:none;height:20px;padding:0 8px;border-radius:999px;border:1px solid var(--b,rgba(148,163,184,.26));background:var(--ct,rgba(148,163,184,.12));color:var(--ch,var(--f,#eef1f7));font:500 10.5px/18px inherit;cursor:pointer;white-space:nowrap;transition:background 130ms ease,color 130ms ease,border-color 130ms ease;}' +
-    '.ag-sg-pv-act:hover{background:var(--hv,rgba(148,163,184,.22));color:var(--f,#eef1f7);border-color:var(--ac,#3186ff);}' +
-    '.ag-sg-pv-hud{display:flex;flex-wrap:wrap;gap:4px;}' +
-    '.ag-sg-pv-chip{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:999px;background:var(--ct,rgba(148,163,184,.14));color:var(--mu,#94a3b8);font:500 10.5px/18px inherit;font-variant-numeric:tabular-nums;white-space:nowrap;}' +
-    '.ag-sg-pv-chip[data-tone="warn"]{color:#d97706;}.ag-sg-pv-chip[data-tone="danger"]{color:#ef4444;}.ag-sg-pv-chip[data-tone="ok"]{color:#10b981;}.ag-sg-pv-chip[data-tone="accent"]{color:var(--ac,#3186ff);}' +
-    '.ag-sg-pv-link{appearance:none;border:0;padding:0;background:transparent;color:var(--ac,#3186ff);font:500 10.5px/1.3 inherit;align-self:flex-end;cursor:pointer;}' +
-    '.ag-sg-pv-link:hover{text-decoration:underline;}';
+    '.ag-sg-pv-sec{padding-top:8px;border-top:1px solid var(--d);display:grid;gap:6px;color:var(--f);font-size:11px;}' +
+    '.ag-sg-pv-head,.ag-sg-pv-title-wrap,.ag-sg-pv-hud,.ag-sg-card-choice{display:flex;align-items:center;flex-wrap:wrap;gap:4px;}' +
+    '.ag-sg-pv-head{justify-content:space-between;}.ag-sg-pv-title{font-weight:600;}' +
+    '.ag-sg-pv-act,.ag-sg-pv-link,.ag-sg-pv-bm,.ag-sg-card-choice button{border:1px solid var(--d);border-radius:6px;padding:2px 6px;background:var(--ct);color:inherit;font:inherit;cursor:pointer;}' +
+    '.ag-sg-pv-chip{color:var(--mu);}.ag-sg-card-choice>div{flex-basis:100%;}';
 
   function createStatusPillController(options = {}) {
     const win = options.win || globalRoot;
@@ -340,7 +303,6 @@
     let activePaneEl = null;
     let wrapEl = null;
     let pillBtn = null;
-    let dotEl = null;
     let segsEl = null;
     let cardEl = null;
     let createdStyleEl = null;
@@ -348,23 +310,17 @@
     let lastSegments = [];
     let lastBreakdownCache = null;
     let selectedQuotaGroupId = '';
-    let lastState = {
-      snap: null,
-      watchdog: null,
-      bookmarkCount: 0,
-      hasDraft: false,
-      queue: null,
-      quota: null,
-      quotaSummary: null,
-      autoAccept: null,
-      nov: null,
-      synergyConnected: false,
-    };
+    let footerHost, resizeObserver, resetTimer, choiceEl;
+    let cardSignature = '';
+    let previousLiquid = null;
+    let lastState = {};
     const listeners = [];
 
     const getConfig = () => (typeof options.getConfig === 'function' ? options.getConfig() : coexist.DEFAULT_CONFIG);
     const getLang = () => (typeof options.getLang === 'function' ? i18n.normalizeLang(options.getLang()) : i18n.detectLang(doc, win));
     const S = () => i18n.getStrings(getLang());
+    const A = () => i18n.getStatusStrings(getLang());
+    const now = options.now || Date.now;
     const getScope = () => (ctxSrc.resolveActivePaneScope ? ctxSrc.resolveActivePaneScope(doc, activePaneEl) : doc);
     const mk = (tag, cls, txt, attrs) => {
       const e = doc.createElement(tag);
@@ -398,10 +354,12 @@
     }
 
     function removeStandalonePill() {
-      cardOpen = false;
+      close();
+      resizeObserver?.disconnect();
+      footerHost = null;
       try { cardEl?.remove?.(); } catch {}
       try { wrapEl?.remove?.(); } catch {}
-      wrapEl = pillBtn = dotEl = segsEl = cardEl = null;
+      wrapEl = pillBtn = segsEl = cardEl = null;
     }
 
     function findFooterHost(scope = getScope()) {
@@ -417,10 +375,8 @@
       };
       return (
         pick(root, '.agy-composer-footer') ||
-        (root !== doc ? pick(doc, '.agy-composer-footer') : null) ||
         pick(root, '[data-testid="agent-input-box"] .composer-foot') ||
-        (root !== doc ? pick(doc, '[data-testid="agent-input-box"] .composer-foot') : null) ||
-        null
+        (!activePaneEl && root !== doc ? pick(doc, '.agy-composer-footer') || pick(doc, '[data-testid="agent-input-box"] .composer-foot') : null)
       );
     }
 
@@ -468,7 +424,7 @@
         const el =
           scope?.querySelector?.('[data-testid="model-selector-trigger"]') ||
           doc?.querySelector?.('[data-testid="model-selector-trigger"]');
-        return String(el?.getAttribute?.('aria-label') || el?.textContent || '').trim();
+        return `${el?.textContent || ''} ${el?.getAttribute?.('aria-label') || ''}`.trim();
       } catch {
         return '';
       }
@@ -487,21 +443,19 @@
         autoAccept: lastState.autoAccept,
         nov: buildNovInput(cfg),
         strings,
+        statusStrings: A(),
+        now: now(),
         sagStrings: typeof i18n.getSagStrings === 'function' ? i18n.getSagStrings(getLang()) : null,
         formatTokens: ctxSrc?.formatTokens,
       });
     }
 
-    function syncPrismContextCards() {
+    function syncPrismContextCards(cfg, strings) {
       const hosts = findPrismPulseHosts();
       let embeddedCount = 0;
-      const cfg = getConfig();
-      const strings = S();
       const bmCount = Number(lastState.bookmarkCount) || 0;
       const thText = cfg.compactThreshold === 'off' ? strings.cfgThresholdOff : `${cfg.compactThreshold}%`;
-      const allSegs = getCurrentSegments(cfg, strings);
-      lastSegments = allSegs;
-      const chipSegs = allSegs.filter((seg) => seg.id !== 'ctx' && seg.id !== 'bookmarks' && seg.id !== 'brand');
+      const chipSegs = lastSegments.filter((seg) => seg.id !== 'ctx' && seg.id !== 'bookmarks' && seg.id !== 'brand');
 
       for (const host of hosts) {
         const sr = host?.shadowRoot;
@@ -532,6 +486,10 @@
           }
         }
 
+        if (choiceEl?.parentElement === sec) {
+          embeddedCount += 1;
+          continue;
+        }
         while (sec.firstChild) sec.removeChild(sec.firstChild);
 
         const head = mk('div', 'ag-sg-pv-head');
@@ -544,7 +502,9 @@
         }
         head.appendChild(titleWrap);
         if (typeof options.onCleanRestart === 'function') {
-          const cb = mkBtn('ag-sg-pv-act', strings.btnClearKeep, { 'data-ag-sg-pv-act': 'clean-restart' }, () => { closePrismContextCard(sr); options.onCleanRestart({ mode: 'keep' }); });
+          const cb = mkBtn('ag-sg-pv-act', A().restart, { 'data-ag-sg-pv-act': 'clean-restart' }, (ev) => {
+            showAction('clean-restart', sec, ctxSrc.findPaneRootForNode?.(host, doc) || getScope(), () => closePrismContextCard(sr), ev.currentTarget);
+          });
           cb.title = strings.clearKeepTip;
           head.appendChild(cb);
         }
@@ -569,274 +529,198 @@
       return embeddedCount;
     }
 
-    function formatResetCompact(sec) {
-      const s = Number(sec);
-      if (!Number.isFinite(s) || s <= 0) return '';
-      const h = Math.floor(s / 3600);
-      const m = Math.max(1, Math.ceil((s % 3600) / 60));
-      if (h > 0) return `${h}h${m < 60 ? `${m}m` : ''}`;
-      return `${m}m`;
-    }
-
-    function ratioTone(pct, limited = false) {
-      if (limited || pct >= 95) return 'danger';
-      if (pct >= 80) return 'warn';
-      if (pct >= 60) return 'warm';
-      return 'ok';
-    }
-
-    function appendMeterRow(container, { label, pct, sub, tone, testAttr, title, thresholdPct, segments }) {
-      const row = mk('div', 'ag-sag-meter', undefined, testAttr ? { 'data-ag-sag-card-metric': testAttr } : null);
-      if (title) row.title = title;
-      const top = mk('div', 'ag-sag-meter-head');
-      top.appendChild(mk('span', 'ag-sag-meter-label', label));
-      const valWrap = mk('span', 'ag-sag-meter-val');
-      if (sub) valWrap.appendChild(mk('span', 'ag-sag-meter-sub', sub));
-      valWrap.appendChild(mk('span', 'ag-sag-meter-pct', pct === null ? '—' : `${pct}%`, { 'data-tone': tone || 'ok' }));
-      top.appendChild(valWrap);
-      row.appendChild(top);
-      const track = mk('div', 'ag-sag-quota-bar ag-sag-meter-track');
-      const clamped = pct === null ? 0 : Math.max(0, Math.min(100, pct));
-      const validSegs = Array.isArray(segments) ? segments.filter((s) => s && s.pct > 0) : [];
-      if (clamped > 0 && validSegs.length > 0) {
-        const segWrap = mk('span', 'ag-sag-quota-bar-fill ag-sag-meter-subsegs');
-        if (segWrap.style) segWrap.style.width = `${clamped}%`;
-        for (const sg of validSegs) {
-          const part = mk('span', 'ag-sag-meter-seg', undefined, { 'data-kind': sg.kind });
-          if (part.style) part.style.width = `${sg.pct}%`;
-          segWrap.appendChild(part);
+    function showAction(action, root, scope, finish, trigger) {
+      choiceEl?.remove?.();
+      const a = A();
+      const editor = ctxSrc.findComposerEditor(doc, scope);
+      const cid = ctxSrc.detectCascadeId(doc, win, scope);
+      const draft = ctxSrc.readComposerDraft(doc, scope);
+      const box = ctxSrc.findMainComposerBox(doc, scope);
+      const attachments = box?.querySelector?.('[data-attachment-id],[data-testid*="attachment-preview"],[data-testid*="image-preview"],[data-testid*="media-chip"],img[src^="blob:"]');
+      const compact = action === 'compact-now';
+      const show = (message) => {
+        choiceEl?.remove?.();
+        choiceEl = mk('div', 'ag-sg-card-choice');
+        choiceEl.appendChild(mk('div', '', message, { role: 'status' }));
+        root.appendChild(choiceEl);
+      };
+      const dismiss = () => {
+        choiceEl?.remove?.();
+        choiceEl = null;
+        trigger?.focus?.();
+      };
+      const run = (draftMode) => {
+        const current = ctxSrc.findComposerEditor(doc, scope);
+        const same = current === editor && editor?.isConnected !== false && ctxSrc.detectCascadeId(doc, win, scope) === cid
+          && ctxSrc.readComposerDraft(doc, scope) === draft && (scope === doc || !editor || scope.contains?.(editor));
+        const result = same ? (compact ? options.onCompactNow?.({ scope, editor }) : options.onCleanRestart?.({ mode: 'keep', draftMode, scope })) : { ok: false };
+        if (result?.ok === false) {
+          show(a.failed);
+          choiceEl.appendChild(mkBtn('ag-sg-btn', a.cancel, null, dismiss));
+          choiceEl.lastChild?.focus?.();
+          return;
         }
-        track.appendChild(segWrap);
-      } else {
-        const fill = mk('span', 'ag-sag-quota-bar-fill', undefined, { 'data-tone': tone || 'ok' });
-        if (fill.style) fill.style.width = `${clamped}%`;
-        track.appendChild(fill);
-      }
-      if (typeof thresholdPct === 'number' && Number.isFinite(thresholdPct) && thresholdPct > 0 && thresholdPct < 100) {
-        const thMark = mk('span', 'ag-sag-meter-th', undefined, { 'data-ag-sag-th': String(thresholdPct) });
-        if (thMark.style) thMark.style.left = `${thresholdPct}%`;
-        track.appendChild(thMark);
-      }
-      row.appendChild(track);
-      container.appendChild(row);
+        choiceEl?.remove?.();
+        choiceEl = null;
+        finish();
+      };
+      if (!draft && !attachments) return run('keep');
+
+      show(attachments ? a.attachments : `${compact ? a.compact : a.restart} · ${a.draft}`);
+      const keep = mkBtn('ag-sg-btn', a.keep, null, () => {
+        if (compact || attachments) {
+          choiceEl?.remove?.();
+          choiceEl = null;
+          finish();
+          editor?.focus?.();
+        } else run('keep');
+      });
+      choiceEl.appendChild(keep);
+      if (!compact && !attachments) choiceEl.appendChild(mkBtn('ag-sg-btn', a.append, null, () => run('append')));
+      choiceEl.appendChild(mkBtn('ag-sg-btn', a.cancel, null, dismiss));
+      keep.focus?.();
     }
 
     function renderStandaloneCard() {
-      if (!cardEl || destroyed) return;
-      cardEl.hidden = !cardOpen;
-      if (!cardOpen) return;
-
-      const cfg = getConfig();
+      if (!cardOpen || !cardEl) return;
+      positionCard();
+      if (choiceEl?.parentElement === cardEl) return;
+      cardEl.hidden = false;
+      const a = A(), lang = getLang(), cfg = getConfig();
       const mods = cfg.modules || {};
-      const strings = S();
-      const sagStr = typeof i18n.getSagStrings === 'function' ? i18n.getSagStrings(getLang()) : {};
-      const snap = lastState.snap;
-      const ctxPct = snap && typeof snap.usedPct === 'number' ? Math.max(0, Math.min(100, Math.round(snap.usedPct))) : null;
-      const usedLbl = snap ? ctxSrc.formatTokens(snap.usedTokens) : '—';
-      const maxLbl = snap ? ctxSrc.formatTokens(snap.maxTokens) : '—';
-      const tokText = snap ? `${usedLbl} / ${maxLbl}` : '';
+      const snap = lastState.snap, watch = lastState.watchdog;
+      const ctxPct = Number.isFinite(snap?.usedPct) ? Math.max(0, Math.round(snap.usedPct)) : null;
+      const th = Number(cfg.compactThreshold);
+      const model = detectActiveModelLabel();
+      const obs = lastState.quota?.observed;
+      const { groups, rows } = quotaRows(lastState.quotaSummary, obs, model, selectedQuotaGroupId, now());
+      const shownRows = rows.map((row) => ({
+        ...row, time: row.resetAt > now() ? formatTime(row.resetAt - now(), lang) : '',
+      }));
+      const source = shownRows.find((row) => row.source);
       const bmCount = Number(lastState.bookmarkCount) || 0;
-      const thText = cfg.compactThreshold === 'off' ? strings.cfgThresholdOff : `${cfg.compactThreshold}%`;
-
+      const telemetry = snap?.telemetry || lastState.telemetry;
+      const cid = snap?.cascadeId;
+      const wasOpen = cardEl.querySelector?.('details')?.open;
+      const sig = JSON.stringify([lang, model, selectedQuotaGroupId, groups.map((g) => g.id), shownRows, mods, cid, ctxPct,
+        snap?.usedTokens, snap?.maxTokens, th, watch?.estimatedTurnsLeft, watch?.lastTurnElapsedSec, lastState.hasDraft,
+        lastSegments.map((seg) => seg.text), lastState.quota?.localEstimate, telemetry?.active5hSteps, telemetry?.active7dSteps, telemetry?.active5hSessions,
+        obs?.rateLimited, obs?.bucket, bmCount]);
+      if (sig === cardSignature) return;
+      cardSignature = sig;
+      const focus = doc.activeElement;
+      const focusAttr = ['data-ag-sag-qgroup', 'data-ag-sg-card-act', 'data-ag-sag-jump-turn', 'data-ag-sag-details']
+        .find((key) => focus?.getAttribute?.(key) != null);
+      const focusValue = focusAttr && focus.getAttribute(focusAttr);
       while (cardEl.firstChild) cardEl.removeChild(cardEl.firstChild);
 
-      // 1. Minimal header: title + quiet timing / source note (no noisy DOM Est pill)
       const head = mk('div', 'ag-sg-card-head');
-      head.appendChild(mk('span', 'ag-sg-card-title', sagStr.cardHeaderTitle || 'Usage & Context'));
-      const metaWrap = mk('span', 'ag-sg-card-meta');
-      const lastElapsed = Number(lastState.watchdog?.lastTurnElapsedSec);
-      const elapsedText =
-        mods.sessionWatchdog && Number.isFinite(lastElapsed) && lastElapsed > 0
-          ? `${lastElapsed >= 60 ? formatDurationMMSS(lastElapsed) : `${lastElapsed}s`}`
-          : '';
-      const rawSrc = String(snap?.source || snap?.telemetry?.dataSource || '');
-      const srcTag = formatDataSourceLabel(rawSrc);
-      if (elapsedText) metaWrap.appendChild(mk('span', 'ag-sag-card-elapsed', elapsedText));
-      if (srcTag) head.title = srcTag;
-      head.appendChild(metaWrap);
+      head.appendChild(mk('strong', 'ag-sg-card-title', a.title, { id: 'ag-sg-card-title' }));
+      if (mods.quotaPulse && groups.length > 1) {
+        const tabs = mk('div', 'ag-sag-qtabs');
+        for (const item of [{ id: '', shortName: a.follow }, ...groups]) {
+          const label = item.shortName || item.displayName;
+          tabs.appendChild(mkBtn('ag-sag-qtab', label, {
+            'data-ag-sag-qgroup': item.id, 'aria-pressed': String(item.id === selectedQuotaGroupId),
+          }, () => { selectedQuotaGroupId = item.id; renderStandaloneCard(); }));
+        }
+        head.appendChild(tabs);
+      }
       cardEl.appendChild(head);
 
-      // 2. Hero: Optical Context Well + Vial (left) + Real 5h & Weekly Quota (right)
-      const thNum = cfg.compactThreshold === 'off' ? null : Number(cfg.compactThreshold);
-      const ctxTone = ratioTone(ctxPct ?? 0, false);
-      const hero = mk('div', 'ag-sg-hr');
-      const vWell = mk('div', 'ag-sg-vw');
-      const vHead = mk('div', 'ag-sg-vh');
-      vHead.appendChild(mk('span', undefined, 'CTX'));
-      vHead.appendChild(mk('strong', undefined, ctxPct === null ? '—' : `${ctxPct}%`, { 'data-tone': ctxTone }));
-      vWell.appendChild(vHead);
-      const vTube = mk('div', 'ag-sg-vt');
-      const vFill = mk('span', 'ag-sg-vf', undefined, { 'data-tone': ctxTone });
-      if (vFill.style) vFill.style.height = `${ctxPct === null ? 8 : Math.max(8, Math.min(100, ctxPct))}%`;
-      vTube.appendChild(vFill);
-      if (Number.isFinite(thNum) && thNum > 0 && thNum < 100) {
-        const vTh = mk('span', 'ag-sg-vth', undefined, { title: `${thNum}%` });
-        if (vTh.style) vTh.style.bottom = `${thNum}%`;
-        vTube.appendChild(vTh);
-      }
-      vWell.appendChild(vTube);
-      hero.appendChild(vWell);
-
       if (mods.quotaPulse) {
-        const qSec = mk('section', 'ag-sag-qsec', undefined, { 'data-testid': 'ag-sag-quota-section' });
-        const liveGroups = Array.isArray(lastState.quotaSummary?.groups) ? lastState.quotaSummary.groups : [];
-        const activeGroup = pickActiveQuotaGroup(liveGroups, detectActiveModelLabel(), selectedQuotaGroupId);
-
-        if (activeGroup && (activeGroup.fiveHour || activeGroup.weekly)) {
-          const b5 = activeGroup.fiveHour;
-          const bw = activeGroup.weekly;
-          const minPct = Math.min(
-            b5 ? Number(b5.remainingPct ?? 100) : 100,
-            bw ? Number(bw.remainingPct ?? 100) : 100
-          );
-          const paceTone = remainingTone(minPct);
-          const paceLabel =
-            paceTone === 'danger'
-              ? sagStr.cardQuotaLow || 'Low Quota'
-              : paceTone === 'warn'
-                ? sagStr.cardQuotaTight || 'Running Low'
-                : sagStr.cardQuotaHealthy || 'Healthy';
-
-          const qHead = mk('div', 'ag-sag-qhead');
-          const qTitle = mk('span', 'ag-sag-qtitle');
-          qTitle.appendChild(mk('span', undefined, activeGroup.shortName || activeGroup.displayName));
-          qTitle.appendChild(mk('span', 'ag-sag-qpace', paceLabel, { 'data-tone': paceTone }));
-          qHead.appendChild(qTitle);
-
-          if (liveGroups.length > 1) {
-            const tabs = mk('div', 'ag-sag-qtabs');
-            for (const g of liveGroups) {
-              const isAct = g.id === activeGroup.id;
-              tabs.appendChild(
-                mkBtn(
-                  'ag-sag-qtab',
-                  g.shortName || g.displayName,
-                  { 'data-ag-sag-qgroup': g.id, 'aria-pressed': String(isAct) },
-                  () => {
-                    selectedQuotaGroupId = g.id;
-                    renderStandaloneCard();
-                  }
-                )
-              );
-            }
-            qHead.appendChild(tabs);
-          }
-          qSec.appendChild(qHead);
-
-          const rows = mk('div', 'ag-sag-qrows');
-          const addQuotaRow = (label, bucket, attr) => {
-            if (!bucket) return;
-            const remPct = Math.max(
-              0,
-              Math.min(100, Math.round(Number(bucket.remainingPct ?? (Number(bucket.remainingFraction) * 100)) || 0))
-            );
-            const row = mk('div', 'ag-sag-qrow', undefined, { 'data-ag-sag-card-metric': attr });
-            row.appendChild(mk('span', 'ag-sag-qlbl', label));
-            const track = mk('div', 'ag-sag-quota-bar ag-sag-meter-track');
-            const fill = mk('span', 'ag-sag-quota-bar-fill', undefined, { 'data-tone': remainingTone(remPct) });
-            if (fill.style) fill.style.width = `${remPct}%`;
-            track.appendChild(fill);
-            row.appendChild(track);
-            const eta = bucket.resetInMs > 0 ? formatResetDurationMs(bucket.resetInMs) : '';
-            row.appendChild(mk('span', 'ag-sag-qval', eta ? `${remPct}% · ${eta}` : `${remPct}%`));
-            rows.appendChild(row);
-          };
-          addQuotaRow(sagStr.cardQuota5h || '5h Win', b5, 'quota');
-          addQuotaRow(sagStr.cardQuota7d || 'Weekly', bw, 'quota-7d');
-          qSec.appendChild(rows);
-        } else {
-          const obs = lastState.quota?.observed || null;
-          if (obs && (obs.rateLimited || (typeof obs.observedPct === 'number' && Number.isFinite(obs.observedPct)))) {
-            const usedObs = obs.rateLimited ? 100 : Math.max(0, Math.min(100, Math.round(obs.observedPct)));
-            const remObs = Math.max(0, 100 - usedObs);
-            const rows = mk('div', 'ag-sag-qrows');
-            const row = mk('div', 'ag-sag-qrow', undefined, { 'data-ag-sag-card-metric': 'quota' });
-            row.appendChild(mk('span', 'ag-sag-qlbl', obs.bucket === 'weekly' ? (sagStr.cardQuota7d || 'Weekly') : (sagStr.cardQuota5h || '5h Win')));
-            const track = mk('div', 'ag-sag-quota-bar ag-sag-meter-track');
-            const fill = mk('span', 'ag-sag-quota-bar-fill', undefined, { 'data-tone': remainingTone(remObs) });
-            if (fill.style) fill.style.width = `${remObs}%`;
-            track.appendChild(fill);
-            row.appendChild(track);
-            const eta = obs.remainingSec ? formatResetCompact(obs.remainingSec) : '';
-            row.appendChild(mk('span', 'ag-sag-qval', eta ? `${remObs}% · ${eta}` : `${remObs}%`));
-            rows.appendChild(row);
-            qSec.appendChild(rows);
-          } else {
-            qSec.appendChild(mk('div', 'ag-sag-qnote', sagStr.cardQuotaOffline || 'Loading quota…'));
-          }
+        const section = mk('section', 'ag-sag-qsec', undefined, { 'data-testid': 'ag-sag-quota-section' });
+        if (obs?.rateLimited && obs.bucket === 'unknown' && !groups.length) {
+          section.appendChild(mk('div', '', `${a.limited} · ${a.observed}`));
         }
-        hero.appendChild(qSec);
-      }
-      cardEl.appendChild(hero);
-
-      // Compute conversation breakdown early so context bar shows layered luminous segments
-      let bd = null;
-      if (mods.compactGuard && typeof ctxSrc?.analyzeContextBreakdown === 'function') {
-        const nowMs = Date.now();
-        const curCid = String(lastState.snap?.cascadeId || '');
-        if (!lastBreakdownCache || nowMs - lastBreakdownCache.ts > 3000 || lastBreakdownCache.cid !== curCid) {
-          lastBreakdownCache = { ts: nowMs, cid: curCid, data: ctxSrc.analyzeContextBreakdown(doc, activePaneEl) };
+        for (const row of shownRows) {
+          const five = row.window === '5h';
+          const line = mk('div', 'ag-sag-qrow', undefined, { 'data-ag-sag-card-metric': five ? 'quota' : 'quota-7d' });
+          const value = row.state ? a[row.state] : row.remaining === null ? a.unknown : formatTpl(a.remain, { pct: row.remaining });
+          const label = five ? a.five : a.week;
+          line.appendChild(mk('span', '', row.source === 'observed' ? `${label} · ${a.observed}` : label));
+          line.appendChild(mk('strong', 'ag-sag-qval', value));
+          line.appendChild(mk('span', 'ag-sag-qtime', row.time ? formatTpl(a.reset, { time: row.time }) : ''));
+          const track = mk('div', 'ag-sag-quota-bar', undefined, { 'aria-hidden': 'true' });
+          if (row.remaining > 0) {
+            const fill = mk('span', 'ag-sag-quota-bar-fill', undefined, { 'data-tone': remainingTone(row.remaining) });
+            if (fill.style) fill.style.width = `${row.remaining}%`;
+            track.appendChild(fill);
+          }
+          line.appendChild(track);
+          section.appendChild(line);
         }
-        bd = lastBreakdownCache.data;
+        cardEl.appendChild(section);
       }
 
-      // 3. Compact current context bar with compression threshold marker & luminous segments
-      const meters = mk('div', 'ag-sag-meters');
       if (mods.compactGuard) {
-        const autoNote = cfg.compactThreshold === 'off' ? '' : formatTpl(sagStr.cardAutoAt || '{th} auto-compact', { th: thText });
-        const ctxSub = [tokText, autoNote || (cfg.compactThreshold === 'off' ? '' : thText)].filter(Boolean).join(' · ');
-        const segList =
-          bd && bd.totalChars > 0
-            ? [
-                { kind: 'user', pct: bd.shares.userPct },
-                { kind: 'assistant', pct: bd.shares.assistantPct },
-                { kind: 'code', pct: bd.shares.codeToolsPct },
-              ]
-            : null;
-        appendMeterRow(meters, {
-          label: sagStr.cardContextTitle || strings.cardContextLabel || 'Context',
-          pct: ctxPct,
-          sub: ctxSub,
-          tone: ratioTone(ctxPct ?? 0, false),
-          testAttr: 'context',
-          title: [tokText, autoNote].filter(Boolean).join(' · '),
-          thresholdPct: Number.isFinite(thNum) ? thNum : null,
-          segments: segList,
-        });
-      }
-      if (meters.children.length > 0) cardEl.appendChild(meters);
-
-      // 3. Quiet conditional chips: ONLY render non-zero / active items (zero clutter when idle)
-      const chips = mk('div', 'ag-sag-card-chips');
-      const etaTurns = Number(lastState.watchdog?.estimatedTurnsLeft) || 0;
-      if (mods.sessionWatchdog && etaTurns > 0) {
-        chips.appendChild(mk('span', 'ag-sag-card-chip', formatTpl(sagStr.cardChipEta || '~{n} turns left', { n: etaTurns }), { 'data-ag-sag-card-metric': 'eta' }));
-      }
-      if (mods.outlineBookmarks && bmCount > 0) {
-        if (typeof options.onOpenVault === 'function') {
-          chips.appendChild(mkBtn('ag-sag-card-chip ag-sag-card-chip-btn', `★ ${bmCount}`, { 'data-ag-sg-card-act': 'open-vault', 'data-ag-sag-card-metric': 'bookmarks' }, () => { close(); options.onOpenVault(); }));
-        } else {
-          chips.appendChild(mk('span', 'ag-sag-card-chip', `★ ${bmCount}`, { 'data-ag-sag-card-metric': 'bookmarks' }));
+        const section = mk('div', 'ag-sag-ctx-row', undefined, { 'data-ag-sag-card-metric': 'context' });
+        const bottle = mk('div', 'ag-sg-vt', undefined, { 'aria-hidden': 'true' });
+        if (ctxPct > 0) {
+          const fill = mk('span', 'ag-sg-vf', undefined, { 'data-tone': computeTone(snap, cfg) });
+          if (fill.style) {
+            const level = Math.min(ctxPct, 100);
+            fill.style.transform = `translateY(${100 - level}%)`;
+            fill.style.setProperty?.('--sag-liquid', `${level}%`);
+          }
+          if (ctxPct !== previousLiquid && !doc.hidden) fill.setAttribute('data-motion', '1');
+          bottle.appendChild(fill);
         }
+        previousLiquid = ctxPct;
+        if (th > 0 && th < 100) {
+          const mark = mk('span', 'ag-sg-vth');
+          if (mark.style) mark.style.bottom = `${th}%`;
+          bottle.appendChild(mark);
+        }
+        const readout = mk('div', 'ag-sag-ctx-readout');
+        readout.appendChild(mk('strong', '', ctxPct === null ? `${a.contextName} · ${a.unknown}` : formatTpl(a.context, { pct: contextPctLabel(ctxPct) })));
+        if (Number.isFinite(snap?.usedTokens) && Number.isFinite(snap?.maxTokens)) {
+          readout.appendChild(mk('span', '', `${ctxSrc.formatTokens(snap.usedTokens)} / ${ctxSrc.formatTokens(snap.maxTokens)}`));
+        }
+        if (th > 0) readout.appendChild(mk('span', '', formatTpl(a.auto, { pct: th })));
+        section.appendChild(bottle);
+        section.appendChild(readout);
+        cardEl.appendChild(section);
       }
-      if (mods.draftGuard !== false && lastState.hasDraft) {
-        chips.appendChild(mk('span', 'ag-sag-card-chip', sagStr.cardChipDraft || 'Draft saved', { 'data-ag-sag-card-metric': 'draft' }));
-      }
-      const qCnt = mods.promptQueue && lastState.queue ? Number(lastState.queue.itemCount) || 0 : 0;
-      if (qCnt > 0) {
-        chips.appendChild(mk('span', 'ag-sag-card-chip', formatTpl(sagStr.cardChipQueue || '{n} queued', { n: qCnt }), { 'data-ag-sag-card-metric': 'queue' }));
-      }
-      if (chips.children.length > 0) cardEl.appendChild(chips);
 
-      // 4. Collapsible breakdown & activity details (collapsed by default so main view stays clean)
-      let lensNode = null;
-      if (bd && bd.totalChars > 0) {
+      const details = mk('details', 'ag-sag-card-details');
+      details.open = Boolean(wasOpen);
+      details.appendChild(mk('summary', 'ag-sag-card-details-sum', a.details, { 'data-ag-sag-details': '1' }));
+      const inner = mk('div', 'ag-sag-card-details-body');
+      const note = (text, cls = '') => inner.appendChild(mk('div', cls, text));
+      if (source?.updatedAt) {
+        note(`Antigravity · ${formatTpl(a.updated, { time: new Date(source.updatedAt).toLocaleTimeString(lang, { hour: 'numeric', minute: '2-digit' }) })}`);
+      } else if (source?.source === 'observed') note(a.observed);
+      if (/^dom-est/.test(snap?.source || '')) note(a.local);
+      const elapsed = watch?.lastTurnElapsedSec;
+      if (mods.sessionWatchdog && elapsed > 0) note(formatTpl(a.elapsed, { time: elapsed < 60 ? `${elapsed}s` : formatDurationMMSS(elapsed) }), 'ag-sg-card-meta');
+      if (mods.sessionWatchdog && watch?.estimatedTurnsLeft > 0) note(formatTpl(a.estimate, { n: watch.estimatedTurnsLeft }));
+      const local = lastState.quota?.localEstimate;
+      if (mods.quotaPulse && local) note(`${a.local} · ${a.five}: ${local.turns5h ?? 0} · ${a.week}: ${local.turns7d ?? 0}`);
+      if (mods.draftGuard && lastState.hasDraft) note(a.saved);
+      for (const seg of lastSegments) {
+        if (!['ctx', 'quota', 'quota-7d', 'brand', 'bookmarks'].includes(seg.id)) note(seg.title || seg.text);
+      }
+      if (bmCount && mods.outlineBookmarks && options.onOpenVault) {
+        inner.appendChild(mkBtn('ag-sg-btn', `${a.bookmarks} · ${bmCount}`, { 'data-ag-sg-card-act': 'open-vault' }, () => {
+          close(); options.onOpenVault();
+        }));
+      }
+      if (telemetry && [telemetry.active5hSessions, telemetry.active5hSteps, telemetry.active7dSteps].some(Number.isFinite)) {
+        note(`${a.five} · ${formatTpl(a.activity, { sessions: telemetry.active5hSessions ?? '—', steps: telemetry.active5hSteps ?? '—' })}`);
+        note(`${a.week} · ${formatTpl(a.activity, { sessions: '—', steps: telemetry.active7dSteps ?? '—' })}`);
+      }
+      if (mods.compactGuard && (!lastBreakdownCache || lastBreakdownCache.cid !== cid || now() - lastBreakdownCache.ts > 3000)) {
+        lastBreakdownCache = { ts: now(), cid, data: ctxSrc.analyzeContextBreakdown?.(doc, getScope()) };
+      }
+      const bd = mods.compactGuard ? lastBreakdownCache?.data : null;
+      if (bd?.totalChars > 0) {
         const lens = mk('div', 'ag-sag-ctx-lens', undefined, { 'data-testid': 'ag-sag-ctx-lens' });
           const bar = mk('div', 'ag-sag-ctx-bar');
           const segDefs = [
-            { kind: 'user', pct: bd.shares.userPct, label: sagStr.ctxLensUser || 'User' },
-            { kind: 'assistant', pct: bd.shares.assistantPct, label: sagStr.ctxLensAssistant || 'Reply' },
-            { kind: 'code', pct: bd.shares.codeToolsPct, label: sagStr.ctxLensCodeTools || 'Code' },
+            { kind: 'user', pct: bd.shares.userPct, label: a.user },
+            { kind: 'assistant', pct: bd.shares.assistantPct, label: a.reply },
+            { kind: 'code', pct: bd.shares.codeToolsPct, label: a.tools },
           ];
           for (const sd of segDefs) {
             if (sd.pct <= 0) continue;
@@ -850,7 +734,7 @@
             mk(
               'div',
               'ag-sag-ctx-legend',
-              `${sagStr.ctxLensUser || 'User'} ${bd.shares.userPct}% · ${sagStr.ctxLensAssistant || 'Reply'} ${bd.shares.assistantPct}% · ${sagStr.ctxLensCodeTools || 'Code'} ${bd.shares.codeToolsPct}%`
+              segDefs.map(({ label, pct }) => `${label} ${pct}%`).join(' · ')
             )
           );
           if (bd.topTurns && bd.topTurns.length > 0) {
@@ -865,82 +749,124 @@
             }
             lens.appendChild(topRow);
           }
-          lensNode = lens;
+          inner.appendChild(lens);
       }
+      details.appendChild(inner);
+      cardEl.appendChild(details);
 
-      let telNode = null;
-      const tel = snap?.telemetry || lastState.telemetry || null;
-      if (tel && typeof tel === 'object' && [tel.active5hSessions, tel.active5hSteps, tel.active7dSteps].some((n) => Number.isFinite(Number(n)))) {
-        const num = (v) => Math.max(0, Math.round(Number(v) || 0));
-        const isZh = getLang().startsWith('zh') || getLang() === 'yue';
-        const telRow = mk('div', 'ag-sag-telemetry-row', undefined, { 'data-testid': 'ag-sag-telemetry-row' });
-        telRow.appendChild(
-          mk('span', undefined, isZh ? `5h · ${num(tel.active5hSessions)} 会话 / ${num(tel.active5hSteps)} 步` : `5h · ${num(tel.active5hSessions)} sess / ${num(tel.active5hSteps)} steps`)
-        );
-        telRow.appendChild(mk('span', undefined, isZh ? `7d · ${num(tel.active7dSteps)} 步` : `7d · ${num(tel.active7dSteps)} steps`));
-        telNode = telRow;
-      }
-
-      if (lensNode || telNode) {
-        const details = mk('details', 'ag-sag-card-details');
-        details.appendChild(mk('summary', 'ag-sag-card-details-sum', sagStr.cardDetailsSummary || 'Breakdown & details'));
-        const inner = mk('div', 'ag-sag-card-details-body');
-        if (lensNode) inner.appendChild(lensNode);
-        if (telNode) inner.appendChild(telNode);
-        details.appendChild(inner);
-        cardEl.appendChild(details);
-      }
-
-      // 5. Crisp single-row footer (high-frequency actions only; low-frequency Export lives in Settings -> Conversation)
       const foot = mk('div', 'ag-sg-card-foot');
-      const addAct = (cls, text, act, fn, title) => {
-        const b = mkBtn(cls, text, { 'data-ag-sg-card-act': act }, () => { close(); fn(); });
-        if (title) b.title = title;
-        foot.appendChild(b);
-      };
-      if (typeof options.onCompactNow === 'function') addAct('ag-sg-btn', sagStr.cardBtnCompact || strings.btnCompactNow, 'compact-now', options.onCompactNow);
-      if (typeof options.onCleanRestart === 'function') addAct('ag-sg-btn ag-sg-btn-primary', sagStr.cardBtnRestart || strings.btnClearKeep, 'clean-restart', () => options.onCleanRestart({ mode: 'keep' }), strings.clearKeepTip);
-      if (typeof options.onOpenSettings === 'function') addAct('ag-sg-btn', sagStr.cardBtnSettings || 'Settings', 'open-settings', () => options.onOpenSettings('overview'));
-      if (foot.children.length > 0) cardEl.appendChild(foot);
-
-      const pr = typeof pillBtn?.getBoundingClientRect === 'function' ? pillBtn.getBoundingClientRect() : null;
-      if (pr && pr.width > 0 && doc.body && cardEl.style) {
-        if (cardEl.parentElement !== doc.body) {
-          coexist.markOwnedNoTranslate(cardEl);
-          doc.body.appendChild(cardEl);
-        }
-        const vw = Number(win?.innerWidth) || 1280;
-        const vh = Number(win?.innerHeight) || 800;
-        const cw = Math.min(360, vw - 28);
-        cardEl.setAttribute('data-portal', '1');
-        cardEl.style.left = `${Math.max(12, Math.min(vw - cw - 12, Math.round(pr.right - cw)))}px`;
-        cardEl.style.bottom = `${Math.max(12, Math.round(vh - pr.top + 10))}px`;
+      const addAct = (label, action, cb) => foot.appendChild(mkBtn('ag-sg-btn', label, { 'data-ag-sg-card-act': action }, cb));
+      if (mods.compactGuard && options.onCompactNow) addAct(a.compact, 'compact-now', (ev) => showAction('compact-now', cardEl, getScope(), close, ev.currentTarget));
+      if (options.onCleanRestart) addAct(a.restart, 'clean-restart', (ev) => showAction('clean-restart', cardEl, getScope(), close, ev.currentTarget));
+      if (options.onOpenSettings) addAct(a.settings, 'open-settings', () => { close(); options.onOpenSettings('overview'); });
+      if (foot.children.length) cardEl.appendChild(foot);
+      if (focusAttr && focusValue != null) {
+        Array.from(cardEl.querySelectorAll?.(`[${focusAttr}]`) || []).find((el) => el.getAttribute(focusAttr) === focusValue)?.focus?.();
       }
+    }
+
+    function positionCard() {
+      const rect = pillBtn?.getBoundingClientRect?.();
+      if (!rect?.width || !doc.body) return;
+      if (cardEl.parentElement !== doc.body) doc.body.appendChild(coexist.markOwnedNoTranslate(cardEl));
+      const vw = win.innerWidth || 1280, vh = win.innerHeight || 800;
+      const width = Math.min(360, vw - 28);
+      cardEl.setAttribute('data-portal', '1');
+      cardEl.style.left = `${Math.max(12, Math.min(vw - width - 12, Math.round(rect.right - width)))}px`;
+      const above = rect.top - 10, below = vh - rect.bottom - 10;
+      const useAbove = above >= Math.min(340, below);
+      cardEl.style.top = useAbove ? '' : `${rect.bottom + 8}px`;
+      cardEl.style.bottom = useAbove ? `${vh - rect.top + 8}px` : '';
+      cardEl.style.maxHeight = `${Math.max(0, (useAbove ? above : below) - 8)}px`;
+    }
+
+    function layoutPill() {
+      const rect = footerHost?.getBoundingClientRect?.();
+      if (!wrapEl?.style || !rect?.width || !rect.height) return;
+      const groups = Array.from(footerHost.children).filter((node) => node !== wrapEl);
+      const controls = 'button,input,select,a[href],[role="button"],[role="combobox"]';
+      const onRow = (box) => box?.width && box.height && box.bottom > rect.top && box.top < rect.bottom;
+      const occupied = groups.flatMap((group) => {
+        const descendants = group.matches?.(controls) ? [] : Array.from(group.querySelectorAll(controls))
+          .map((node) => node.getBoundingClientRect?.()).filter(onRow);
+        return descendants.length ? descendants : [group.getBoundingClientRect?.()];
+      }).filter(onRow).sort((a, b) => a.left - b.left);
+
+      const right = Math.min(rect.right, win.innerWidth || rect.right);
+      let edge = Math.max(0, rect.left), available = 0, end = edge;
+      for (const box of [...occupied, { left: right, right }]) {
+        const stop = Math.min(right, box.left);
+        if (stop - edge >= available) {
+          available = stop - edge;
+          end = stop;
+        }
+        edge = Math.max(edge, box.right);
+      }
+
+      if (available >= 32) {
+        wrapEl.setAttribute('data-overlay', '1');
+        wrapEl.removeAttribute('data-row');
+        wrapEl.style.left = wrapEl.style.top = '0px';
+        for (const mode of ['0', '1', '2']) {
+          pillBtn.setAttribute('data-compact', mode);
+          const width = wrapEl.getBoundingClientRect?.().width;
+          if (width > 0 && width + 8 <= available) {
+            if (wrapEl.parentElement !== footerHost) coexist.safeInsertBefore(footerHost, wrapEl, groups.at(-1));
+            const origin = wrapEl.getBoundingClientRect();
+            // The absolute containing block can start inside the viewport.
+            const scaleX = wrapEl.offsetWidth ? origin.width / wrapEl.offsetWidth : 1;
+            const scaleY = wrapEl.offsetHeight ? origin.height / wrapEl.offsetHeight : 1;
+            wrapEl.style.left = `${(end - origin.width - 4 - origin.left) / scaleX}px`;
+            wrapEl.style.top = `${(rect.top + (rect.height - origin.height) / 2 - origin.top) / scaleY}px`;
+            if (cardOpen) positionCard();
+            return;
+          }
+        }
+      }
+      pillBtn.setAttribute('data-compact', '2');
+      wrapEl.setAttribute('data-row', '1');
+      wrapEl.removeAttribute('data-overlay');
+      wrapEl.style.left = wrapEl.style.top = '';
+      let anchor = footerHost;
+      while (anchor.parentElement && anchor.parentElement !== doc.body) {
+        const css = win.getComputedStyle?.(anchor.parentElement);
+        if (!css || /^(block|flow-root)$/.test(css.display) || /^column/.test(css.flexDirection) && css.display.includes('flex')) break;
+        anchor = anchor.parentElement;
+      }
+      if (anchor.parentElement && wrapEl.parentElement !== anchor.parentElement) {
+        coexist.safeInsertBefore(anchor.parentElement, wrapEl, anchor.nextSibling);
+      }
+      if (cardOpen) positionCard();
     }
 
     function ensureStandalonePill() {
       if (!doc || destroyed) return null;
       const footer = findFooterHost();
-      if (!footer) return null;
+      if (!footer) {
+        if (wrapEl) removeStandalonePill();
+        return null;
+      }
       ensureStyle();
 
-      if (!wrapEl || wrapEl.parentElement !== footer) {
-        try { wrapEl?.remove?.(); } catch {}
-        wrapEl = coexist.markOwnedNoTranslate(mk('div', 'ag-sg-pill-wrap', undefined, { 'data-testid': 'ag-sg-pill-wrap' }));
-        pillBtn = mkBtn('ag-sg-status-pill', undefined, { 'data-testid': PILL_TESTID, 'aria-haspopup': 'dialog', 'aria-expanded': 'false' }, toggle);
-        dotEl = mk('span', 'ag-sg-status-dot', undefined, { 'aria-hidden': 'true' });
+      if (!wrapEl || footerHost !== footer || wrapEl.isConnected === false) {
+        if (wrapEl) removeStandalonePill();
+        footerHost = footer;
+        wrapEl = coexist.markOwnedNoTranslate(mk('div', 'ag-sg-pill-wrap', undefined, { 'data-testid': 'ag-sg-pill-wrap', 'data-overlay': '1' }));
+        pillBtn = mkBtn('ag-sg-status-pill', undefined, { 'data-testid': PILL_TESTID, 'aria-haspopup': 'dialog', 'aria-expanded': 'false', 'aria-controls': CARD_TESTID, 'data-compact': '0' }, toggle);
         segsEl = mk('span', 'ag-sag-hud-segs');
-        pillBtn.appendChild(dotEl);
         pillBtn.appendChild(segsEl);
-        cardEl = mk('div', 'ag-sg-status-card', undefined, { role: 'dialog', 'data-testid': CARD_TESTID });
+        cardEl = mk('div', 'ag-sg-status-card', undefined, { role: 'dialog', 'data-testid': CARD_TESTID, id: CARD_TESTID, tabindex: '-1', 'aria-labelledby': 'ag-sg-card-title' });
         cardEl.hidden = true;
         wrapEl.appendChild(pillBtn);
         wrapEl.appendChild(cardEl);
         const kids = Array.from(footer.children || []);
         const trailing = kids.length > 1 ? kids[kids.length - 1] : null;
-        if (trailing && coexist?.safeInsertBefore) coexist.safeInsertBefore(footer, wrapEl, trailing);
-        else if (coexist?.safeAppendChild) coexist.safeAppendChild(footer, wrapEl);
-        else { try { footer.appendChild(wrapEl); } catch {} }
+        coexist.safeInsertBefore(footer, wrapEl, trailing);
+        if (win.ResizeObserver) {
+          resizeObserver ||= new win.ResizeObserver(layoutPill);
+          resizeObserver.observe(footer);
+          for (const child of footer.children || []) if (child !== wrapEl) resizeObserver.observe(child);
+        }
       }
       return wrapEl;
     }
@@ -951,84 +877,77 @@
         lastState = { ...lastState, ...statePatch };
       }
 
-      // Priority 1: Integrate directly inside Obsidian Prism's Context Card -> zero extra top-level footer pill
-      const embeddedCount = syncPrismContextCards();
-      if (embeddedCount > 0) {
-        removeStandalonePill();
-        return;
-      }
-
-      // Priority 2: Standalone user -> render unified multi-segment HUD capsule in composer footer
       const cfg = getConfig();
       const strings = S();
       const segs = getCurrentSegments(cfg, strings);
       lastSegments = segs;
-
-      const el = ensureStandalonePill();
-      if (!el || !pillBtn || !segsEl) return;
-
-      const ctxSeg = segs.find((s) => s.id === 'ctx');
-      const pillTone = ctxSeg ? ctxSeg.tone : 'idle';
-      const novInfo = buildNovInput(cfg);
-      const synergyOn = Boolean(novInfo.connected);
-
-      if (dotEl) {
-        dotEl.hidden = Boolean(ctxSeg);
+      if (syncPrismContextCards(cfg, strings)) {
+        removeStandalonePill();
+        return;
       }
 
-      pillBtn.setAttribute('data-tone', pillTone);
-      pillBtn.setAttribute('data-compact', '0');
+      if (!ensureStandalonePill()) return;
+
+      const ctxSeg = segs.find((seg) => seg.id === 'ctx');
+      const quotas = segs.filter((seg) => seg.id === 'quota' || seg.id === 'quota-7d');
+      const important = segs.find((seg) => seg.id === 'eta' || seg.id === 'nov' || seg.id === 'autoAccept');
+      const [primaryQuota, ...otherQuotas] = quotas;
+      const shown = [primaryQuota, ctxSeg, ...otherQuotas, important].filter(Boolean);
+      if (!shown.length) shown.push({ id: 'brand', text: 'agy-Sag', tone: 'idle' });
+      pillBtn.setAttribute('data-tone', ctxSeg?.tone || primaryQuota?.tone || 'idle');
       pillBtn.setAttribute('aria-expanded', String(cardOpen));
-      if (synergyOn) {
-        pillBtn.setAttribute('data-synergy', '1');
-        dotEl?.setAttribute?.('data-synergy', '1');
-      } else {
-        pillBtn.removeAttribute?.('data-synergy');
-        dotEl?.removeAttribute?.('data-synergy');
-      }
-
-      const titles = segs.map((s) => s.title).filter(Boolean);
-      if (synergyOn && !segs.some((s) => s.id === 'nov')) {
-        titles.push(formatTpl(strings.hudNovTitle || 'agy-NOV connected', { on: novInfo.enabledCount || 0, total: novInfo.total || 13 }));
-      }
-      if (strings.pillEntryTitle) titles.push(strings.pillEntryTitle);
-      pillBtn.title = titles.join(' · ');
+      const label = [A().title, ...shown.map((seg) => seg.label || seg.title || seg.text)].join(' · ');
+      const connected = buildNovInput(cfg).connected;
+      if (connected) pillBtn.setAttribute('data-synergy', '1');
+      else pillBtn.removeAttribute('data-synergy');
+      pillBtn.title = connected ? `${label} · ${strings.hudNovTitle}` : label;
+      pillBtn.setAttribute('aria-label', label);
 
       while (segsEl.firstChild) segsEl.removeChild(segsEl.firstChild);
-      for (const seg of segs) {
-        const segEl = doc.createElement('span');
-        segEl.className = 'ag-sag-hud-seg';
-        segEl.setAttribute('data-ag-sag-hud-seg', seg.id);
-        segEl.setAttribute('data-tone', seg.tone);
+      for (const seg of shown) {
+        const segEl = mk('span', 'ag-sag-hud-seg', undefined, { 'data-ag-sag-hud-seg': seg.id, 'data-tone': seg.tone });
+        if (seg === ctxSeg || seg === primaryQuota || shown.length === 1) segEl.setAttribute('data-keep', '1');
         if (seg.title) segEl.title = seg.title;
 
         if (seg.id === 'ctx') {
-          const ring = doc.createElement('span');
-          ring.className = 'ag-sag-hud-ring';
-          ring.setAttribute('aria-hidden', 'true');
-          ring.setAttribute('data-tone', seg.tone);
-          ring.setAttribute('data-pct', String(seg.pct ?? 0));
+          const ring = mk('span', 'ag-sag-hud-ring', undefined, { 'aria-hidden': 'true' });
           ring.style?.setProperty?.('--ag-sag-hud-p', String(seg.pct ?? 0));
           segEl.appendChild(ring);
         }
 
-        const txt = doc.createElement('span');
-        txt.textContent = seg.text;
-        segEl.appendChild(txt);
+        segEl.appendChild(mk('span', '', seg.label || seg.text));
         segsEl.appendChild(segEl);
       }
 
+      layoutPill();
       renderStandaloneCard();
     }
 
     function open() {
       if (destroyed) return;
       cardOpen = true;
+      previousLiquid = null;
+      cardSignature = '';
+      selectedQuotaGroupId = '';
       try { options.onRequestQuotaRefresh?.(); } catch {}
       sync();
+      if (!cardOpen || !cardEl) return;
+      cardEl.focus?.();
+      clearInterval(resetTimer);
+      resetTimer = setInterval(() => {
+        if (doc.hidden) return;
+        options.onRequestQuotaRefresh?.();
+        sync();
+      }, 15000);
+      resetTimer.unref?.();
     }
 
     function close() {
+      clearInterval(resetTimer);
+      if (choiceEl?.parentElement === cardEl) {
+        choiceEl?.remove?.();
+        choiceEl = null;
+      }
       cardOpen = false;
       if (pillBtn) pillBtn.setAttribute('aria-expanded', 'false');
       if (cardEl) cardEl.hidden = true;
@@ -1055,12 +974,14 @@
       if (cardOpen && !destroyed && String(ev?.key || '').toLowerCase() === 'escape') {
         ev.preventDefault?.();
         close();
+        pillBtn?.focus?.();
       }
     };
     const onPaneFocus = (ev) => {
       if (destroyed || !ev?.target || !ctxSrc.findPaneRootForNode) return;
       const rootPane = ctxSrc.findPaneRootForNode(ev.target, doc);
       if (rootPane && rootPane !== activePaneEl) {
+        if (activePaneEl || (footerHost && !rootPane.contains?.(footerHost))) close();
         activePaneEl = rootPane;
         sync();
       }
@@ -1070,6 +991,9 @@
     addL(doc, 'pointerdown', onPaneFocus, true);
     addL(doc, 'focusin', onPaneFocus, true);
     addL(win, 'keydown', onKeyDown);
+    addL(win, 'resize', layoutPill);
+    addL(doc, 'scroll', () => { if (cardOpen) positionCard(); }, true);
+    addL(doc, 'visibilitychange', () => { if (cardOpen && !doc.hidden) sync(); });
 
     function destroy() {
       if (destroyed) return;
@@ -1091,6 +1015,7 @@
         } catch {}
       }
       embeddedShadowHosts.clear();
+      choiceEl = null;
       activePaneEl = null;
       lastSegments = [];
     }
@@ -1128,6 +1053,7 @@
     PRISM_SEC_TESTID,
     PRISM_STYLE_ID,
     formatDataSourceLabel,
+    quotaRows,
     computeHudSegments,
     createStatusPillController,
   };
