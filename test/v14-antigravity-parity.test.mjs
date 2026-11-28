@@ -524,20 +524,14 @@ test('6. draftGuard records composer attachment count and shows gentle re-attach
     hydrationGraceMs: 0,
     getLang: () => 'zh-CN',
   });
-  const saved = dg.flushNow('cid-media-1');
+  const saved = dg.flushNow();
   assert.equal(saved.attachmentCount, 2);
 
   // Simulate session reload with empty composer
   ta.value = '';
-  const loaded = draftMod.loadDraft(storage, 'cid-media-1');
+  const loaded = draftMod.loadDraft(storage, 'default-session');
   assert.equal(loaded.attachmentCount, 2);
 
-  // Trigger restore bar rendering for cid-media-1
-  const row = makeEl('div');
-  row.setAttribute('data-testid', 'conversation-row-sidebar');
-  row.setAttribute('data-cascade-id', 'cid-media-1');
-  row.setAttribute('data-active', '1');
-  doc.body.appendChild(row);
   dg.sync();
   const bar = doc.querySelector('[data-testid="ag-sg-draft-bar"]');
   assert.ok(bar && !bar.hidden);

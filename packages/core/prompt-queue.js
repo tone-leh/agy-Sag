@@ -20,11 +20,11 @@
   width:100%;
   margin:0 0 8px 0;
   padding:6px 10px;
-  border-radius:10px;
+  border-radius:var(--sag-radius-btn,8px);
   border:1px solid var(--border,rgba(148,163,184,.24));
   background:color-mix(in srgb,var(--popover,var(--card,#ffffff)) 94%,transparent);
   color:var(--foreground,#0f172a);
-  font:12px/1.35 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif;
+  font:12px/16px var(--sag-font-sans,system-ui,sans-serif);
   z-index:28;
 }
 .ag-sag-queue-bar[hidden]{display:none!important;}
@@ -43,7 +43,7 @@
   color:var(--muted-foreground,var(--foreground,#475569));
   border-radius:999px;
   padding:2px 9px;
-  font:500 11px/1.3 inherit;
+  font:500 12px/16px var(--sag-font-sans,system-ui,sans-serif);
   cursor:pointer;
 }
 .ag-sag-queue-trigger[hidden]{display:none!important;}
@@ -81,9 +81,9 @@
   border:1px solid var(--border,rgba(148,163,184,.28));
   background:color-mix(in srgb,var(--secondary,rgba(148,163,184,.14)) 75%,transparent);
   color:var(--foreground,#0f172a);
-  border-radius:7px;
+  border-radius:var(--sag-radius-btn,8px);
   padding:2px 7px;
-  font:500 11px/1.3 inherit;
+  font:500 12px/16px var(--sag-font-sans,system-ui,sans-serif);
   cursor:pointer;
 }
 .ag-sag-queue-btn:disabled{opacity:.45;cursor:not-allowed;}
@@ -103,7 +103,7 @@
   align-items:center;
   gap:6px;
   padding:4px 6px;
-  border-radius:7px;
+  border-radius:var(--sag-radius-btn,8px);
   background:color-mix(in srgb,var(--secondary,rgba(148,163,184,.12)) 65%,transparent);
 }
 .ag-sag-queue-idx{
@@ -135,7 +135,7 @@
   min-width:0;
   box-sizing:border-box;
   border:1px solid var(--border,rgba(148,163,184,.32));
-  border-radius:7px;
+  border-radius:var(--sag-radius-btn,8px);
   background:var(--background,transparent);
   color:var(--foreground,#0f172a);
   padding:4px 8px;
@@ -279,89 +279,8 @@
       return [];
     }
   }
-
   function getUiStrings(lang) {
-    const low = String(lang || '').toLowerCase();
-    if (low === 'zh-tw' || low === 'zh-hk' || low === 'zh-hant') {
-      return {
-        addTrigger: '+ 排隊',
-        title: '指令佇列',
-        pause: '暫停',
-        resume: '繼續',
-        clear: '清空',
-        collapse: '收合',
-        add: '加入',
-        placeholder: '輸入後續指令，按 Enter 加入佇列…',
-        moveUp: '上移',
-        moveDown: '下移',
-        moveTop: '置頂',
-        edit: '編輯',
-        save: '儲存',
-        cancel: '取消',
-        remove: '刪除',
-        statusPaused: '已暫停',
-        statusStreaming: '等待目前回覆完成',
-        statusDraft: '輸入框有草稿，已自動暫停',
-        statusApproval: '等待審批處理，已自動暫停',
-        statusSpecLock: 'agy-NOV Spec 寫鎖生效，佇列暫停',
-        statusNativeQueue: '偵測到原生排隊/立即傳送，已自動暫停',
-        statusSubmitUnconfirmed: '未能確認送出，已保留在佇列並暫停',
-        statusReady: '空閒後自動送出',
-      };
-    }
-    const isZh = low.startsWith('zh');
-    if (isZh) {
-      return {
-        addTrigger: '+ 排队',
-        title: '指令队列',
-        pause: '暂停',
-        resume: '继续',
-        clear: '清空',
-        collapse: '收起',
-        add: '入队',
-        placeholder: '输入后续指令，按 Enter 入队…',
-        moveUp: '上移',
-        moveDown: '下移',
-        moveTop: '置顶',
-        edit: '编辑',
-        save: '保存',
-        cancel: '取消',
-        remove: '删除',
-        statusPaused: '已暂停',
-        statusStreaming: '等待当前回复完成',
-        statusDraft: '输入框有草稿，已自动暂停',
-        statusApproval: '等待审批处理，已自动暂停',
-        statusSpecLock: 'agy-NOV Spec 写锁生效，队列暂停',
-        statusNativeQueue: '检测到原生排队/立即发送，已自动暂停',
-        statusSubmitUnconfirmed: '未能确认发送，已保留在队列并暂停',
-        statusReady: '空闲后自动发送',
-      };
-    }
-    return {
-      addTrigger: '+ Queue',
-      title: 'Prompt Queue',
-      pause: 'Pause',
-      resume: 'Resume',
-      clear: 'Clear',
-      collapse: 'Hide',
-      add: 'Add',
-      placeholder: 'Queue next prompt, press Enter…',
-      moveUp: 'Up',
-      moveDown: 'Down',
-      moveTop: 'Top',
-      edit: 'Edit',
-      save: 'Save',
-      cancel: 'Cancel',
-      remove: 'Remove',
-      statusPaused: 'Paused',
-      statusStreaming: 'Waiting for stream',
-      statusDraft: 'Paused: composer has draft',
-      statusApproval: 'Paused: approval pending',
-      statusSpecLock: 'Paused: agy-NOV Spec write-lock active',
-      statusNativeQueue: 'Paused: native Send Now queue active',
-      statusSubmitUnconfirmed: 'Paused: submit not confirmed (kept in queue)',
-      statusReady: 'Auto-send when idle',
-    };
+    return resolveDep('__agSgI18n', './i18n.js').getQueueStrings(lang);
   }
 
   function createPromptQueueController(options = {}) {
@@ -405,6 +324,7 @@
     let panelOpen = false;
     let destroyed = false;
     let currentCid = '';
+    const pendingSends = new Map();
     let items = [];
     let seq = 0;
     let lastSkipReason = null;
@@ -641,6 +561,8 @@
       if (items.length === 0) return { ready: false, reason: 'empty' };
 
       const scope = getScope();
+      if (pendingSends.has(currentCid)) return { ready: false, reason: 'submit-unconfirmed' };
+      if (coexist.isComposing?.(findComposerEditor(scope))) return { ready: false, reason: 'composer-occupied' };
       if (checkStreaming(scope)) {
         return { ready: false, reason: 'streaming' };
       }
@@ -672,7 +594,7 @@
 
     function writeAndSubmitComposer(text, scope) {
       const ed = findComposerEditor(scope);
-      if (!ed) return { ok: false, reason: 'no-editor' };
+      if (!ed || !ctxSrc.ownsNode(scope, ed)) return { ok: false, reason: 'no-editor' };
       if (typeof coexist?.writeComposerTextSafely === 'function') {
         const wrote = coexist.writeComposerTextSafely(doc, win, ed, text, { replace: true });
         if (!wrote) return { ok: false, reason: 'insert-failed' };
@@ -740,19 +662,12 @@
         }
         return null;
       };
-      const isSubmitted = () => {
-        const after = readEditorValue(ed);
-        return after === '' || checkStreaming(scope);
-      };
       const sendBtn =
         pickBtn([box, formScope, fb], ['[data-testid="send-button"]', '[data-testid="input-send-button"]']) ||
         pickBtn([box, formScope, fb], ['button[type="submit"]']);
       if (sendBtn) {
         sendBtn.click();
-        if (isSubmitted()) {
-          return { ok: true, method: 'click-send-button' };
-        }
-        return { ok: false, reason: 'submit-unconfirmed' };
+        return { ok: true, method: 'click-send-button' };
       }
 
       const KEv = win?.KeyboardEvent || globalThis.KeyboardEvent;
@@ -760,9 +675,7 @@
         try {
           const ev = new KEv('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true });
           ed.dispatchEvent?.(ev);
-          if (isSubmitted()) {
-            return { ok: true, method: 'enter-key' };
-          }
+          return { ok: true, method: 'enter-key' };
         } catch {}
       }
       return { ok: false, reason: 'submit-unconfirmed' };
@@ -1156,10 +1069,34 @@
       dispatchTimer?.unref?.();
     }
 
+    function finishDispatch(item, method) {
+      items = items.filter(({ id }) => id !== item.id);
+      saveQueue(storage, currentCid, items);
+      lastSkipReason = null;
+      dispatchedCount += 1;
+      lastDispatchedItem = { ...item };
+      renderBar();
+      emitQueueChange();
+      return { dispatched: true, item: { ...item }, method };
+    }
+
+    function confirmDispatch() {
+      const pending = pendingSends.get(currentCid);
+      if (!pending) return null;
+      const owner = ctxSrc.conversationOwner(doc, win, getScope());
+      if (!ctxSrc.sameConversation(pending.owner, owner) ||
+          !ctxSrc.hasSentTurn(owner, pending.turns, pending.item.text, exporter.extractNodeTextWithoutOwned)) return null;
+      pendingSends.delete(currentCid);
+      if (!items.some(({ id }) => id === pending.id)) return null;
+      return finishDispatch(pending.item, pending.method);
+    }
+
     function flushIfReady() {
       clearDispatchTimer();
       if (destroyed) return { dispatched: false, reason: 'destroyed' };
       refreshCascade(false);
+      const confirmed = confirmDispatch();
+      if (confirmed) return confirmed;
 
       const check = evaluateReadiness();
       if (!check.ready) {
@@ -1177,54 +1114,48 @@
 
       if (typeof options.onDispatch === 'function') {
         const snapshot = { id: head.id, text: head.text, createdAt: head.createdAt };
-        items.shift();
-        saveQueue(storage, currentCid, items);
+        const cid = currentCid;
         let outcome;
         try {
           outcome = options.onDispatch(snapshot, { cascadeId: currentCid });
         } catch {
-          items.unshift(head);
-          saveQueue(storage, currentCid, items);
           lastSkipReason = 'dispatch-error';
           renderBar();
           return { dispatched: false, reason: 'dispatch-error' };
         }
-        if (outcome === false || (outcome && typeof outcome === 'object' && outcome.ok === false)) {
-          items.unshift(head);
-          saveQueue(storage, currentCid, items);
+        if (outcome !== true && outcome?.ok !== true) {
           lastSkipReason = (outcome && outcome.reason) || 'dispatch-rejected';
           renderBar();
           return { dispatched: false, reason: lastSkipReason };
         }
-        lastSkipReason = null;
-        dispatchedCount += 1;
-        lastDispatchedItem = snapshot;
-        renderBar();
-        emitQueueChange();
-        return { dispatched: true, item: snapshot, method: 'custom-callback' };
+        if (detectCascadeId() !== cid || currentCid !== cid) {
+          const remaining = loadQueue(storage, cid, nowFn()).filter(({ id }) => id !== head.id);
+          saveQueue(storage, cid, remaining);
+          return { dispatched: true, item: snapshot, method: 'custom-callback' };
+        }
+        return finishDispatch(snapshot, 'custom-callback');
       }
 
+      const owner = ctxSrc.conversationOwner(doc, win, check.scope);
+      const pending = { id: head.id, item: head, owner, turns: ctxSrc.userTurns(owner) };
+      pendingSends.set(currentCid, pending);
       const res = writeAndSubmitComposer(head.text, check.scope);
       if (!res.ok) {
         lastSkipReason = res.reason || 'insert-failed';
-        if (res.reason === 'submit-unconfirmed') {
-          paused = true;
-          clearDispatchTimer();
-        }
+        if (res.reason !== 'submit-unconfirmed') pendingSends.delete(owner.cid);
         renderBar();
         emitQueueChange();
         return { dispatched: false, reason: lastSkipReason };
       }
 
-      const dispatchedItem = { id: head.id, text: head.text, createdAt: head.createdAt };
-      items.shift();
-      saveQueue(storage, currentCid, items);
-      lastSkipReason = null;
-      dispatchedCount += 1;
-      lastDispatchedItem = dispatchedItem;
+      pending.method = res.method;
+      if (owner.cid === currentCid && detectCascadeId() === currentCid) {
+        const result = confirmDispatch();
+        if (result) return result;
+      }
+      lastSkipReason = 'submit-unconfirmed';
       renderBar();
-      emitQueueChange();
-      return { dispatched: true, item: dispatchedItem, method: res.method };
+      return { dispatched: false, reason: lastSkipReason };
     }
 
     function enqueue(text) {
@@ -1254,6 +1185,7 @@
       const idx = items.findIndex((it) => it.id === id);
       if (idx < 0) return false;
       items.splice(idx, 1);
+      if (pendingSends.get(currentCid)?.id === id) pendingSends.delete(currentCid);
       saveQueue(storage, currentCid, items);
       if (items.length === 0) {
         clearDispatchTimer();
@@ -1284,6 +1216,7 @@
     function editItem(id, nextText) {
       if (destroyed || !id) return false;
       refreshCascade(false);
+      if (pendingSends.get(currentCid)?.id === id) return false;
       const normalized = normalizeQueueText(nextText);
       if (!normalized) return false;
       const idx = items.findIndex((it) => it.id === id);
@@ -1316,6 +1249,7 @@
       items = [];
       clearDispatchTimer();
       lastSkipReason = null;
+      pendingSends.delete(currentCid);
       clearQueue(storage, currentCid);
       renderBar();
       emitQueueChange();
@@ -1395,6 +1329,7 @@
         removeOwnedDom();
         return;
       }
+      confirmDispatch();
       if (items.length > 0 && !paused) {
         const check = evaluateReadiness();
         if (!check.ready && check.reason !== 'empty') {
@@ -1537,6 +1472,7 @@
         items: cloneItems(items),
         lastSkipReason,
         autoPaused:
+          lastSkipReason === 'submit-unconfirmed' ||
           lastSkipReason === 'composer-occupied' ||
           lastSkipReason === 'blocking-approval' ||
           lastSkipReason === 'spec-write-lock' ||

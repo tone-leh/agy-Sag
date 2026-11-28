@@ -362,6 +362,7 @@
     });
     const cfg = compactGuard.getConfig();
 
+    const stopComposition = coexist.watchComposition?.(doc);
     draftGuard = draftMod?.createDraftGuardController
       ? draftMod.createDraftGuardController({
           win,
@@ -402,27 +403,16 @@
       onExportMarkdown: options.onExportMarkdown,
       onDownloadMarkdown: options.onDownloadMarkdown,
       isRollbackAvailable: () => Boolean(novSynergy?.isConnected?.() && novSynergy?.getState?.()?.config?.modules?.guard),
-      onCompactFromTurn: ({ turnNum, snippet }) => {
+      onCompactFromTurn: ({ turnNum, snippet, owner }) => {
         const cmd = `/compact Focus on turn #${turnNum}${snippet ? `: ${snippet}` : ''}`;
-        if (promptLibrary?.insertIntoComposer) {
-          return promptLibrary.insertIntoComposer(cmd, { mode: 'replace' });
-        }
         const ctxSrc = resolveDep('__agSgContextSource', './context-source.js');
-        const ed = ctxSrc?.findComposerEditor?.(doc);
-        if (!ed) return { ok: false, reason: 'no-editor' };
-        return { ok: Boolean(coexist.writeComposerTextSafely(doc, win, ed, cmd, { replace: true })) };
+        if (!ctxSrc.sameConversation(owner, ctxSrc.conversationOwner(doc, win)) ||
+            ctxSrc.readComposerDraft(doc, owner.scope)) return { ok: false, reason: 'draft-present' };
+        return promptLibrary?.insertIntoComposer(cmd, { owner });
       },
-      onRollbackTurn: ({ turnNum, snippet }) => {
+      onRollbackTurn: ({ turnNum, snippet, owner }) => {
         const prompt = `Please use agy-NOV guard to list snapshots before turn #${turnNum}${snippet ? ` ("${snippet}")` : ''} and confirm before rolling back workspace files.`;
-        if (promptLibrary?.insertIntoComposer) {
-          return promptLibrary.insertIntoComposer(prompt, { mode: 'append' });
-        }
-        const ctxSrc = resolveDep('__agSgContextSource', './context-source.js');
-        const ed = ctxSrc?.findComposerEditor?.(doc);
-        if (!ed) return { ok: false, reason: 'no-editor' };
-        const existing = String(ctxSrc?.readComposerDraft?.(doc) || '');
-        const finalText = existing.trim() ? `${existing}\n\n${prompt}` : prompt;
-        return { ok: Boolean(coexist.writeComposerTextSafely(doc, win, ed, finalText, { replace: true })) };
+        return promptLibrary?.insertIntoComposer(prompt, { owner });
       },
     });
 
@@ -1096,6 +1086,7 @@
         quotaPulse?.destroy?.();
         cleanSlate?.destroy?.();
         draftGuard?.destroy?.();
+        stopComposition?.();
         compactGuard.destroy();
         outlineBookmarks.destroy();
         bookmarkVault?.destroy?.();

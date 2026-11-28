@@ -312,7 +312,11 @@ test('4. thought-translator.js: strict opt-in, streaming guard, bilingual/transl
   panel.appendChild(origP);
   card.appendChild(triggerBtn);
   card.appendChild(panel);
-  doc.body.appendChild(card);
+  const conversation = doc.createElement('div');
+  conversation.setAttribute('data-testid', 'conversation-view');
+  conversation.setAttribute('data-cascade-id', '11111111-2222-4333-8444-555555555555');
+  conversation.appendChild(card);
+  doc.body.appendChild(conversation);
 
   const sideRow = doc.createElement('div');
   sideRow.setAttribute('data-testid', 'conversation-row-sidebar');
@@ -359,6 +363,14 @@ test('4. thought-translator.js: strict opt-in, streaming guard, bilingual/transl
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(panel.getAttribute('data-ag-sag-thought-hide-src'), '1');
   assert.ok(!origP.style.display, 'Must not mutate host child inline style.display');
+
+  // Late responses must never populate a reused thought panel after a session switch.
+  const late = ctrl.translatePanel(panel, { force: true });
+  const request = requests.at(-1);
+  conversation.setAttribute('data-cascade-id', '99999999-2222-4333-8444-555555555555');
+  assert.equal(ctrl.applyStreamChunk(request.requestId, 'Foreign translation'), false);
+  assert.equal((await late).ok, false);
+  assert.equal(doc.querySelector('[data-testid="ag-sag-thought-box"]'), null);
 
   // Obsidian Prism yield check
   doc.documentElement.setAttribute('data-ag-prism-thought-owner', 'obsidian-prism-thought');

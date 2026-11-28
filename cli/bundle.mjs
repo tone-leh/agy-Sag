@@ -617,8 +617,8 @@ function encodeDictLiteral(dict) {
 function collectBpeNgramCandidates(text, { minOccurrences = 3, maxCount = 420, symBytes = 2, skipToken = null } = {}) {
   const freq = new Map();
   const len = text.length;
-  for (let n = 6; n >= 2; n -= 1) {
-    const step = len > 120000 ? 2 : 1;
+  for (let n = 11; n >= 2; n -= 1) {
+    const step = 1;
     for (let i = 0; i <= len - n; i += step) {
       const tok = text.slice(i, i + n);
       if (skipToken && skipToken(tok)) continue;
@@ -669,7 +669,7 @@ function compressWithFreeSymbols(rawText, candidates, { minOccurrences = 2, entr
 
   // Optional BPE-style second pass over already-compressed text (zero extra decoder overhead)
   for (let pass = 0; pass < bpePasses; pass += 1) {
-    const extra = collectBpeNgramCandidates(packed, { minOccurrences: 3, maxCount: 420, skipToken: skipBpeToken });
+    const extra = collectBpeNgramCandidates(packed, { minOccurrences: 3, maxCount: 1000, skipToken: skipBpeToken });
     if (!extra.length) break;
     const prevLen = dict.length;
     applyList(extra, 3);
@@ -1168,7 +1168,7 @@ function packFrozenObjectConst(code, constName, runtimeObj = null) {
 }
 
 function packI18nCopies(code, module) {
-  const names = ['PACKS', 'SAG_UI_PACKS', 'STATUS_COPY', 'SETTINGS_COPY'];
+  const names = ['PACKS', 'SAG_UI_PACKS', 'STATUS_COPY', 'SETTINGS_COPY', 'INTERACTION_COPY', 'QUEUE_COPY'];
   const data = Object.fromEntries(names.map((name) => [name, module[name]]));
   const ranges = names.map((name) => ({ name, ...staticObjectRange(code, name) }));
   if (ranges.some(({ objStart }) => objStart === undefined)) return code;

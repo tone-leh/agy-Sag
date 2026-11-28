@@ -2432,11 +2432,43 @@
     'pt-BR': 'Ativar|Horário silencioso|Priorizar Prism|Priorizar agy-Sag|Aprovado|Bloqueado|Ignorado pela regra',
   };
   const ACTION_KEYS = ['approvalEnable', 'guardQuietLabel', 'conflictYield', 'conflictTakeover', 'approvalAccepted', 'approvalBlocked', 'approvalSkipped'];
+  const INTERACTION_KEYS = 'translationReady translationOriginal translationHide translationRetry translationWorking translationFailed translationStopped interactionChanged fillRollback vaultAll vaultQueryHint vaultOffline vaultCopied snippetRequired translationStop'.split(' ');
+  const INTERACTION_COPY = {
+    "en": "Translation|Show original|Hide translation|Translate again|Translating…|Translation failed|Stopped|Conversation changed. Reopen this tool.|Fill rollback request|All conversations|Enter at least 2 characters|Search unavailable. Start agy-Sag and try again.|Snippet copied|Add a title and text.|Stop",
+    "zh-CN": "译文|查看原文|隐藏译文|重新翻译|正在翻译…|翻译失败|已停止|对话已切换，请重新打开此工具。|填入回滚请求|全部会话|请输入至少 2 个字符|暂时无法搜索，请启动 agy-Sag 后重试。|已复制片段|请填写标题和正文。|停止",
+    "zh-TW": "譯文|查看原文|隱藏譯文|重新翻譯|正在翻譯…|翻譯失敗|已停止|對話已切換，請重新開啟此工具。|填入回復請求|全部對話|請輸入至少 2 個字元|暫時無法搜尋，請啟動 agy-Sag 後再試。|已複製片段|請填寫標題和內文。|停止",
+    "ja": "翻訳|原文を表示|翻訳を隠す|再翻訳|翻訳中…|翻訳に失敗しました|停止しました|チャットが切り替わりました。ツールを開き直してください。|復元リクエストを入力|すべてのチャット|2 文字以上入力してください|検索できません。agy-Sag を起動して再試行してください。|抜粋をコピーしました|タイトルと本文を入力してください。|停止",
+    "ko": "번역문|원문 보기|번역 숨기기|다시 번역|번역 중…|번역 실패|중지됨|대화가 바뀌었습니다. 도구를 다시 여세요.|되돌리기 요청 입력|모든 대화|두 글자 이상 입력하세요|검색할 수 없습니다. agy-Sag를 시작하고 다시 시도하세요.|발췌문이 복사되었습니다|제목과 본문을 입력하세요.|중지",
+    "es": "Traducción|Ver original|Ocultar traducción|Volver a traducir|Traduciendo…|Error de traducción|Detenida|Cambió la conversación. Vuelve a abrir la herramienta.|Rellenar solicitud de reversión|Todas las conversaciones|Escribe al menos 2 caracteres|Búsqueda no disponible. Inicia agy-Sag y vuelve a intentarlo.|Fragmento copiado|Añade un título y texto.|Detener",
+    "fr": "Traduction|Voir le texte original|Masquer la traduction|Traduire à nouveau|Traduction en cours…|Échec de la traduction|Arrêtée|La discussion a changé. Rouvrez cet outil.|Renseigner la demande de restauration|Toutes les discussions|Saisissez au moins 2 caractères|Recherche indisponible. Lancez agy-Sag et réessayez.|Extrait copié|Ajoutez un titre et du texte.|Arrêter",
+    "de": "Übersetzung|Original anzeigen|Übersetzung ausblenden|Erneut übersetzen|Wird übersetzt…|Übersetzung fehlgeschlagen|Angehalten|Der Chat wurde gewechselt. Öffne das Werkzeug erneut.|Anfrage zum Rückgängigmachen einfügen|Alle Chats|Mindestens 2 Zeichen eingeben|Suche nicht verfügbar. Starte agy-Sag und versuche es erneut.|Auszug kopiert|Gib einen Titel und Text ein.|Stoppen",
+    "ru": "Перевод|Показать оригинал|Скрыть перевод|Перевести снова|Идёт перевод…|Ошибка перевода|Остановлено|Чат изменился. Откройте инструмент снова.|Вставить запрос на откат|Все чаты|Введите минимум 2 символа|Поиск недоступен. Запустите agy-Sag и повторите попытку.|Фрагмент скопирован|Введите заголовок и текст.|Остановить",
+    "pt-BR": "Tradução|Ver original|Ocultar tradução|Traduzir novamente|Traduzindo…|Falha na tradução|Interrompida|A conversa mudou. Abra a ferramenta novamente.|Preencher pedido de reversão|Todas as conversas|Digite pelo menos 2 caracteres|Busca indisponível. Inicie o agy-Sag e tente novamente.|Trecho copiado|Adicione um título e texto.|Parar",
+  };
+  const QUEUE_COPY = {
+    "en": "+ Queue|Prompt queue|Pause|Resume|Clear|Hide|Add|Type a prompt and press Enter|Up|Down|Top|Edit|Save|Cancel|Remove|Paused|Waiting for the reply|Draft in the composer|Waiting for approval|Waiting for the workspace lock|Waiting for the app’s queue|Waiting for send confirmation|Sends when idle",
+    "zh-CN": "+ 排队|提示词队列|暂停|继续|清空|收起|加入|输入提示词后按回车|上移|下移|置顶|编辑|保存|取消|删除|已暂停|等待当前回复|输入框有草稿|等待确认|等待工作区解锁|等待应用队列|等待确认发送|空闲后发送",
+    "zh-TW": "+ 排隊|提示詞佇列|暫停|繼續|清空|收合|加入|輸入提示詞後按 Enter|上移|下移|置頂|編輯|儲存|取消|刪除|已暫停|等待目前回覆|輸入框有草稿|等待確認|等待工作區解鎖|等待應用程式佇列|等待確認送出|閒置後送出",
+    "ja": "+ キュー|プロンプトキュー|一時停止|再開|消去|閉じる|追加|入力して Enter|上へ|下へ|先頭へ|編集|保存|キャンセル|削除|一時停止中|応答を待っています|入力欄に下書きがあります|承認待ち|作業領域のロック解除待ち|アプリのキュー待ち|送信確認待ち|待機時に送信",
+    "ko": "+ 대기열|프롬프트 대기열|일시 중지|재개|비우기|접기|추가|입력 후 Enter|위로|아래로|맨 위로|편집|저장|취소|삭제|일시 중지됨|응답 대기 중|입력란에 초안이 있음|승인 대기 중|작업 공간 잠금 해제 대기|앱 대기열 처리 대기|전송 확인 대기|유휴 상태에서 전송",
+    "es": "+ Cola|Cola de mensajes|Pausar|Reanudar|Vaciar|Ocultar|Añadir|Escribe y pulsa Intro|Subir|Bajar|Al inicio|Editar|Guardar|Cancelar|Eliminar|En pausa|Esperando la respuesta|Hay un borrador|Esperando aprobación|Esperando el desbloqueo del espacio|Esperando la cola de la aplicación|Esperando confirmación de envío|Envío al quedar libre",
+    "fr": "+ File|File de messages|Pause|Reprendre|Vider|Masquer|Ajouter|Saisissez le texte et validez|Monter|Descendre|En tête|Modifier|Enregistrer|Annuler|Supprimer|En pause|En attente de réponse|Un brouillon est en cours|En attente d’approbation|En attente du déverrouillage|En attente de la file de l’application|En attente de confirmation d’envoi|Envoi quand disponible",
+    "de": "+ Warteschlange|Nachrichtenwarteschlange|Pausieren|Fortsetzen|Leeren|Ausblenden|Hinzufügen|Text eingeben und Enter drücken|Hoch|Runter|Nach oben|Bearbeiten|Speichern|Abbrechen|Entfernen|Pausiert|Warte auf Antwort|Entwurf im Eingabefeld|Warte auf Freigabe|Warte auf Entsperrung|Warte auf die App-Warteschlange|Warte auf Sendebestätigung|Sendet bei Leerlauf",
+    "ru": "+ Очередь|Очередь сообщений|Приостановить|Продолжить|Очистить|Свернуть|Добавить|Введите сообщение и нажмите Enter|Вверх|Вниз|В начало|Изменить|Сохранить|Отмена|Удалить|На паузе|Ожидание ответа|Есть черновик|Ожидание подтверждения|Ожидание разблокировки|Ожидание очереди приложения|Ожидание подтверждения отправки|Отправка в свободное время",
+    "pt-BR": "+ Fila|Fila de mensagens|Pausar|Retomar|Limpar|Recolher|Adicionar|Digite e pressione Enter|Subir|Descer|Para o topo|Editar|Salvar|Cancelar|Remover|Em pausa|Aguardando resposta|Há um rascunho|Aguardando aprovação|Aguardando desbloqueio|Aguardando a fila do aplicativo|Aguardando confirmação de envio|Envia quando livre",
+  };
+  const QUEUE_KEYS = 'addTrigger title pause resume clear collapse add placeholder moveUp moveDown moveTop edit save cancel remove statusPaused statusStreaming statusDraft statusApproval statusSpecLock statusNativeQueue statusSubmitUnconfirmed statusReady'.split(' ');
+  function getQueueStrings(lang) {
+    const loc = normalizeLang(lang);
+    const copy = QUEUE_COPY[loc === 'yue' ? 'zh-TW' : loc] || QUEUE_COPY.en;
+    return Object.fromEntries(copy.split('|').map((value, i) => [QUEUE_KEYS[i], value]));
+  }
   const SETTINGS_STRINGS = Object.fromEntries(Object.entries(SETTINGS_COPY).map(([lang, copy]) => [
     lang, Object.freeze({
       ...(SAG_UI_PACKS[lang] || SAG_UI_PACKS.en),
       ...Object.fromEntries(copy.split('|').map((value, i) => [SETTINGS_KEYS[i], value])),
       ...Object.fromEntries(SETTINGS_ACTIONS[lang].split('|').map((value, i) => [ACTION_KEYS[i], value])),
+      ...Object.fromEntries(INTERACTION_COPY[lang].split('|').map((value, i) => [INTERACTION_KEYS[i], value])),
     }),
   ]));
 
@@ -2482,5 +2514,5 @@
     );
   }
 
-  return { PACKS, SAG_UI_PACKS, STATUS_COPY, SETTINGS_COPY, normalizeLang, detectLang, getStrings, getSagStrings, getStatusStrings, formatTemplate };
+  return { PACKS, SAG_UI_PACKS, STATUS_COPY, SETTINGS_COPY, INTERACTION_COPY, QUEUE_COPY, getQueueStrings, normalizeLang, detectLang, getStrings, getSagStrings, getStatusStrings, formatTemplate };
 });

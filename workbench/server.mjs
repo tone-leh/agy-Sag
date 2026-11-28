@@ -176,7 +176,7 @@ export function buildHtmlPage() {
   <aside class="controls" data-ag-no-i18n="1">
     <div>
       <h1>agy-Sag · Offline Workbench</h1>
-      <div style="font-size:11.5px;color:var(--muted-foreground)">All-in-One 全模块离线交互沙盒 · 零碰实机</div>
+      <div style="font-size:11.5px;color:var(--muted-foreground)">模拟数据 · 离线预览 / Simulated data · Offline preview</div>
     </div>
 
     <div class="ctl-group" id="preset-panel">

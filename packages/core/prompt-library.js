@@ -427,6 +427,8 @@
     let enabled = Boolean(options.enabled);
     let destroyed = false;
     let modalOpen = false;
+    let modalOwner = null;
+    let returnFocus = null;
     let activeFilter = 'all'; // 'all' | 'slash' | 'builtin' | 'user' | 'nov'
     let queryText = '';
     let selectedIndex = 0;
@@ -562,70 +564,22 @@
 
     function insertIntoComposer(text, opts = {}) {
       const payload = String(text ?? '');
-      const mode = (typeof opts === 'string' ? opts : opts?.mode) || insertMode || 'append';
-      if (!payload && mode !== 'replace') return { ok: false, reason: 'empty' };
-      const scope = getScope();
-      const ed = ctxSrc?.findComposerEditor ? ctxSrc.findComposerEditor(doc, scope) : null;
-      if (!ed) return { ok: false, reason: 'no-editor' };
-
-      const existing = ctxSrc?.readComposerDraft ? String(ctxSrc.readComposerDraft(doc, scope) || '') : '';
-      const hasExisting = existing.trim().length > 0;
-      const finalText = hasExisting && mode !== 'replace' ? `${existing}\n\n${payload}` : payload;
-
-      try {
-        ed.focus?.();
-        const tag = String(ed.tagName || '').toUpperCase();
-        if (tag === 'TEXTAREA' || tag === 'INPUT') {
-          ed.value = finalText;
-          try {
-            if (typeof ed.setSelectionRange === 'function') {
-              ed.setSelectionRange(finalText.length, finalText.length);
-            }
-          } catch {}
-          const EvCtor = win?.Event || Event;
-          ed.dispatchEvent?.(new EvCtor('input', { bubbles: true }));
-          return { ok: true, mode: hasExisting && mode !== 'replace' ? 'append' : 'replace', length: finalText.length };
-        }
-
-        // Lexical / contenteditable: prefer execCommand('insertText') with strict editor-scoped Selection
-        const insertDelta = hasExisting && mode !== 'replace' ? `\n\n${payload}` : payload;
-        if (mode === 'replace' && hasExisting) {
-          let scopedSelect = false;
-          if (typeof win?.getSelection === 'function' && typeof doc.createRange === 'function') {
-            try {
-              const range = doc.createRange();
-              range.selectNodeContents(ed);
-              const sel = win.getSelection();
-              sel?.removeAllRanges?.();
-              sel?.addRange?.(range);
-              scopedSelect = true;
-            } catch {}
-          }
-          if (!scopedSelect && typeof doc.execCommand === 'function') {
-            try { doc.execCommand('selectAll', false); } catch {}
-          }
-        } else if (hasExisting && typeof win?.getSelection === 'function' && typeof doc.createRange === 'function') {
-          try {
-            const range = doc.createRange();
-            range.selectNodeContents(ed);
-            range.collapse(false);
-            const sel = win.getSelection();
-            sel?.removeAllRanges?.();
-            sel?.addRange?.(range);
-          } catch {}
-        }
-
-        if (typeof doc.execCommand === 'function' && doc.execCommand('insertText', false, insertDelta)) {
-          return { ok: true, mode: hasExisting && mode !== 'replace' ? 'append' : 'replace', length: finalText.length };
-        }
-
-        ed.textContent = finalText;
-        const EvCtor = win?.Event || Event;
-        ed.dispatchEvent?.(new EvCtor('input', { bubbles: true }));
-        return { ok: true, mode: hasExisting && mode !== 'replace' ? 'append' : 'replace', length: finalText.length };
-      } catch {
+      if (!payload) return { ok: false, reason: 'empty' };
+      const requested = (typeof opts === 'string' ? opts : opts.mode) || 'append';
+      const owner = ctxSrc.conversationOwner(doc, win, getScope());
+      if (opts.owner && !ctxSrc.sameConversation(opts.owner, owner)) {
+        showCtxToast(t('interactionChanged'));
+        return { ok: false, reason: 'session-changed' };
+      }
+      const ed = ctxSrc.findComposerEditor(doc, owner.scope);
+      if (!ed || !ctxSrc.ownsNode(owner.scope, ed)) return { ok: false, reason: 'no-editor' };
+      const raw = String(/^(TEXTAREA|INPUT)$/.test(ed.tagName) ? ed.value : ed.textContent || '');
+      const mode = raw.trim() && requested !== 'replace' ? 'append' : 'replace';
+      const delta = mode === 'append' ? '\n\n' + payload : payload;
+      if (!coexist.writeComposerTextSafely(doc, win, ed, delta, { replace: mode === 'replace' })) {
         return { ok: false, reason: 'insert-failed' };
       }
+      return { ok: true, mode, length: (mode === 'append' ? raw.length : 0) + delta.length };
     }
 
     function applySelectedItem(item) {
@@ -642,7 +596,7 @@
         return;
       }
       const rendered = vars.length > 0 ? renderTemplate(item.body, varValues) : item.body;
-      const res = insertIntoComposer(rendered, { mode: insertMode });
+      const res = insertIntoComposer(rendered, { mode: insertMode, owner: modalOwner });
       if (typeof options.onInsert === 'function') {
         try {
           options.onInsert({ item, text: rendered, result: res });
@@ -1021,7 +975,7 @@
           body: bodyTa.value,
         });
         if (!res.ok) {
-          errEl.textContent = res.error || 'Invalid snippet';
+          errEl.textContent = t('snippetRequired');
           errEl.hidden = false;
           return;
         }
@@ -1426,6 +1380,7 @@
       if (!selection && !filePath && !allowQuickSlash) return false;
       ensureStyle();
       removeContextMenu();
+      const owner = ctxSrc.conversationOwner(doc, win, getScope());
 
       const menu = coexist?.markOwnedNoTranslate
         ? coexist.markOwnedNoTranslate(doc.createElement('div'))
@@ -1455,7 +1410,7 @@
           ev?.preventDefault?.();
           ev?.stopPropagation?.();
           removeContextMenu();
-          fn();
+          if (ctxSrc.sameConversation(owner, ctxSrc.conversationOwner(doc, win, getScope()))) fn();
         });
         menu.appendChild(b);
       };
@@ -1537,6 +1492,8 @@
     function open(openOpts = {}) {
       if (destroyed || !enabled) return false;
       selectionContext = typeof openOpts?.selection === 'string' ? openOpts.selection.trim().slice(0, 1200) : '';
+      if (!modalOpen) returnFocus = doc.activeElement;
+      modalOwner = ctxSrc.conversationOwner(doc, win, getScope());
       modalOpen = true;
       activeVarItem = null;
       editorMode = false;
@@ -1553,11 +1510,14 @@
 
     function close() {
       modalOpen = false;
+      modalOwner = null;
       activeVarItem = null;
       editorMode = false;
       editingSnippetId = null;
       selectionContext = '';
       if (backdropEl) backdropEl.hidden = true;
+      if (returnFocus?.isConnected && ctxSrc.ownsNode(backdropEl, doc.activeElement)) returnFocus.focus?.();
+      returnFocus = null;
     }
 
     function toggle() {
@@ -1566,7 +1526,7 @@
     }
 
     function onKeyDown(ev) {
-      if (destroyed || !enabled) return;
+      if (destroyed || !enabled || ev?.isComposing) return;
       const key = String(ev?.key || '');
       const code = String(ev?.code || '');
       const isPaletteChord =

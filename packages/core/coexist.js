@@ -1095,34 +1095,50 @@
     return api;
   }
 
+  const composing = new WeakSet();
+  function watchComposition(doc) {
+    let editor = null;
+    const end = () => { if (editor) composing.delete(editor); editor = null; };
+    const start = (event) => { end(); editor = event.target; if (editor) composing.add(editor); };
+    doc?.addEventListener?.('compositionstart', start, true);
+    doc?.addEventListener?.('compositionend', end, true);
+    return () => {
+      doc?.removeEventListener?.('compositionstart', start, true);
+      doc?.removeEventListener?.('compositionend', end, true);
+      end();
+    };
+  }
+  const isComposing = (editor) => composing.has(editor);
+
   function writeComposerTextSafely(doc, win, ed, text, { replace = true } = {}) {
-    if (!ed) return false;
+    if (!ed || isComposing(ed)) return false;
     try {
       ed.focus?.();
       const tag = String(ed.tagName || '').toUpperCase();
       if (tag === 'TEXTAREA' || tag === 'INPUT') {
-        ed.value = text;
+        ed.value = replace ? text : String(ed.value || '') + text;
+        try { ed.setSelectionRange?.(ed.value.length, ed.value.length); } catch {}
         ed.dispatchEvent?.(new (win?.Event || Event)('input', { bubbles: true }));
         return true;
       }
       const isLexical =
         ed?.getAttribute?.('data-lexical-editor') === 'true' ||
         Boolean(ed?.closest?.('[data-lexical-editor="true"]'));
-      if (replace) {
+      {
         let selected = false;
         if (typeof win?.getSelection === 'function' && typeof doc?.createRange === 'function') {
           try {
             const range = doc.createRange();
             range.selectNodeContents(ed);
+            if (!replace) range.collapse(false);
             const sel = win.getSelection();
+            if (!sel) return false;
             sel?.removeAllRanges?.();
             sel?.addRange?.(range);
             selected = true;
           } catch {}
         }
-        if (!selected && typeof doc?.execCommand === 'function') {
-          try { doc.execCommand('selectAll', false); } catch {}
-        }
+        if (!selected && isLexical && String(ed.textContent || '').trim()) return false;
       }
       const InputEv = win?.InputEvent || (typeof InputEvent === 'function' ? InputEvent : null);
       if (text === '') {
@@ -1163,7 +1179,7 @@
         }
         return false;
       }
-      ed.textContent = text;
+      ed.textContent = replace ? text : String(ed.textContent || '') + text;
       ed.dispatchEvent?.(new (win?.Event || Event)('input', { bubbles: true }));
       return true;
     } catch {
@@ -1214,6 +1230,8 @@
     getDomMutationBus,
     getHtmlAttrBus,
     writeComposerTextSafely,
+    watchComposition,
+    isComposing,
     readStoredConfig,
     writeStoredConfig,
     clearStoredConfig,

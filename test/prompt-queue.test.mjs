@@ -236,6 +236,10 @@ function createQueueDom({ cid = '11111111-2222-4333-8444-555555555555', lexical 
   sendBtn.addEventListener('click', () => {
     const val = lexical ? editor.textContent : editor.value;
     sentPayloads.push(val);
+    const turn = makeEl('div');
+    turn.setAttribute('data-testid', 'user-message-bubble');
+    turn.textContent = val;
+    conv.appendChild(turn);
     if (lexical) editor.textContent = '';
     else editor.value = '';
   });
@@ -249,6 +253,37 @@ function createQueueDom({ cid = '11111111-2222-4333-8444-555555555555', lexical 
 
   return { doc, makeEl, conv, compWrap, inputBox, editor, sendBtn, sentPayloads, docListeners };
 }
+
+test('PromptQueue retains unconfirmed sends and ignores another session’s turn', () => {
+  const dom = createQueueDom({ lexical: false });
+  const storage = createMockStorage();
+  const ctrl = pqMod.createPromptQueueController({ doc: dom.doc, win: { Event }, storage, autoObserve: false });
+  const cid = dom.conv.getAttribute('data-cascade-id');
+  const addTurn = (text) => {
+    const turn = dom.makeEl('div');
+    turn.setAttribute('data-testid', 'user-message-bubble');
+    turn.textContent = text;
+    dom.conv.appendChild(turn);
+    return turn;
+  };
+  dom.sendBtn.click = () => { dom.editor.value = ''; };
+  ctrl.enqueue('Validate changes');
+  assert.equal(ctrl.flushIfReady().reason, 'submit-unconfirmed');
+  assert.equal(ctrl.getItems().length, 1);
+  dom.conv.setAttribute('data-cascade-id', '99999999-2222-4333-8444-555555555555');
+  const foreign = addTurn('Validate changes');
+  ctrl.sync();
+  foreign.remove();
+  dom.conv.setAttribute('data-cascade-id', cid);
+  addTurn('Unrelated message');
+  ctrl.sync();
+  assert.equal(ctrl.getItems().length, 1);
+  addTurn('Validate changes');
+  ctrl.sync();
+  assert.equal(ctrl.getItems().length, 0);
+  ctrl.destroy();
+  assert.equal(dom.doc.querySelector('[data-testid="ag-sag-queue-bar"]'), null);
+});
 
 test('PromptQueue constants, trimming, truncation, and MAX_QUEUE_ITEMS enforcement', () => {
   assert.equal(pqMod.STORAGE_PREFIX, 'agSag.promptQueue.v1:');

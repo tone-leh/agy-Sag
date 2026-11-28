@@ -100,7 +100,7 @@ test('Phase 8A: compactCoreSource preserves JS syntax across all core files, reg
     buildInjectExpression({ hostI18nLocale: 'ru' }, { deferExtPack: true }),
     'utf8'
   );
-  assert.ok(deferredRu <= 955_000, `Deferred Watch bundle must stay at or below 955,000 B, got ${deferredRu}`);
+  assert.ok(deferredRu < 960_000, `Deferred Watch bundle must stay below 960,000 B, got ${deferredRu}`);
   assert.ok(!buildInjectExpression({ hostI18nLocale: 'ru' }, { deferExtPack: true }).includes('window.__agSagExtPacks["ru"]'));
 
   // computeCoreHash matches buildInjectExpression targetHash

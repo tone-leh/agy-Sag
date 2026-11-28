@@ -497,18 +497,15 @@ test('2. PromptQueue: binds send button strictly to active pane/composer and nev
     assert.equal(foreignSendClicks, 0);
     assert.equal(globalSubmitClicks, 0);
     assert.equal(pq.getItems().length, 1, 'Item must stay in queue when submit is unconfirmed');
-    assert.equal(pq.getDebugState().paused, true, 'Queue must auto-pause on unconfirmed submit');
+    assert.equal(pq.getDebugState().autoPaused, true, 'Hold the queue while send is unconfirmed');
     assert.equal(edA.value, 'Keep me safe until truly sent');
 
-    // Once Enter actually triggers submission (clears editor & prevents default), unpause and flush succeeds
     edA.value = '';
-    edA.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter') {
-        ev.preventDefault();
-        edA.value = '';
-      }
-    });
-    pq.setPaused(false);
+    assert.equal(pq.flushIfReady().dispatched, false);
+    const turn = makeEl('div');
+    turn.setAttribute('data-testid', 'user-message-bubble');
+    turn.textContent = 'Keep me safe until truly sent';
+    convA.appendChild(turn);
     const res2 = pq.flushIfReady();
     assert.equal(res2.dispatched, true);
     assert.equal(res2.method, 'enter-key');

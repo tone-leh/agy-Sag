@@ -131,6 +131,7 @@
     function openTurnRewindMenu(turnNum, snippet, anchorEl = null) {
       if (destroyed || !doc?.body) return false;
       closeRewindMenu();
+      const owner = ctxSrc.conversationOwner(doc, win, getScope());
       const sagStr = typeof i18n?.getSagStrings === 'function' ? i18n.getSagStrings(getLang()) : {};
       const menu = coexist.markOwnedNoTranslate(doc.createElement('div'));
       menu.className = 'ag-sag-ctx-menu';
@@ -154,7 +155,7 @@
           ev?.preventDefault?.();
           ev?.stopPropagation?.();
           closeRewindMenu();
-          fn();
+          if (ctxSrc.sameConversation(owner, ctxSrc.conversationOwner(doc, win))) fn();
         });
         menu.appendChild(b);
       };
@@ -163,13 +164,13 @@
         typeof options.onRollbackTurn === 'function' &&
         (typeof options.isRollbackAvailable !== 'function' || Boolean(options.isRollbackAvailable()));
       if (canNovRollback) {
-        addAct(sagStr.rewindNovFiles || 'Rollback files before this turn (agy-NOV)', 'nov-rollback', () => {
-          options.onRollbackTurn({ turnNum, snippet });
+        addAct(sagStr.fillRollback, 'nov-rollback', () => {
+          options.onRollbackTurn({ turnNum, snippet, owner });
         });
       }
       if (typeof options.onCompactFromTurn === 'function') {
         addAct(sagStr.rewindCompactFocus || 'Fill /compact focusing on this turn', 'compact-focus', () => {
-          options.onCompactFromTurn({ turnNum, snippet });
+          options.onCompactFromTurn({ turnNum, snippet, owner });
         });
       }
       addAct(sagStr.rewindCopyHandoff || 'Copy handoff brief up to this turn', 'copy-handoff', () => {
@@ -403,6 +404,7 @@
       const conv = getConv();
       if (!conv) return;
       const dockHost = conv.querySelector?.('[data-testid="autoscroll-viewport"]') || conv;
+      const owner = ctxSrc.conversationOwner(doc, win, getScope());
 
       const sorted = [...bookmarks].sort((a, b) => a - b);
       if (sorted.length === 0) {
@@ -504,7 +506,7 @@
         row.addEventListener('click', (ev) => {
           ev?.preventDefault?.();
           ev?.stopPropagation?.();
-          jumpToTurn(turnNum);
+          if (ctxSrc.sameConversation(owner, ctxSrc.conversationOwner(doc, win))) jumpToTurn(turnNum);
         });
 
         const num = doc.createElement('span');
@@ -738,7 +740,7 @@
           rbBtn.className = 'ag-sg-bm-star ag-sag-turn-rollback';
           rbBtn.setAttribute('data-ag-sag-rollback-turn', String(turnNum));
           rbBtn.textContent = '↺';
-          rbBtn.title = 'Fill agy-NOV guard rollback prompt for this turn';
+          rbBtn.title = i18n.getSagStrings(getLang()).fillRollback;
           rbBtn.setAttribute('aria-label', rbBtn.title);
           rbBtn.addEventListener('click', (ev) => {
             ev?.preventDefault?.();
@@ -746,7 +748,10 @@
             const liveTurn = Number(rbBtn.getAttribute('data-ag-sag-rollback-turn')) || turnNum;
             const rawSnippet = exporter.extractNodeTextWithoutOwned(bubble);
             const snippet = exporter.redactSecrets(rawSnippet).replace(/\s+/g, ' ').trim().slice(0, 64);
-            options.onRollbackTurn({ turnNum: liveTurn, snippet });
+            const owner = ctxSrc.conversationOwner(doc, win);
+            if (ctxSrc.ownsNode(owner.view, bubble) && owner.cid === currentCid) {
+              options.onRollbackTurn({ turnNum: liveTurn, snippet, owner });
+            }
           });
           if (safeAppend(host, rbBtn)) {
             ownedNodes.add(rbBtn);

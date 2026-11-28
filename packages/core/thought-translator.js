@@ -159,6 +159,8 @@
     const win = options.win || globalRoot;
     const doc = options.doc || win?.document || null;
     const coexist = options.coexist || resolveDep('__agSgCoexist', './coexist.js');
+    const ctxSrc = resolveDep('__agSgContextSource', './context-source.js');
+    const ownerNow = () => ctxSrc.conversationOwner(doc, win);
     const i18n = options.i18n || resolveDep('__agSgI18n', './i18n.js');
 
     let enabled = Boolean(options.enabled);
@@ -233,6 +235,9 @@
     const isRunValid = (epoch, node) =>
       epoch === runEpoch && !destroyed && enabled && !yieldedToPrism && !isPrismThoughtActive() && node && node.isConnected !== false;
 
+    const validThought = (rec) => !rec.stopped && !rec.stale && isRunValid(rec.epoch, rec.panel) &&
+      ctxSrc.sameConversation(rec.owner, ownerNow()) && extractThoughtText(rec.panel) === rec.sourceText;
+
     const getEffectiveTargetLang = () => {
       if (targetLang && targetLang !== 'auto') return targetLang;
       const hostLang = typeof options.getEffectiveLang === 'function' ? options.getEffectiveLang() : '';
@@ -266,6 +271,8 @@
       }
     };
 
+    const T = () => i18n.getSagStrings(i18n.detectLang(doc, win));
+
     const fillBodyParagraphs = (body, text) => {
       while (body.firstChild) body.removeChild(body.firstChild);
       for (const para of String(text || '').split(/\n{2,}/)) {
@@ -281,7 +288,7 @@
       if (!panel || !st) return;
       const body = st.boxEl?.querySelector?.('.ag-sag-thought-body');
       const hideSource = viewMode === 'translated' && !st.showOriginal && Boolean(st.translated);
-      if (body) body.hidden = viewMode === 'bilingual' && st.showOriginal;
+      if (body) body.hidden = viewMode === 'bilingual' && st.showOriginal && Boolean(st.translated);
       if (hideSource) {
         panel.setAttribute?.('data-ag-sag-thought-hide-src', '1');
         hiddenSrcPanels.add(panel);
@@ -317,9 +324,9 @@
       const tag = doc.createElement('span');
       tag.className = 'ag-sag-thought-tag';
       const diag = meta.error ? classifyTranslateError(meta.error, meta.lang || getEffectiveTargetLang()) : null;
-      tag.textContent = diag
-        ? `agy-Sag · ${diag.kind}`
-        : `agy-Sag · ${meta.engine || engine}${meta.cached ? ' (cached)' : meta.streaming ? ' · streaming' : ''}`;
+      tag.setAttribute('role', 'status');
+      tag.textContent = meta.stopped ? T().translationStopped : diag ? T().translationFailed
+        : meta.loading || meta.streaming ? T().translationWorking : T().translationReady;
       head.appendChild(tag);
 
       const acts = doc.createElement('div');
@@ -329,7 +336,8 @@
       toggleBtn.className = 'ag-sag-thought-btn';
       toggleBtn.setAttribute('data-testid', 'ag-sag-thought-toggle');
       const syncToggleLabel = () => {
-        toggleBtn.textContent = st.showOriginal ? '译文' : viewMode === 'translated' ? '原文' : '隐藏译文';
+        toggleBtn.textContent = st.showOriginal ? T().translationReady
+          : viewMode === 'translated' ? T().translationOriginal : T().translationHide;
       };
       syncToggleLabel();
       toggleBtn.addEventListener('click', (ev) => {
@@ -344,24 +352,33 @@
       retryBtn.type = 'button';
       retryBtn.className = 'ag-sag-thought-btn';
       retryBtn.setAttribute('data-testid', 'ag-sag-thought-retry');
-      retryBtn.textContent = '重译';
+      retryBtn.textContent = T().translationRetry;
       retryBtn.addEventListener('click', (ev) => {
         ev?.preventDefault?.(); ev?.stopPropagation?.();
         void translatePanel(panel, { force: true });
       });
       acts.appendChild(retryBtn);
+      if (meta.loading && meta.request) {
+        const stop = doc.createElement('button');
+        stop.type = 'button';
+        stop.className = 'ag-sag-thought-btn';
+        stop.textContent = T().translationStop;
+        stop.addEventListener('click', () => {
+          if (!validThought(meta.request)) return;
+          meta.request.stopped = true;
+          renderTranslatedBox(panel, '', { sourceText: meta.sourceText, stopped: true });
+        });
+        acts.appendChild(stop);
+      }
       head.appendChild(acts);
       box.appendChild(head);
 
       const body = doc.createElement('div');
       body.className = 'ag-sag-thought-body';
       body.setAttribute('data-testid', 'ag-sag-thought-body');
-      if (meta.loading) {
-        body.textContent = 'Translating…';
-      } else if (diag) {
+      if (diag) {
         body.setAttribute('data-tone', 'error');
         body.setAttribute('data-error-kind', diag.kind);
-        body.textContent = diag.message;
       } else {
         if (meta.streaming) body.setAttribute('data-streaming', '1');
         fillBodyParagraphs(body, translatedText);
@@ -372,7 +389,7 @@
 
     const applyStreamChunk = (requestId, partialText) => {
       const rec = activeRequests.get(String(requestId || ''));
-      if (!rec || !doc || !isRunValid(rec.epoch, rec.panel)) return false;
+      if (!rec || !validThought(rec)) return false;
       const chunkStr = String(partialText || '').trim();
       if (!chunkStr) return false;
       const st = panelState.get(rec.panel);
@@ -396,8 +413,8 @@
       chip.type = 'button';
       chip.className = BAR_CLASS;
       chip.setAttribute('data-testid', 'ag-sag-thought-trigger-btn');
-      chip.textContent = '译';
-      chip.title = 'Translate thought block (agy-Sag)';
+      chip.textContent = T().translationReady;
+      chip.title = T().translationReady;
       chip.addEventListener('click', (ev) => {
         ev?.preventDefault?.(); ev?.stopPropagation?.();
         void translatePanel(panel, { force: false });
@@ -407,6 +424,8 @@
 
     const translatePanel = async (panel, { force = false } = {}) => {
       if (!isRunValid(runEpoch, panel)) return { ok: false, reason: 'disabled' };
+      const owner = ownerNow();
+      if (owner.view && !ctxSrc.ownsNode(owner.view, panel)) return { ok: false, reason: 'stale-session' };
       const text = extractThoughtText(panel);
       if (!text || text.length < 4) return { ok: false, reason: 'empty' };
       const reqEngine = engine;
@@ -430,21 +449,14 @@
       const epoch = runEpoch;
       const requestId = `tt-${++reqSeq}-${Date.now().toString(36)}`;
       inFlightKeys.add(cacheKey);
-      activeRequests.set(requestId, { panel, epoch, sourceText: text, engine: reqEngine, lang });
-      renderTranslatedBox(panel, '', { sourceText: text, engine: reqEngine, lang, loading: true });
+      const request = { panel, epoch, owner, sourceText: text, engine: reqEngine, lang };
+      activeRequests.set(requestId, request);
+      renderTranslatedBox(panel, '', { sourceText: text, engine: reqEngine, lang, loading: true, request });
       try {
         const res = await callWithTimeout(options.onRequestTranslate, {
           requestId, engine: reqEngine, targetLang: lang, kind: 'thought', stylePreset: reqStyle, text, force,
         });
-        if (!isRunValid(epoch, panel)) return { ok: false, reason: 'aborted' };
-        if (extractThoughtText(panel) !== text) {
-          const curSt = panelState.get(panel);
-          if (curSt && !curSt.translated) {
-            safeRemove(curSt.boxEl);
-            panelState.delete(panel);
-          }
-          return { ok: false, reason: 'stale-source' };
-        }
+        if (!validThought(request)) return { ok: false, reason: 'stale-source' };
         if (res?.ok && res.data?.translated) {
           setCache(cacheKey, res.data.translated);
           renderTranslatedBox(panel, res.data.translated, {
@@ -455,11 +467,18 @@
         renderTranslatedBox(panel, '', { sourceText: text, lang, error: res?.error || 'Translation failed' });
         return { ok: false, error: res?.error || 'Translation failed' };
       } catch (err) {
-        if (isRunValid(epoch, panel) && extractThoughtText(panel) === text) {
+        if (validThought(request)) {
           renderTranslatedBox(panel, '', { sourceText: text, lang, error: err?.message || 'Translation failed' });
         }
         return { ok: false, error: err?.message || 'Translation failed' };
       } finally {
+        if (!request.stopped && !validThought(request) && panelState.get(panel)?.sourceText === text) {
+          const stale = panelState.get(panel);
+          stale.translated = '';
+          applyViewModeToPanel(panel, stale);
+          safeRemove(stale.boxEl);
+          panelState.delete(panel);
+        }
         activeRequests.delete(requestId);
         inFlightKeys.delete(cacheKey);
       }
@@ -488,7 +507,8 @@
 
     const applyTranslatedTitle = (task, translatedRaw) => {
       const tr = String(translatedRaw || '').trim();
-      if (!tr || !translateTitles || !isRunValid(task.epoch, task.textNode) || task.textNode.parentElement?.isConnected === false) return false;
+      if (!tr || !translateTitles || !isRunValid(task.epoch, task.textNode) || task.textNode.parentElement?.isConnected === false ||
+          String(task.textNode.nodeValue || '').trim() !== task.origText) return false;
       setCache(task.key, tr);
       titleOriginals.set(task.textNode, { orig: task.origText, translated: tr });
       modifiedTitles.add(task.textNode);
@@ -638,7 +658,12 @@
       pruneDetachedTitles();
 
       const lang = getEffectiveTargetLang();
-      const triggers = Array.from(doc.querySelectorAll?.(TRIGGER_SEL) || []);
+      const owner = ownerNow();
+      for (const request of activeRequests.values()) {
+        if (!ctxSrc.sameConversation(request.owner, owner)) request.stale = true;
+      }
+      const root = owner.view || doc;
+      const triggers = Array.from(root.querySelectorAll?.(TRIGGER_SEL) || []);
       let autoEligibleSeen = 0;
       for (let i = triggers.length - 1; i >= 0; i -= 1) {
         const btn = triggers[i];

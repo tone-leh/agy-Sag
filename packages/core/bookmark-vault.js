@@ -267,6 +267,7 @@
     const i18n = options.i18n || resolveDep('__agSgI18n', './i18n.js');
 
     let isOpen = false;
+    let returnFocus = null;
     let query = '';
     let scope = 'bookmarks'; // 'bookmarks' | 'sessions'
     let sessionSearchState = { loading: false, offline: false, query: '', results: [], scanned: 0 };
@@ -348,9 +349,7 @@
       if (!st.query || st.query.length < 2) {
         const empty = doc.createElement('div');
         empty.className = 'ag-sg-vault-empty';
-        empty.textContent = zh
-          ? '输入至少 2 个字符以只读检索最近脱敏历史会话'
-          : 'Type 2+ chars to search sanitized local sessions (read-only)';
+        empty.textContent = i18n.getSagStrings(getLang()).vaultQueryHint;
         bodyEl.appendChild(empty);
         return;
       }
@@ -364,9 +363,7 @@
       if (st.offline) {
         const el = doc.createElement('div');
         el.className = 'ag-sg-vault-empty';
-        el.textContent = zh
-          ? '跨会话全文检索需连接 agy-sag watch 守护进程，或在终端运行：agy-sag storage search --q=<关键词>'
-          : 'Connect agy-sag watch daemon for in-app search, or run: agy-sag storage search --q=<keyword>';
+        el.textContent = i18n.getSagStrings(getLang()).vaultOffline;
         bodyEl.appendChild(el);
         return;
       }
@@ -407,7 +404,7 @@
             ev?.preventDefault?.();
             ev?.stopPropagation?.();
             await exporter?.copyRecapToClipboard?.(m.snippet || '', win);
-            if (statusEl) statusEl.textContent = zh ? '已复制命中片段' : 'Snippet copied';
+            if (statusEl) statusEl.textContent = i18n.getSagStrings(getLang()).vaultCopied;
           });
           row.appendChild(txt);
           row.appendChild(cp);
@@ -609,7 +606,7 @@
       if (hasSessionSearch) {
         scopeBar = doc.createElement('div');
         scopeBar.className = 'ag-sg-actions';
-        scopeBar.style.margin = '0 0 8px 0';
+        scopeBar.className += ' ag-sg-vault-scope';
         const zh = isZh();
         tabBmBtn = doc.createElement('button');
         tabBmBtn.type = 'button';
@@ -624,7 +621,7 @@
         tabSessBtn.type = 'button';
         tabSessBtn.className = 'ag-sg-btn';
         tabSessBtn.setAttribute('data-ag-sg-vault-tab', 'sessions');
-        tabSessBtn.textContent = zh ? '🔍 全部会话' : '🔍 All Sessions';
+        tabSessBtn.textContent = i18n.getSagStrings(getLang()).vaultAll;
         tabSessBtn.addEventListener('click', () => {
           scope = 'sessions';
           void runSessionSearch(true);
@@ -696,6 +693,7 @@
       if (typeof initialQuery === 'string') query = initialQuery;
       const el = ensureModal();
       if (!el) return;
+      if (!isOpen) returnFocus = doc.activeElement;
       isOpen = true;
       el.hidden = false;
       if (searchEl) searchEl.value = query;
@@ -707,11 +705,13 @@
     function close() {
       isOpen = false;
       if (overlayEl) overlayEl.hidden = true;
+      if (returnFocus?.isConnected && overlayEl?.contains?.(doc.activeElement)) returnFocus.focus?.();
+      returnFocus = null;
     }
 
     // Optional keyboard shortcut: Ctrl+Shift+B / Cmd+Shift+B (and Escape to close)
     const onKeyDown = (ev) => {
-      if (destroyed || !ev) return;
+      if (destroyed || !ev || ev.isComposing) return;
       const key = String(ev.key || '').toLowerCase();
       if (isOpen && key === 'escape') {
         ev.preventDefault?.();

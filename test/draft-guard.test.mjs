@@ -134,6 +134,34 @@ test('DraftGuard helpers: ignores /compact, enforces 7-day TTL, and lists drafts
   assert.equal(draftMod.listSavedDrafts(storage, t0 + 8 * 24 * 3600 * 1000).length, 0);
 });
 
+test('DraftGuard keeps a reused editor’s draft bound to the original conversation', () => {
+  const source = '11111111-2222-4333-8444-555555555555';
+  const destination = '99999999-2222-4333-8444-555555555555';
+  const { doc, conv, ta } = createDraftDom(source);
+  const storage = createMockStorage();
+  const guard = draftMod.createDraftGuardController({ doc, storage, debounceMs: 0, hydrationGraceMs: 0 });
+  try {
+    ta.value = 'Draft owned by the first conversation';
+    ta.dispatchEvent({ type: 'input' });
+    draftMod.saveDraft(storage, destination, 'Existing draft in the second conversation');
+    conv.setAttribute('data-cascade-id', destination);
+    guard.sync();
+    guard.sync();
+    guard.flushNow();
+    ta.dispatchEvent({ type: 'input' });
+    assert.equal(draftMod.loadDraft(storage, destination)?.text, 'Existing draft in the second conversation');
+    assert.equal(guard.restoreCurrentDraft().ok, false);
+    assert.equal(draftMod.loadDraft(storage, source)?.text, ta.value);
+
+    ta.value = 'New draft in the second conversation';
+    ta.dispatchEvent({ type: 'input' });
+    assert.equal(draftMod.loadDraft(storage, destination)?.text, ta.value);
+    assert.equal(draftMod.loadDraft(storage, source)?.text, 'Draft owned by the first conversation');
+  } finally {
+    guard.destroy();
+  }
+});
+
 test('DraftGuard controller: auto-saves unsent draft, recovers after reload with secret redaction in preview, clears on send, and destroys losslessly', async () => {
   const cid = '11111111-2222-4333-8444-555555555555';
   const storage = createMockStorage();
@@ -192,8 +220,14 @@ test('DraftGuard controller: auto-saves unsent draft, recovers after reload with
   assert.equal(draftMod.loadDraft(storage, cid, now + 6000)?.text, draftText, 'An empty editor alone must retain the draft');
   const sent = dom2.doc.createElement('div');
   sent.setAttribute('data-testid', 'user-message-bubble');
-  sent.textContent = draftText;
+  sent.textContent = 'A different user turn';
   dom2.conv.appendChild(sent);
+  guard2.draftGuard.sync();
+  assert.equal(draftMod.loadDraft(storage, cid, now + 6000)?.text, draftText);
+  const confirmed = dom2.doc.createElement('div');
+  confirmed.setAttribute('data-testid', 'user-message-bubble');
+  confirmed.textContent = draftText;
+  dom2.conv.appendChild(confirmed);
   guard2.draftGuard.sync();
   assert.equal(draftMod.loadDraft(storage, cid, now + 6000), null, 'A new user turn confirms that the draft was sent');
 

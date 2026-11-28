@@ -193,6 +193,7 @@
     let activePaneEl = null;
     let currentCid = '';
     let lastLiveDraftByCid = new Map();
+    const composerDraftOwners = new WeakMap();
     let dismissedCids = new Set();
     let saveTimer = null;
     let cidSwitchedAtMs = 0;
@@ -268,20 +269,16 @@
       createdStyleEl = el;
     }
 
-    function countUserTurns(scope) {
-      const conv = ctxSrc.resolveActiveConversationView ? ctxSrc.resolveActiveConversationView(doc, scope) : doc?.querySelector?.('[data-testid="conversation-view"]');
-      if (!conv || typeof conv.querySelectorAll !== 'function') return 0;
-      return conv.querySelectorAll('[data-testid="user-message-bubble"]').length;
-    }
-
     function writeIntoComposer(text, { allowOverwrite = false } = {}) {
       const scope = getScope();
-      const existing = ctxSrc.readComposerDraft(doc, scope);
+      const cid = ctxSrc.detectCascadeId(doc, win, scope);
+      const existing = readOwnedDraft(scope, cid);
+      if (existing === null) return { ok: false, reason: 'no-editor' };
       if (!allowOverwrite && existing && existing !== text) {
         return { ok: false, reason: 'draft-present' };
       }
       const ed = ctxSrc.findComposerEditor(doc, scope);
-      if (!ed) return { ok: false, reason: 'no-editor' };
+      if (!ed || !ctxSrc.ownsNode(scope, ed)) return { ok: false, reason: 'no-editor' };
       if (typeof coexist?.writeComposerTextSafely === 'function') {
         const ok = coexist.writeComposerTextSafely(doc, win, ed, text, { replace: true });
         return ok ? { ok: true } : { ok: false, reason: 'insert-failed' };
@@ -434,9 +431,11 @@
       return Math.min(99, count);
     }
 
-    function confirmSend(scope, cid, liveText, turnCount) {
+    function confirmSend(scope, cid, liveText) {
       if (!pendingSend || pendingSend.cid !== cid || pendingSend.editor !== ctxSrc.findComposerEditor(doc, scope)) return false;
-      if (liveText || isInHydrationGrace() || turnCount <= pendingSend.turnCount) return false;
+      const owner = ctxSrc.conversationOwner(doc, win, scope);
+      if (liveText || isInHydrationGrace() || !ctxSrc.sameConversation(pendingSend.owner, owner) ||
+          !ctxSrc.hasSentTurn(owner, pendingSend.turns, pendingSend.text, exporter.extractNodeTextWithoutOwned)) return false;
       const sentText = pendingSend.text;
       pendingSend = null;
       markCurrentSent(cid, sentText);
@@ -444,11 +443,29 @@
     }
 
     function noteSend(scope, editor) {
-      const text = ctxSrc.readComposerDraft(doc, scope);
-      if (!editor || !text || /^\/(?:compact|clear)(?:\s|$)/i.test(text)) return;
       const cid = ctxSrc.detectCascadeId(doc, win, scope);
-      pendingSend = { cid, editor, text, turnCount: countUserTurns(scope) };
+      const text = readOwnedDraft(scope, cid);
+      if (!editor || !text || /^\/(?:compact|clear)(?:\s|$)/i.test(text)) return;
+      const owner = ctxSrc.conversationOwner(doc, win, scope);
+      if (editor !== findScopedEditor(scope) || coexist.isComposing?.(editor)) return;
+      pendingSend = { cid, editor, text, owner, turns: ctxSrc.userTurns(owner) };
       flushNow(cid);
+    }
+
+    function findScopedEditor(scope) {
+      const editor = ctxSrc.findComposerEditor(doc, scope);
+      return ctxSrc.ownsNode(scope, editor) ? editor : null;
+    }
+
+    function readOwnedDraft(scope, cid) {
+      const editor = findScopedEditor(scope);
+      if (!editor) return null;
+      const text = ctxSrc.readComposerDraft(doc, scope);
+      const previous = composerDraftOwners.get(editor);
+      // The host can publish the new conversation ID before clearing its reused editor.
+      if (text && previous && previous.cid !== cid && previous.text === text) return null;
+      composerDraftOwners.set(editor, { cid, text });
+      return text;
     }
 
     function flushNow(explicitCid = null) {
@@ -459,15 +476,18 @@
       if (destroyed || !enabled) return null;
       const scope = getScope();
       const prevCid = currentCid;
-      const cid = explicitCid || ctxSrc.detectCascadeId(doc, win, scope);
+      const cid = ctxSrc.detectCascadeId(doc, win, scope);
+      if (explicitCid && explicitCid !== cid) return null;
       currentCid = cid;
       if (prevCid && cid && cid !== prevCid) {
         enterHydrationGrace(prevCid);
       }
-      const liveText = ctxSrc.readComposerDraft(doc, scope);
-      const prevText = lastLiveDraftByCid.get(cid) || '';
-      const turnCount = countUserTurns(scope);
-      if (confirmSend(scope, cid, liveText, turnCount)) return null;
+      const liveText = readOwnedDraft(scope, cid);
+      if (liveText === null) {
+        hideBar();
+        return null;
+      }
+      if (confirmSend(scope, cid, liveText)) return null;
 
       if (isSaveableDraft(liveText)) {
         clearHydrationTimer();
@@ -481,14 +501,6 @@
         return saved;
       }
 
-      if (isInHydrationGrace()) {
-        return null;
-      }
-
-      if (!liveText && prevText && pendingSend?.cid !== cid) {
-        clearDraft(storage, cid);
-        lastLiveDraftByCid.delete(cid);
-      }
       return null;
     }
 
@@ -497,7 +509,8 @@
       if (saveTimer) clearTimeout(saveTimer);
       const scope = getScope();
       const capturedCid = cidOverride || ctxSrc.detectCascadeId(doc, win, scope);
-      const capturedText = ctxSrc.readComposerDraft(doc, scope);
+      const capturedText = readOwnedDraft(scope, capturedCid);
+      if (capturedText === null) return;
       if (debounceMs === 0) {
         flushNow(capturedCid);
         return;
@@ -606,7 +619,7 @@
 
     function bindEditor() {
       const scope = getScope();
-      const ed = ctxSrc.findComposerEditor(doc, scope);
+      const ed = findScopedEditor(scope);
       if (ed === boundEditor) return;
       if (boundEditorOff) {
         try { boundEditorOff(); } catch {}
@@ -617,13 +630,14 @@
       const onInput = () => {
         if (destroyed || !enabled) return;
         if (!suppressHistoryReset) historyCursor = -1;
+        const scope = getScope();
+        if (findScopedEditor(scope) !== ed) return;
         const prevCid = currentCid;
-        const cid = ctxSrc.detectCascadeId(doc, win, getScope());
+        const cid = ctxSrc.detectCascadeId(doc, win, scope);
+        const txt = readOwnedDraft(scope, cid);
+        if (txt === null) return;
         currentCid = cid;
-        if (prevCid && cid && cid !== prevCid) {
-          enterHydrationGrace(prevCid);
-        }
-        const txt = ctxSrc.readComposerDraft(doc, getScope());
+        if (prevCid && cid && cid !== prevCid) enterHydrationGrace(prevCid);
         if (txt && pendingSend?.text !== txt) pendingSend = null;
         if (txt) {
           clearHydrationTimer();
@@ -750,10 +764,13 @@
       if (prevCid && cid && cid !== prevCid) {
         enterHydrationGrace(prevCid);
       }
-      const liveText = ctxSrc.readComposerDraft(doc, scope);
-      const turnCount = countUserTurns(scope);
+      const liveText = readOwnedDraft(scope, cid);
+      if (liveText === null) {
+        hideBar();
+        return null;
+      }
       if (cid !== prevCid) pendingSend = null;
-      confirmSend(scope, cid, liveText, turnCount);
+      confirmSend(scope, cid, liveText);
 
       if (isSaveableDraft(liveText)) {
         clearHydrationTimer();

@@ -815,7 +815,7 @@
         row.className = 'ag-sag-rnav-outline-item';
         row.setAttribute('data-ag-sag-outline-idx', String(i));
         if (i === currentTurnIndex) row.setAttribute('data-active', '1');
-        row.textContent = `#${turnNum}${isStar ? ' ★' : ''} ${rawText.slice(0, 72) || '(empty)'}`;
+        row.textContent = `#${turnNum}${isStar ? ' ★' : ''} ${rawText.slice(0, 72)}`;
         row.addEventListener('click', () => {
           jumpToTurn(i);
           removeOutline();

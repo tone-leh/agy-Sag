@@ -4,7 +4,7 @@
 
 **面向 Google Antigravity 2.0 的模块化深度增强套件** *(原名 `agy-session-guard`)*
 
-内置 **10 国语言原生界面实时翻译**（每语种约 5,400 词条）、**统一 6-Tab 控制中心与 `Ctrl/Cmd+Alt+,` 全局设置抽屉**、**分段式状态胶囊 HUD**、**`Ctrl/Cmd+Alt+P` 提示词库与命令面板**、自定义阈值静默 `/compact` 防爆与视口滚动盾、流式运行中 **提示词排队**、防丢 **草稿保护**、轮次书签与跨会话档案库、带不可绕过高危黑名单的 **安全自动审批**、零 `:has()` **光学主题与中文字体排版**、零封号风险的 **只读配额脉冲**，以及离线 **本地存储体检与脱敏备份 CLI**——**全部模块独立开关，按需启用**。
+内置 **10 国语言原生界面实时翻译**（每语种约 5,400 词条）、**统一 五栏 控制中心与 `Ctrl/Cmd+Alt+,` 全局设置抽屉**、**分段式状态胶囊 HUD**、**`Ctrl/Cmd+Alt+P` 提示词库与命令面板**、自定义阈值静默 `/compact` 防爆与视口滚动盾、流式运行中 **提示词排队**、防丢 **草稿保护**、轮次书签与跨会话档案库、带不可绕过高危黑名单的 **安全自动审批**、零 `:has()` **光学主题与中文字体排版**、零封号风险的 **只读配额脉冲**，以及离线 **本地存储体检与脱敏备份 CLI**——**全部模块独立开关，按需启用**。
 
 > **当前版本：** `v1.6.0` · **开源协议：** [MIT](./LICENSE) · **运行环境：** Node.js >= 22 · **外部依赖：** 零 npm 运行依赖 · **架构路线：** Zero-ASAR 无损 CDP · **双星搭档：** [`agy-NOV`](https://github.com/tone-leh/agy-NOV)
 
@@ -20,7 +20,7 @@
 | :--- | :--- | :--- |
 | **技术路线** | 100% 官方原生 MCP Apps (SEP-1865) + Lifecycle Hooks，**零 ASAR、零 CDP** | Zero-ASAR Electron CDP 渲染层引擎 + Watch Sidecar + 离线存储体检 CLI |
 | **升级与安全特性** | 严格走官方插件协议，客户端任意升级稳定生效 | 零改动 `app.asar` 与 Apple 公证签名，Watch 守护进程自动重挂，卸载 0 残留 |
-| **主攻场景** | 侧边栏/全局工程工作台、改前安全拦截与快照、Stop 校验门、工作树与 Spec 写锁、长期记忆与远程遥控 | 统一 6-Tab 控制中心与全局抽屉、底栏分段 HUD、10 国界面多语言、提示词命令面板与排队、外观排版与本地数据治理 |
+| **主攻场景** | 侧边栏/全局工程工作台、改前安全拦截与快照、Stop 校验门、工作树与 Spec 写锁、长期记忆与远程遥控 | 统一 五栏 控制中心与全局抽屉、底栏分段 HUD、10 国界面多语言、提示词命令面板与排队、外观排版与本地数据治理 |
 | **核心模块矩阵** | **13 大零 CDP 纯原生模块**，分 5 大分类（5 档预设，6–47 工具）：`review`、`guard`、`xray`、`turbo`、`radar`、`verify`、`worktree`、`spec`、`studio`、`canvas`、`mem`、`ops`、`remote` | **14 大渲染模块 + 离线存储 CLI**（4 档预设）：`hostI18n`、`thoughtTranslate`（按需开启）、`themeStudio`、`readingNav`、`compactGuard`、`precompactExport`、`draftGuard`、`promptQueue`、`promptLibrary`、`outlineBookmarks`、`sessionWatchdog`、`sessionRadar`、`safeAutoAccept`、`quotaPulse`、`storage-doctor` |
 
 ### 双星联动化学反应（零额外网络端口）
@@ -29,7 +29,7 @@
 
 - **在 Antigravity 原生设置里直接热控 `agy-NOV`（`v0.5–v1.2+`）**：按 5 大分类一键开关全部 **13 个 `agy-NOV` 纯原生模块**、切换 **5 档场景预设**（`minimal` 6 / `core` 12 / `power` 32 / `local-all` 43 / `full` 47 工具），并在切换界面语言时自动同步 8 语种交集。通信复用 CDP `Runtime.addBinding`（零额外 HTTP 端口）通知 Sidecar 原子更新 `agy-NOV` 的 `config.json`（`0600`），`agy-NOV` 服务端通过原生文件签名热同步刷新 `tools/list`，全程保持 `agy-NOV` 零 CDP 纯净。
 - **提示词库只读消费 `agy-NOV` 工程模板（`promptLibrary` × `agy-NOV ops`）**：通过零端口 `sag:nov_templates` 只读通道读取 `agy-NOV` 的 `ops/prompts.json`（严格 symlink 拒止、`<= 256 KB` 上限、零磁盘写入），并在 `Ctrl/Cmd+Alt+P` 命令面板自动透出 5 条原生 Playbook（`/nov-spec`、`/nov-debug`、`/nov-review`、`/nov-handoff`、`/nov-workflow`）。
-- **双星只读数据流与按轮回滚联动（`sag:nov_feed` × `guard` / `verify` / `spec` / `mem` / `radar` / `xray`）**：通过零端口只读通道聚合 `agy-NOV` 快照（兼容 `feed-snapshot.json` 嵌套 `summary` 与 `health-sweep.json`，单文件 `<= 256 KB`、symlink 拒止、零写入）：`spec` 写锁激活时自动暂停 `promptQueue` 出队，底栏 HUD 与 `双星 NOV` 面板实时展示 `NOV 🔒` / `NOV ⛔`（Verify 阻断）/ `NOV · ΔN` 记忆漂移、健康分与 Guard 拦截数，并在每轮消息栏提供按需 `↺` 回滚提示词填充按钮（仅 `agy-NOV guard` 开启时可见，安全追加不覆盖草稿）。
+- **双星只读数据流与按轮回滚联动（`sag:nov_feed` × `guard` / `verify` / `spec` / `mem` / `radar` / `xray`）**：通过零端口只读通道聚合 `agy-NOV` 快照（兼容 `feed-snapshot.json` 嵌套 `summary` 与 `health-sweep.json`，单文件 `<= 256 KB`、symlink 拒止、零写入）：`spec` 写锁激活时自动暂停 `promptQueue` 出队，底栏胶囊与「更多 → 配套插件」实时展示 `NOV 🔒` / `NOV ⛔`（Verify 阻断）/ `NOV · ΔN` 记忆漂移、健康分与 Guard 拦截数，并在每轮消息栏提供按需 `↺` 回滚提示词填充按钮（仅 `agy-NOV guard` 开启时可见，安全追加不覆盖草稿）。
 - **多层安全护盾协同（`safeAutoAccept` × `agy-NOV guard` / `verify`）**：前端铁壁黑名单自动审批与后端 PreToolUse 密钥防火墙、改前文件快照及 Stop 实测校验门形成多层防护。
 - **压缩护航 × 记忆与透视（`compactGuard` × `agy-NOV mem` / `xray`）**：上下文自动压缩与代码锚定长期记忆、Token 透视形成闭环。
 - **通知防重礼让（`sessionRadar` × `agy-NOV radar`）**：自动识别双侧提醒同时开启并提供一键去重。
@@ -47,8 +47,8 @@
 
 ## 统一控制中心与分段状态胶囊 HUD
 
-- **单一真源控制中心（`概览 | 界面 | 对话 | 守护 | 高级`，已安装时显示 `agy-NOV`）**：支持从原生 **Settings → Appearance**、全局快捷键 **`Ctrl/Cmd+Alt+,`**（`420px` 右侧滑出抽屉，`Esc` 关闭）或状态卡底部「设置」直达。全部 14 个模块总开关集中在 `概览` 页（杜绝重复开关），低频项收纳在 `<details>` 折叠区，顶部搜索框跨全 Tab 即时过滤，`高级` 页提供配置导出/校验导入、内联二次确认重置（零 `window.confirm`）、状态摘要与只读 **本地数据检查**（`sag:storage_audit`）；未安装 `agy-NOV` 时仅在「界面」底部提供紧凑安装推荐条，不占用独立二级 Tab；按 **`Ctrl/Cmd+Shift+Alt+/`** 随时呼出当前生效快捷键速查浮层（避让 Antigravity v2.36.0 原生 `Option+Cmd+/` 快捷键列表）。
-- **统一分段式状态胶囊 HUD 与流光上下文窗**：输入框底栏以单枚紧凑胶囊汇总实时指标，各分段严格跟随对应模块开关增删（`ctx`、`eta`、`quota`、`queue`、`bookmarks`、`autoAccept`、`NOV`）。展开磨砂浮卡直接展示 **5 小时与每周配额流光进度条**、**分段流光上下文条与自动压缩阈值刻度线**、可折叠构成详情与 **Top-3 最重轮次跳转**，底部提供高频快捷按钮（`压缩`、`新对话`、`设置`）。检测到 Obsidian Prism 上下文卡片时自动无痕内嵌其 Shadow DOM，底栏零多余胶囊。
+- **设置中心**可从原生「设置 → 外观」、`Ctrl/Cmd+Alt+,` 或状态卡打开。五栏为「常用 / 外观与语言 / 对话 / 提醒与自动确认 / 更多」。模块总开关集中在「常用」，「外观与语言」提供 15 套整窗主题、8 套外观方案与实时配色预览。「更多」包含配套插件、配置导入导出与本地数据检查。
+- **底栏胶囊**显示 5 小时额度、每周剩余额度与上下文占用。展开可看额度重置时间、上下文用量和自动压缩阈值，并进入「压缩 / 带摘要开启新对话 / 设置」。
 
 ---
 
@@ -123,7 +123,7 @@ cd agy-Sag
 npm run workbench
 ```
 
-浏览器打开 `http://127.0.0.1:4179`，即可在内置模拟器中现场体验：6-Tab 控制中心、`Ctrl/Cmd+Alt+,` 全局抽屉、底栏分段 HUD、`Ctrl/Cmd+Alt+P` 提示词库与变量填表、10 国语言原生界面实时热切、4 档场景预设、提示词队列出队、安全自动审批、15 套光学主题与 8 套一键外观方案、只读配额限流与 `agy-NOV` 双向联动。
+打开 `http://127.0.0.1:4179` 可用模拟数据离线预览。可体验五栏设置中心、额度与上下文弹卡、15 套整窗主题、提示词库、书签、代码折叠、思考翻译和提示词排队。
 
 ### 3. 统一命令行（CLI）速查
 
@@ -197,7 +197,7 @@ Antigravity 2.0 宿主（Electron 44 + language_server 本地渲染界面）
       ├── theme-studio.js        — 零 :has() 15 套光学皮肤、8 套外观方案、材质圆角、流式淡入与丝滑光标
       ├── quota-pulse.js         — 100% 只读 5h/7d 配额估算与限流信号解析
       ├── status-pill.js         — 底栏统一分段状态胶囊 HUD 与 Prism 上下文卡片内嵌
-      ├── settings/tab-*.js      — 模块化 6-Tab 设置页渲染器（overview / ui / conversation / guard / nov / advanced）
+      ├── settings/tab-*.js      — 模块化 五栏 设置页渲染器（overview / ui / conversation / guard / nov / advanced）
       └── prism-bridge.js        — 设置中心外壳、全局搜索、动态快捷键表与 Ctrl/Cmd+Alt+, 全局抽屉
 ```
 

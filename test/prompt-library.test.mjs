@@ -200,6 +200,7 @@ function createPromptDom({ lexical = false, initialDraft = '' } = {}) {
     editor.setAttribute('data-lexical-editor', 'true');
     editor.setAttribute('contenteditable', 'true');
     editor.textContent = initialDraft;
+    doc.createRange = () => ({ selectNodeContents() {}, collapse() {} });
     doc.execCommand = (cmd, _ui, val) => {
       execCalls.push({ cmd, val });
       if (cmd === 'selectAll') {
@@ -237,6 +238,7 @@ function createPromptDom({ lexical = false, initialDraft = '' } = {}) {
   };
 
   const win = {
+    getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
     document: doc,
     localStorage: storage,
     navigator: { language: 'en-US' },
@@ -515,6 +517,17 @@ test('Regression [Critical #1 / Medium #2 / Medium #3 / Low #4]: zero MutationOb
     pl.open();
     assert.equal(pl.getDebugState().insertMode, 'append', 'Reopening palette must reset insertMode to safe append');
     const modal2 = doc.querySelector(`[data-testid="${promptLib.MODAL_TESTID}"]`);
+    const choice = modal2.querySelector('[data-ag-sag-pl-item="slash-compact"] .ag-sag-pl-item-main');
+    const conv = doc.querySelector('[data-testid="conversation-view"]');
+    const view = conv || doc.createElement('div');
+    view.setAttribute('data-testid', 'conversation-view');
+    if (!conv) doc.body.appendChild(view);
+    const original = view.getAttribute('data-cascade-id');
+    view.setAttribute('data-cascade-id', '99999999-2222-4333-8444-555555555555');
+    choice.click();
+    assert.equal(editor.value, 'Keep me');
+    view.setAttribute('data-cascade-id', original || '11111111-2222-4333-8444-555555555555');
+    pl.open();
     modal2.querySelector('[data-ag-sag-pl-item="slash-compact"] .ag-sag-pl-item-main').click();
     assert.equal(editor.value, 'Keep me\n\n/compact');
 

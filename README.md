@@ -4,7 +4,7 @@
 
 **Modular Zero-ASAR CDP deep-enhancement suite for Google Antigravity 2.0** *(formerly `agy-session-guard`)*
 
-Live **10-language native UI translation** (~5,400 entries per locale), unified **6-Tab Control Hub & Global Drawer (`Ctrl/Cmd+Alt+,`)**, **segmented status capsule HUD**, **Prompt Library & Command Palette (`Ctrl/Cmd+Alt+P`)**, configurable auto `/compact` guard with viewport scroll shield, streaming **Prompt Queue**, crash-proof **Draft Vault**, turn bookmarks & cross-session archive, **policy-gated Auto-Accept** with a non-bypassable hard deny blacklist, zero-`:has()` **Optical Theme Studio**, read-only **Quota Pulse**, and offline **Storage Doctor** — **pick only the modules you want**.
+Live **10-language native UI translation** (~5,400 entries per locale), unified **five-section Control Hub & Global Drawer (`Ctrl/Cmd+Alt+,`)**, **segmented status capsule HUD**, **Prompt Library & Command Palette (`Ctrl/Cmd+Alt+P`)**, configurable auto `/compact` guard with viewport scroll shield, streaming **Prompt Queue**, crash-proof **Draft Vault**, turn bookmarks & cross-session archive, **policy-gated Auto-Accept** with a non-bypassable hard deny blacklist, zero-`:has()` **Optical Theme Studio**, read-only **Quota Pulse**, and offline **Storage Doctor** — **pick only the modules you want**.
 
 > **Version:** `v1.6.0` · **License:** [MIT](./LICENSE) · **Runtime:** Node.js >= 22 · **Dependencies:** Zero runtime npm deps · **Architecture:** Zero-ASAR CDP (Lossless) · **Companion:** [`agy-NOV`](https://github.com/tone-leh/agy-NOV)
 
@@ -20,16 +20,16 @@ We maintain **two complementary, zero-overlap plugins** built specifically for G
 | :--- | :--- | :--- |
 | **Architecture** | 100% official MCP Apps (SEP-1865) + Lifecycle Hooks; **zero ASAR, zero CDP** | Zero-ASAR Electron CDP renderer layer + Watch Sidecar + offline Storage CLI |
 | **Upgrade Resilience** | Survives every Antigravity update natively via official plugin protocols | Leaves `app.asar` & Apple notarization untouched; auto re-attaches via Watch Daemon |
-| **Core Scope** | Side-pane / global engineering workbench, pre-tool hooks, verify gates, worktrees, spec lock, artifacts & remote IM | Native 6-Tab Settings Hub & global drawer, segmented HUD, 10-language UI translation, main chat DOM, composer palette/queue & local storage hygiene |
+| **Core Scope** | Side-pane / global engineering workbench, pre-tool hooks, verify gates, worktrees, spec lock, artifacts & remote IM | Native five-section Settings Hub & global drawer, segmented HUD, 10-language UI translation, main chat DOM, composer palette/queue & local storage hygiene |
 | **Included Modules** | **13 native zero-CDP modules** across 5 categories (5 presets, 6–47 tools): `review`, `guard`, `xray`, `turbo`, `radar`, `verify`, `worktree`, `spec`, `studio`, `canvas`, `mem`, `ops`, `remote` | **14 renderer modules + Storage CLI** (4 presets): `hostI18n`, `thoughtTranslate` (opt-in), `themeStudio`, `readingNav`, `compactGuard`, `precompactExport`, `draftGuard`, `promptQueue`, `promptLibrary`, `outlineBookmarks`, `sessionWatchdog`, `sessionRadar`, `safeAutoAccept`, `quotaPulse`, `storage-doctor` |
 
 ### Built-In Dual-Star Synergy (Zero Extra Ports)
 
-When both **`agy-Sag`** and **`agy-NOV`** are installed together, **`agy-Sag`**'s unified Settings Hub (inside **Settings → Appearance** or the `Ctrl/Cmd+Alt+,` drawer) automatically unlocks the **`agy-NOV`** tab and shared visual language (`--sag-*` aligned with `--nov-*`):
+When both plugins are installed, open **More → Companion plugin** to manage agy-NOV.
 
 - **Control `agy-NOV` (`v0.5–v1.2+`) directly inside Antigravity Settings**: Toggle all **13 `agy-NOV` modules** organized by 5 categories, switch its **5 presets** (`minimal` 6 / `core` 12 / `power` 32 / `local-all` 43 / `full` 47 tools), and auto-sync `hostI18nLocale` across the 8 shared locales in real time. Communication runs over CDP `Runtime.addBinding` (zero extra HTTP ports) to `agy-Sag`'s Watch Sidecar, which atomically updates `agy-NOV`'s `config.json` (`0600`) while `agy-NOV`'s native hot-sync updates `tools/list` live without adding any CDP code to `agy-NOV`.
 - **Read-Only `agy-NOV` Template Sharing (`promptLibrary` × `agy-NOV ops`)**: Reads `agy-NOV`'s `ops/prompts.json` over the zero-port `sag:nov_templates` channel (strictly read-only, symlink-guarded, `<= 256 KB`) and surfaces 5 native NOV playbooks (`/nov-spec`, `/nov-debug`, `/nov-review`, `/nov-handoff`, `/nov-workflow`) right inside the `Ctrl/Cmd+Alt+P` palette.
-- **Read-Only Live Feed & Per-Turn Rollback (`sag:nov_feed` × `guard` / `verify` / `spec` / `mem` / `radar` / `xray`)**: Aggregates read-only snapshots (`feed-snapshot.json` nested `summary` + `health-sweep.json`, `<= 256 KB`, symlink-guarded, zero writes) to pause `promptQueue` automatically while `spec` write-lock is active, surface `NOV 🔒` / `NOV ⛔` (Verify blocked) / `NOV · ΔN` memory-drift & health-score readouts in the HUD and Settings `nov` tab, and add an optional per-turn `↺` rollback prompt filler (only when `agy-NOV guard` is active; appends safely without overwriting drafts).
+- **Read-Only Live Feed & Per-Turn Rollback (`sag:nov_feed` × `guard` / `verify` / `spec` / `mem` / `radar` / `xray`)**: Aggregates read-only snapshots (`feed-snapshot.json` nested `summary` + `health-sweep.json`, `<= 256 KB`, symlink-guarded, zero writes) to pause `promptQueue` automatically while `spec` write-lock is active, surface `NOV 🔒` / `NOV ⛔` (Verify blocked) / `NOV · ΔN` memory-drift & health-score readouts in the HUD and **More → Companion plugin**, and add an optional per-turn `↺` rollback prompt filler (only when `agy-NOV guard` is active; appends safely without overwriting drafts).
 - **Safety Shield Synergy (`safeAutoAccept` × `agy-NOV guard` / `verify`)**: Pairs frontend hard-deny auto-accept with `agy-NOV`'s PreToolUse secret shield, pre-edit file snapshots, and Stop verify gate.
 - **Compaction × Memory & X-Ray (`compactGuard` × `agy-NOV mem` / `xray`)**: Coordinates auto-compaction with code-anchored architectural memory and token breakdown.
 - **Zero-Duplicate Alert Arbitration (`sessionRadar` × `agy-NOV radar`)**: Detects when both alert engines are active and offers a 1-click deduplication toggle.
@@ -47,8 +47,8 @@ When both **`agy-Sag`** and **`agy-NOV`** are installed together, **`agy-Sag`**'
 
 ## Unified Control Hub & Segmented Status HUD
 
-- **Single-Source Settings Hub (`overview | ui | conversation | guard | advanced` + adaptive `agy-NOV` tab when installed)**: Accessible via native **Settings → Appearance**, the **`Ctrl/Cmd+Alt+,`** slide-out drawer (`Esc` to close), or the status card footer (`Settings`). All 14 module master switches live exclusively in `Overview` (zero duplicate switches), advanced parameters fold inside `<details>`, instant cross-tab search filters all rows, `Advanced` includes JSON export, sanitized import, inline 2-step reset (zero `window.confirm`), runtime diagnostics, and read-only **Local Storage Audit** (`sag:storage_audit`), and **`Ctrl/Cmd+Shift+Alt+/`** opens a dynamic active-shortcuts sheet (yielding `Option+Cmd+/` to Antigravity v2.36.0 native shortcuts). When `agy-NOV` is not installed, a compact recommendation row is shown at the bottom of `UI` while keeping the top-level tab bar streamlined to 5 tabs.
-- **Unified Segmented Status Capsule HUD & Context Lens**: Compact composer-footer pill displaying live read-only segments driven directly by active module switches (`ctx`, `eta`, `quota`, `queue`, `bookmarks`, `autoAccept`, and `NOV`). Clicking the capsule opens a frosted-glass cockpit card showing real **5h & weekly quota progress bars**, a **luminous Context bar with auto-compact threshold marker**, collapsible breakdown & **Top-3 heaviest turn jump chips**, and high-frequency footer actions (`Compact`, `New Chat`, `Settings`). When Obsidian Prism's context card is detected, `agy-Sag` embeds cleanly inside its Shadow DOM without adding an extra footer pill.
+- **Settings** opens from **Settings → Appearance**, `Ctrl/Cmd+Alt+,`, or the status card. The five sections are **Common**, **Appearance and language**, **Chat**, **Alerts and approvals**, and **More**. Common holds the module switches. Appearance offers 15 window themes, eight looks, and a live color preview. More contains the companion plugin, import/export, and local storage checks.
+- **Composer status** shows the 5-hour and weekly quota remaining alongside context used. Open the capsule for reset times, context usage and its compaction threshold, and the actions **Compact**, **New chat with summary**, and **Settings**.
 
 ---
 
@@ -123,7 +123,7 @@ cd agy-Sag
 npm run workbench
 ```
 
-Opens `http://127.0.0.1:4179` with an interactive offline sandbox covering the 6-Tab Settings Hub, `Ctrl/Cmd+Alt+,` drawer, segmented HUD capsule, `Ctrl/Cmd+Alt+P` Prompt Library, 10-language live UI translation, prompt queue, safe auto-accept (`npm test` allow vs `rm -rf` hard-deny demo), 15 optical themes & 8 one-click visual looks, quota pulse, `agy-NOV` bidirectional synergy, and zero-residue teardown verification.
+Open `http://127.0.0.1:4179` for an offline preview with simulated data. Try the five-section Settings drawer, quota and context card, 15 themes, prompt library, bookmarks, code folding, translation, and queued sends.
 
 ### 3. Unified CLI Reference
 
@@ -197,7 +197,7 @@ Antigravity 2.0 Host (Electron 44 + language_server localhost UI)
       ├── theme-studio.js        — Zero-:has() 15 optical skins, 8 looks, surfaces, stream fade & smooth caret
       ├── quota-pulse.js         — Read-only 5h/7d quota tracker & rate-limit signal parser
       ├── status-pill.js         — Unified segmented composer HUD capsule & Prism context card embed
-      ├── settings/tab-*.js      — Modular 6-Tab Settings renderers (overview, ui, conversation, guard, nov, advanced)
+      ├── settings/tab-*.js      — Modular five-section Settings renderers (overview, ui, conversation, guard, nov, advanced)
       └── prism-bridge.js        — Settings Hub shell, global search, shortcut sheet & Ctrl/Cmd+Alt+, drawer
 ```
 

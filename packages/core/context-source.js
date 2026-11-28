@@ -221,6 +221,36 @@
     return sc?.querySelector?.('[data-testid="conversation-view"]') || doc.querySelector?.('[data-testid="conversation-view"]') || null;
   }
 
+  function conversationOwner(doc, win, scope = resolveActivePaneScope(doc)) {
+    const view = scope?.getAttribute?.('data-testid') === 'conversation-view'
+      ? scope : scope?.querySelector?.('[data-testid="conversation-view"]') || null;
+    return { scope, view, cid: detectCascadeId(doc, win, scope) };
+  }
+
+  function sameConversation(a, b) {
+    return a.scope === b.scope && a.view === b.view && a.cid === b.cid;
+  }
+
+  function ownsNode(root, node) {
+    if (!root || !node) return false;
+    for (let child = node; child; child = child.parentElement) if (child === root) return true;
+    return Boolean(root.documentElement && ownsNode(root.documentElement, node));
+  }
+
+  function userTurns(owner) {
+    return new Set(owner.view?.querySelectorAll?.('[data-testid="user-message-bubble"]') || []);
+  }
+
+  function hasSentTurn(owner, previous, text, extract) {
+    const normalize = (value) => String(value || '').replace(/\s+/g, ' ').trim();
+    const expected = normalize(text);
+    if (!expected) return false;
+    for (const turn of userTurns(owner)) {
+      if (!previous.has(turn) && normalize(extract(turn)) === expected) return true;
+    }
+    return false;
+  }
+
   function findConversationScrollViewport(doc, scopeEl = null) {
     if (!doc) return null;
     const cv = resolveActiveConversationView(doc, scopeEl);
@@ -704,6 +734,11 @@
     resolveActivePaneScope,
     resolveActiveConversationView,
     findConversationScrollViewport,
+    conversationOwner,
+    sameConversation,
+    ownsNode,
+    userTurns,
+    hasSentTurn,
     detectCascadeId,
     isConversationView,
     isTurnStreaming,
