@@ -138,15 +138,15 @@
 
   const SKIN_SPECS = [
     // [id, label, group, scheme, pairId, bg, content, sidebar, card, popover, fg, secondaryFg, muted, mutedFg, secondary, accent, primary, primaryFg, link, border, cardBorder, input, extra]
-    ['obsidian-prism', 'Obsidian Prism', 'dark', 'dark', 'crystal-day', '#0b0b0e', '#0e0e11', '#09090b', '#141418', '#17181e', '#f2f2f5', '#c4c4ce', '#18181f', '#8a8a98', '#1c1c22', '#23242e', '#669df6', '#081120', '#8ab4f8', 'rgba(218, 228, 255, 0.08)', 'rgba(218, 228, 255, 0.11)', 'rgba(218, 228, 255, 0.16)'],
-    ['warm-basalt', 'Warm Basalt', 'dark', 'dark', 'warm-paper', '#141413', '#151412', '#10100f', '#1b1a18', '#201e1b', '#f2efe9', '#cec8bc', '#1f1d1a', '#a39e93', '#22201d', '#2a2621', '#d97757', '#160d09', '#e59377', 'rgba(245, 240, 230, 0.09)', 'rgba(245, 240, 230, 0.12)', 'rgba(245, 240, 230, 0.18)'],
+    ['obsidian-prism', 'Obsidian Prism', 'dark', 'dark', 'crystal-day', '#10151A', '#0e0e11', '#09090b', '#141418', '#17181e', '#f2f2f5', '#c4c4ce', '#18181f', '#8a8a98', '#1c1c22', '#23242e', '#669df6', '#081120', '#8ab4f8', 'rgba(218, 228, 255, 0.08)', 'rgba(218, 228, 255, 0.11)', 'rgba(218, 228, 255, 0.16)'],
+    ['warm-basalt', 'Warm Basalt', 'dark', 'dark', 'warm-paper', '#1B1714', '#151412', '#10100f', '#1b1a18', '#201e1b', '#f2efe9', '#cec8bc', '#1f1d1a', '#a39e93', '#22201d', '#2a2621', '#d97757', '#160d09', '#e59377', 'rgba(245, 240, 230, 0.09)', 'rgba(245, 240, 230, 0.12)', 'rgba(245, 240, 230, 0.18)'],
     ['midnight-ink', 'Midnight Ink', 'dark', 'dark', 'crystal-day', '#0b0f17', '#0d1320', '#080c13', '#111827', '#151e30', '#eef2f7', '#e2e8f0', '#182235', '#94a3b8', '#1b263b', '#1f2d47', '#60a5fa', '#08101e', '#93c5fd', 'rgba(148, 163, 184, 0.22)', 'rgba(148, 163, 184, 0.24)', 'rgba(148, 163, 184, 0.28)'],
     ['nord-frost', 'Nord Frost', 'dark', 'dark', 'crystal-day', '#2e3440', '#2e3440', '#262b36', '#3b4252', '#3f4758', '#eceff4', '#e5e9f0', '#434c5e', '#aeb9cc', '#434c5e', '#4c566a', '#88c0d0', '#232831', '#8fbcbb', 'rgba(216, 222, 233, 0.17)', 'rgba(216, 222, 233, 0.20)', 'rgba(216, 222, 233, 0.24)'],
     ['oled-pure', 'OLED Pure', 'dark', 'dark', 'crystal-day', '#000000', '#000000', '#000000', '#0a0a0c', '#101014', '#f5f5f7', '#e5e7eb', '#141418', '#9ca3af', '#16161b', '#1c1c23', '#38bdf8', '#000000', '#7dd3fc', 'rgba(255, 255, 255, 0.16)', 'rgba(255, 255, 255, 0.19)', 'rgba(255, 255, 255, 0.22)'],
     ['tokyo-night', 'Tokyo Night', 'dark', 'dark', 'rose-dawn', '#1a1b26', '#1a1b26', '#16161e', '#24283b', '#282d42', '#c0caf5', '#a9b1d6', '#292e42', '#949bbf', '#2f3549', '#363d59', '#7aa2f7', '#15161e', '#bb9af7', 'rgba(192, 202, 245, 0.14)', 'rgba(192, 202, 245, 0.17)', 'rgba(192, 202, 245, 0.22)'],
     ['catppuccin-mocha', 'Catppuccin Mocha', 'dark', 'dark', 'rose-dawn', '#1e1e2e', '#1e1e2e', '#181825', '#262639', '#2c2c42', '#cdd6f4', '#bac2de', '#313244', '#9399b2', '#313244', '#45475a', '#cba6f7', '#11111b', '#89b4fa', 'rgba(205, 214, 244, 0.14)', 'rgba(205, 214, 244, 0.18)', 'rgba(205, 214, 244, 0.22)'],
-    ['crystal-day', 'Crystal Day', 'light', 'light', 'obsidian-prism', '#f4f7fb', '#f4f7fb', '#e8eef6', '#ffffff', '#ffffff', '#0f172a', '#334155', '#ecf1f9', '#4b5b73', '#e9eff8', '#e2eaf5', '#2563eb', '#ffffff', '#1d4ed8', 'rgba(15, 23, 42, 0.11)', 'rgba(15, 23, 42, 0.15)', 'rgba(15, 23, 42, 0.18)'],
-    ['warm-paper', 'Warm Paper', 'light', 'light', 'warm-basalt', '#f6f4ee', '#f6f4ee', '#ebe6dc', '#ffffff', '#fdfbf6', '#1c1814', '#3f3830', '#f1eee6', '#574f45', '#efece3', '#e7decb', '#b4502b', '#ffffff', '#a34422', 'rgba(42, 32, 20, 0.13)', 'rgba(42, 32, 20, 0.17)', 'rgba(42, 32, 20, 0.22)'],
+    ['crystal-day', 'Crystal Day', 'light', 'light', 'obsidian-prism', '#f4f7fb', '#F4F7FA', '#e8eef6', '#ffffff', '#ffffff', '#0f172a', '#334155', '#ecf1f9', '#4b5b73', '#e9eff8', '#e2eaf5', '#2563eb', '#ffffff', '#1d4ed8', 'rgba(15, 23, 42, 0.11)', 'rgba(15, 23, 42, 0.15)', 'rgba(15, 23, 42, 0.18)'],
+    ['warm-paper', 'Warm Paper', 'light', 'light', 'warm-basalt', '#f6f4ee', '#F7F2E9', '#ebe6dc', '#ffffff', '#fdfbf6', '#1c1814', '#3f3830', '#f1eee6', '#574f45', '#efece3', '#e7decb', '#b4502b', '#ffffff', '#a34422', 'rgba(42, 32, 20, 0.13)', 'rgba(42, 32, 20, 0.17)', 'rgba(42, 32, 20, 0.22)'],
     ['rose-dawn', 'Rosé Dawn', 'light', 'light', 'catppuccin-mocha', '#faf4ed', '#faf4ed', '#f2e9e1', '#fffaf3', '#fffaf3', '#433e63', '#5a5578', '#f2e9e1', '#655f82', '#eee4db', '#dfdad9', '#b04e62', '#fffaf3', '#963d55', 'rgba(87, 82, 121, 0.14)', 'rgba(87, 82, 121, 0.18)', 'rgba(87, 82, 121, 0.24)'],
     ['matcha-journal', 'Matcha Journal', 'style', 'light', 'pixel-terminal', '#f6f8f3', '#f6f8f3', '#eaf0e5', '#fcfdf9', '#ffffff', '#213729', '#385442', '#edf2e8', '#55705e', '#e5ede0', '#dae6d3', '#437352', '#f8faf6', '#2d4b39', 'rgba(45, 75, 57, 0.16)', 'rgba(45, 75, 57, 0.22)', 'rgba(45, 75, 57, 0.26)', { success: '#3d7a52' }],
     ['phantom-crimson', 'Phantom Crimson', 'style', 'dark', 'doodle-sketch', '#101014', '#121217', '#0a0a0d', '#18181f', '#1d1d26', '#f5f5f5', '#d4d4dc', '#1f1f29', '#9898a8', '#242430', '#2c1720', '#e11d48', '#ffffff', '#fb7185', 'rgba(225, 29, 72, 0.28)', 'rgba(245, 245, 245, 0.14)', 'rgba(225, 29, 72, 0.36)'],
@@ -724,8 +724,8 @@
       blocks.push(
         `${HC} :is(body,.agy-shell,.agy-sheet,.agy-inset-shell,.bg-background)${nb}{${bc}:${bg}${I};color:${fg}${I};}` +
           `${HC} :is(body,[data-has-browser-hole="true"])[data-has-browser-hole="true"]{${bc}:transparent${I};background-image:none${I};}` +
-          `${HC} :is(aside,${dt('sidebar')},.bg-sidebar)${nb}{--sidebar:${sb}${I};${bc}:${sb}${I};color:${fg};}` +
-          `${HC} :is(.bg-card,.bg-popover,[role="dialog"]:not(.agy-overlay))${nb}{${bc}:${cd}${I};color:${fg}${I};border-color:${cb}${I};}` +
+          `${HC} :is(aside,${dt('sidebar')},${dt('conversation-list-sidebar')},.bg-sidebar)${nb}{--sidebar:${sb}${I};${bc}:${sb}${I};color:${fg};}` +
+          `${HC} :is(.bg-card,.bg-popover,.surface-composer-card,[role="dialog"]:not(.agy-overlay))${nb}{${bc}:${cd}${I};color:${fg}${I};border-color:${cb}${I};}` +
           `${HC} [role="dialog"]:not(.agy-overlay) :is(nav,aside,.bg-sidebar){--sidebar:${sb}${I};${bc}:${sb}${I};border-color:${bd}${I};}` +
           `${HC} ${dt('conversation-view')}${nb}{${bc}:var(--content,${bg})${I};color:${fg};}` +
           `${['auxiliary-pane', 'subagents-panel', 'background-tasks-panel', 'files-changed-panel', 'terminal-panel'].map((k) => `${HC} ${dt(k)}`).join(',')}{${bc}:var(--sag-sidebar,var(--sidebar,var(--card,${bg})))${I};border-color:${bd}${I};}`
@@ -1962,7 +1962,9 @@
     resolveLookPresetPatch,
     matchesLookPreset,
     resolveEffectivePreset,
+    buildEffectiveVars,
     detectHostColorScheme,
+    detectPrismTheme,
     detectConvStateFromDom,
     sanitizeCustomCss,
     buildThemeCss,

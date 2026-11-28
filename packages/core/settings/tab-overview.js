@@ -24,6 +24,17 @@
       guard: t('groupGuard', 'Protection'),
     };
 
+    const destinations = {
+      themeStudio: ['ui', 'theme', 'themeLabel'],
+      compactGuard: ['conversation', 'compactThreshold', 'cfgThreshold'],
+      thoughtTranslate: ['conversation', 'thought', 'thoughtAdvSummary'],
+      hostI18n: ['ui', 'hostI18n', 'hostI18nLabel'],
+      readingNav: ['conversation', 'readingNav', 'uiReadingCollapseLabel'],
+      sessionWatchdog: ['guard', 'sessionWatchdog', 'cfgStall'],
+      sessionRadar: ['guard', 'sessionRadar', 'cfgRadarNotify'],
+      quotaPulse: ['guard', 'quotaPulse', 'quotaLabel'],
+      safeAutoAccept: ['guard', 'safeAutoAccept', 'autoAcceptLabel'],
+    };
     for (const grp of groups) {
       const grpBox = doc.createElement('div');
       grpBox.className = 'ag-sag-overview-group';
@@ -48,11 +59,6 @@
         const mTitle = t(m.labelKey, m.id);
         const mDesc = t(m.descKey, '');
         const subMods = allMeta.filter((sub) => sub.parentId === m.id);
-        const subSearch = subMods
-          .map((sub) => `${t(sub.labelKey, sub.id)} ${t(sub.descKey, '')} ${sub.id}`)
-          .join(' ');
-        card.setAttribute('data-ag-sag-search', `${mTitle} ${mDesc} ${m.id} ${subSearch}`.trim().toLowerCase());
-
         const head = doc.createElement('div');
         head.className = 'ag-sag-mod-card-head';
         const titleEl = doc.createElement('span');
@@ -70,6 +76,7 @@
           })
         );
         card.appendChild(head);
+        head.setAttribute('data-ag-sag-setting', m.id);
 
         const descEl = doc.createElement('div');
         descEl.className = 'ag-sag-mod-card-desc';
@@ -81,6 +88,7 @@
           const subOn = Boolean(cfg.modules?.[sub.id]);
           const subRow = doc.createElement('div');
           subRow.className = 'ag-sag-mod-sub';
+          subRow.setAttribute('data-ag-sag-setting', sub.id);
           const subLbl = doc.createElement('span');
           subLbl.textContent = t(sub.labelKey, sub.id);
           subRow.appendChild(subLbl);
@@ -96,21 +104,17 @@
           card.appendChild(subRow);
         }
 
-        const foot = doc.createElement('div');
-        foot.className = 'ag-sag-mod-card-foot';
-        const goBtn = doc.createElement('button');
-        goBtn.type = 'button';
-        goBtn.className = 'ag-sag-link-btn';
-        goBtn.setAttribute('data-ag-sag-goto', m.settingsTab);
-        goBtn.textContent = t('goToSettings', 'Settings →');
-        goBtn.addEventListener('click', (ev) => {
-          ev?.preventDefault?.();
-          ev?.stopPropagation?.();
-          gotoTab(m.settingsTab);
-        });
-        foot.appendChild(goBtn);
-        card.appendChild(foot);
-
+        const target = destinations[m.id];
+        if (target) {
+          const [tab, id, label] = target;
+          const button = doc.createElement('button');
+          button.type = 'button';
+          button.className = 'ag-sag-link-btn';
+          button.setAttribute('data-ag-sag-goto', tab);
+          button.textContent = t(label);
+          button.addEventListener('click', () => gotoTab(tab, id));
+          card.appendChild(button);
+        }
         grid.appendChild(card);
       }
 

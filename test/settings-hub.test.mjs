@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { readFileSync, readdirSync } from 'node:fs';
 
 const require = createRequire(import.meta.url);
 const core = require('../packages/core/index.js');
 const prismBridge = require('../packages/core/prism-bridge.js');
 const novSynergyMod = require('../packages/core/nov-synergy.js');
+const i18n = require('../packages/core/i18n.js');
+const { MODULE_META } = require('../packages/core/coexist.js');
+const { THEME_PRESETS } = require('../packages/core/theme-studio.js');
 
 function createHubDom({ savedTab = null, withNativeSettings = true } = {}) {
   const matches = (el, selList) =>
@@ -289,6 +293,104 @@ test('Settings Hub enforces single-source-of-truth: all 14 module switches appea
   assert.equal(doc.querySelectorAll('[data-ag-sg-owned="1"]').length, 0);
 });
 
+test('Phase B keeps presets on Common, uses the effective skin, and opens disconnected NOV settings', () => {
+  const { win, doc, storage } = createHubDom();
+  doc.documentElement.setAttribute('data-theme', 'light');
+  const api = core.mountSag({ win, doc, storage, autoPoll: false, autoObserve: false,
+    novInitialState: { installed: true, bridgeConnected: false } });
+  try {
+    const root = doc.querySelector('[data-testid="ag-sg-native-settings-section"]');
+    assert.equal(root.querySelectorAll('[data-ag-sag-preset]').length, 4);
+    root.querySelector('[data-ag-sag-preset="i18n-only"]').click();
+    assert.equal(root.querySelector('[data-ag-sag-preset="i18n-only"]').getAttribute('aria-pressed'), 'true');
+
+    api.updateConfig({ modules: { ...api.getConfig().modules, themeStudio: true },
+      themePreset: 'warm-basalt', themeAutoPair: true });
+    api.prismBridge.setActiveSubTab('ui');
+    assert.equal(root.querySelector('[data-ag-sag-preset="i18n-only"]'), null);
+    const current = root.querySelector('[data-testid="ag-sag-current-theme"]');
+    const gallery = root.querySelector('[data-ag-sag-setting="theme"]');
+    const looks = root.querySelector('[data-ag-sag-setting="look"]');
+    assert.equal(gallery.tagName, 'DIV');
+    assert.equal(looks.tagName, 'DIV');
+    assert.equal(gallery.querySelectorAll('button[data-ag-sag-theme]').length, 16);
+    assert.equal(looks.querySelectorAll('button[data-ag-sag-look]').length, 8);
+    const preview = root.querySelector('.ag-sag-theme-preview');
+    const assertPalette = (id) => {
+      const { vars } = THEME_PRESETS[id];
+      assert.deepEqual(preview.children.map((tile) => tile.style.backgroundColor),
+        [vars['--sidebar'], vars['--content'], vars['--card']]);
+      assert.equal(preview.style.borderBottomColor, vars['--primary']);
+    };
+    assertPalette('warm-paper');
+    const pairing = root.querySelector('[data-ag-sag-theme-autopair]');
+    assert.equal(pairing.getAttribute('role'), 'switch');
+    assert.equal(pairing.getAttribute('aria-checked'), 'true');
+    pairing.click();
+    assert.equal(pairing.getAttribute('aria-checked'), 'false');
+    assertPalette('warm-basalt');
+    pairing.click();
+    assertPalette('warm-paper');
+    assert.equal(root.querySelector('[data-ag-sag-theme="warm-paper"]').getAttribute('aria-pressed'), 'true');
+    assert.equal(root.querySelector('[data-ag-sag-theme="warm-basalt"]').getAttribute('aria-pressed'), 'false');
+    root.querySelector('[data-ag-sag-theme="obsidian-prism"]').click();
+    assert.equal(root.querySelector('[data-testid="ag-sag-current-theme"]'), current);
+    assert.equal(doc.documentElement.getAttribute('data-ag-sag-theme-resolved'), 'obsidian-prism');
+    assertPalette('obsidian-prism');
+    const css = doc.getElementById('ag-sag-theme-css').textContent;
+    for (const surface of ['--background:#10151A', '--sidebar:', '--card:', '--primary:', '.surface-composer-card', 'conversation-view']) {
+      assert.ok(css.includes(surface), surface);
+    }
+    api.prismBridge.setActiveSubTab('nov');
+    assert.ok(root.querySelector('[data-testid="ag-sag-nov-waiting"]'));
+    assert.ok(root.querySelector('[data-ag-nov-refresh="1"]'));
+    assert.equal(root.querySelector('[data-ag-sag-setting="nov"]').open, true);
+  } finally {
+    api.destroy();
+  }
+});
+
+test('Chinese Settings Hub copy resolves without a fallback', () => {
+  const coreDir = new URL('../packages/core/', import.meta.url);
+  const keys = new Set(['approvalAccepted', 'approvalBlocked', 'approvalSkipped', 'approvalPause', 'approvalResume']);
+  const paths = ['prism-bridge.js', ...readdirSync(new URL('settings/', coreDir))
+    .filter((file) => file.startsWith('tab-')).map((file) => `settings/${file}`)];
+  for (const file of paths) {
+    const source = readFileSync(new URL(file, coreDir), 'utf8');
+    for (const [, key] of source.matchAll(/\bt\(['"]([A-Za-z]\w*)['"]/g)) keys.add(key);
+  }
+  for (const { labelKey, descKey } of Object.values(MODULE_META)) {
+    keys.add(labelKey);
+    keys.add(descKey);
+  }
+  const shared = new Set(['advImportPlaceholder', 'codeFontJetbrains', 'codeFontCascadia',
+    'codeFontFira', 'codeFontSfmono', 'thoughtEngineAnthropic', 'thoughtEngineGemini']);
+  const english = { ...i18n.getStrings('en'), ...i18n.getSagStrings('en') };
+  for (const [locale, enable, quiet, priority] of [
+    ['zh-CN', '启用', '免打扰时段', 'Prism 优先'],
+    ['zh-TW', '啟用', '免打擾時段', 'Prism 優先'],
+  ]) {
+    const copy = { ...i18n.getStrings(locale), ...i18n.getSagStrings(locale) };
+    for (const key of keys) {
+      assert.ok(Object.hasOwn(copy, key) && copy[key], `${locale}: ${key}`);
+      if (!shared.has(key)) assert.notEqual(copy[key], english[key], `${locale}: ${key}`);
+    }
+    const { win, doc, storage } = createHubDom();
+    const api = core.mountSag({ win, doc, storage, config: { hostI18nLocale: locale },
+      autoPoll: false, autoObserve: false });
+    try {
+      const root = doc.querySelector('[data-testid="ag-sg-native-settings-section"]');
+      api.prismBridge.setActiveSubTab('guard');
+      assert.equal(root.querySelector('[data-ag-sag-aa-mode="run"]').textContent, enable);
+      assert.equal(root.querySelector('[data-testid="ag-sag-quiet-hours-input"]').getAttribute('aria-label'), quiet);
+      api.prismBridge.setActiveSubTab('ui');
+      assert.equal(root.querySelector('[data-ag-sag-i18n-policy]').textContent, priority);
+    } finally {
+      api.destroy();
+    }
+  }
+});
+
 test('Settings Hub migrates legacy activeSubTab storage values and handles unknown fallbacks cleanly', () => {
   for (const [legacy, expected] of [
     ['all', 'overview'],
@@ -337,14 +439,15 @@ test('Settings Hub search filters across all tabs while preserving focus and cle
     searchInp.focus();
     searchInp.value = 'precompact';
     searchInp.dispatchEvent({ type: 'input' });
-    assert.ok(resultsHost.querySelector('[data-ag-sag-mod="precompactExport"]'), 'Search must match nested child module precompactExport');
+    assert.ok(resultsHost.querySelector('[data-ag-sag-result="precompactExport"]'));
+    assert.equal(resultsHost.querySelector('[data-ag-sag-mod="precompactExport"]'), null);
 
     searchInp.value = 'themeCustomCss';
     searchInp.dispatchEvent({ type: 'input' });
 
     assert.equal(resultsHost.hidden, false);
     assert.equal(doc.activeElement, searchInp, 'Typing in search must keep input focused');
-    assert.ok(resultsHost.querySelector('[data-testid="ag-sag-theme-css-textarea"]'), 'Search must surface advanced CSS control across tabs');
+    assert.ok(resultsHost.querySelector('[data-ag-sag-result="themeCustomCss"]'));
 
     // Empty search feedback
     searchInp.value = 'nonexistent-xyz-term';
@@ -355,6 +458,13 @@ test('Settings Hub search filters across all tabs while preserving focus and cle
     sec.querySelector('[data-testid="ag-sag-search-clear"]').click();
     assert.equal(resultsHost.hidden, true);
     assert.equal(searchInp.value, '');
+    searchInp.value = 'themeCustomCss';
+    searchInp.dispatchEvent({ type: 'input' });
+    resultsHost.querySelector('[data-ag-sag-result="themeCustomCss"]').click();
+    const css = sec.querySelector('[data-testid="ag-sag-theme-css-textarea"]');
+    assert.equal(api.prismBridge.getActiveSubTab(), 'ui');
+    assert.equal(doc.activeElement, css);
+    assert.equal(css.closest('details').open, true);
   } finally {
     api.destroy();
   }
@@ -478,8 +588,9 @@ test('Settings Drawer opens via Ctrl+Alt+, closes via Esc, shares renderHub, ren
     assert.equal(drawer.querySelectorAll('[data-ag-sag-mod]').length, 14);
 
     // Switch to NOV tab inside drawer and verify 5 category groups + 13 module cards + hex N icon
-    drawer.querySelector('[data-ag-sag-subtab="nov"]').click();
-    assert.ok(drawer.querySelector('[data-testid="ag-sag-nov-mini-hex"]'));
+    assert.equal(drawer.querySelector('[data-ag-sag-subtab="nov"]'), null);
+    drawer.querySelector('[data-testid="ag-sag-dual-star-pill"]').click();
+    assert.equal(drawer.querySelector('[data-ag-sag-setting="nov"]').open, true);
     assert.equal(drawer.querySelectorAll('[data-ag-nov-category]').length, 5);
     assert.equal(drawer.querySelectorAll('[data-ag-nov-mod]').length, 13);
 
@@ -533,8 +644,8 @@ test('Settings Hub & Status Pill polish: thought translation mt hides form, zh-C
     const sec = doc.querySelector(`[data-testid="${prismBridge.NATIVE_SECTION_TESTID}"]`);
     assert.ok(sec);
 
-    // 1. UI Tab: thought translation engine = mt hides endpoint/model/apikey/style, and row title is distinct from button
-    sec.querySelector('[data-ag-sag-subtab="ui"]').click();
+    // 1. Conversation Tab: thought translation engine = mt hides endpoint/model/apikey/style, and row title is distinct from button
+    sec.querySelector('[data-ag-sag-subtab="conversation"]').click();
     assert.equal(sec.querySelector('[data-testid="ag-sag-thought-baseurl"]'), null);
     assert.equal(sec.querySelector('[data-testid="ag-sag-thought-model"]'), null);
     assert.equal(sec.querySelector('[data-testid="ag-sag-thought-apikey"]'), null);
@@ -557,6 +668,15 @@ test('Settings Hub & Status Pill polish: thought translation mt hides form, zh-C
     assert.ok(sec.querySelector('[data-testid="ag-sag-thought-model"]'));
     assert.ok(sec.querySelector('[data-testid="ag-sag-thought-apikey"]'));
     assert.ok(sec.querySelector('[data-ag-sag-thought-style]'));
+    api.prismBridge.openDrawer('conversation');
+    const drawer = doc.querySelector('[data-testid="ag-sag-settings-drawer"]');
+    const key = drawer.querySelector('[data-testid="ag-sag-thought-apikey"]');
+    key.value = 'unsubmitted-test-key';
+    key.dispatchEvent({ type: 'input' });
+    api.prismBridge.closeDrawer();
+    api.prismBridge.openDrawer('conversation');
+    assert.equal(drawer.querySelector('[data-testid="ag-sag-thought-apikey"]').value, key.value);
+    api.prismBridge.closeDrawer();
 
     // 2. Conversation Tab: localized zh-CN labels without hardcoded English
     sec.querySelector('[data-ag-sag-subtab="conversation"]').click();

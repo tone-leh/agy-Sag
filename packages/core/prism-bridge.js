@@ -21,11 +21,12 @@
   const DRAWER_TESTID = 'ag-sag-settings-drawer';
   const THRESHOLD_PRESETS = ['off', 75, 80, 85, 90];
   const STALL_PRESETS = ['off', 60, 180, 300, 600];
-  const SUBTAB_IDS = ['overview', 'ui', 'conversation', 'guard', 'nov', 'advanced'];
+  const SUBTAB_IDS = ['overview', 'ui', 'conversation', 'guard', 'advanced'];
   const LEGACY_TAB_MAP = {
     all: 'overview',
     flow: 'conversation',
     auto: 'guard',
+    nov: 'advanced',
   };
   const SETTINGS_APPEARANCE_TITLES = new Set([
     'Appearance',
@@ -117,6 +118,56 @@
     return { panel, anchor, parent: anchor.parentElement };
   }
 
+  // tab, label key, setting ID, and historical search terms
+  const SETTINGS_INDEX = [
+    'ui hostI18nLabel hostI18n locale language',
+    'ui themeAutoPairLabel themeAutoPair autoPair',
+    'ui themeLookLabel look preset obsidian matcha phantom doodle pixel aurora',
+    'ui themeLabel theme skin palette obsidian warm midnight nord oled tokyo catppuccin crystal paper matcha phantom doodle pixel aurora 主题皮肤 配色',
+    'ui themeAccentLabel themeAccent accent cobalt iris amber emerald rose mono',
+    'ui themeSurfaceLabel themeSurface smoked paper glass themeCorners sharp balanced soft pill themeDensity',
+    'ui themeFontMotionLabel themeCodeFont jetbrains cascadia fira sfmono sarasa ligatures streamFade smoothCaret ambientGlow',
+    'ui themeSubChatFont themeChatFont system pingfang noto serif',
+    'ui themeCjk themeCjkFont cjk',
+    'ui themeConflictPolicyLabel themeConflictPolicy yield takeover',
+    'ui themeCompactSidebarLabel themeCompactSidebar',
+    'ui themeWideReadableLabel themeWideReadable',
+    'ui themeCustomCssLabel themeCustomCss',
+    'conversation uiReadingCollapseLabel readingNav readingCollapseLines fold code',
+    'ui customPackLabel customPack import export 词库 译词',
+    'ui customPackCollectBtn collectMissing 未翻译 待译',
+    'ui themeReduceMotion reduceMotion 减少动画',
+    'conversation thoughtEngineLabel thoughtTranslate engine mt openai anthropic gemini ollama',
+    'conversation thoughtTriggerLabel thoughtTrigger thoughtViewMode thoughtTranslateTitles bilingual',
+    'conversation translationLanguage thoughtTargetLang 译文语言',
+    'conversation thoughtToolsLabel thoughtTools apikey model baseUrl 服务地址 模型 密钥',
+    'conversation thoughtStyleLabel thoughtStylePreset technical concise prompt',
+    'conversation cfgThreshold compactThreshold percent 阈值',
+    'conversation cfgMode compactTriggerMode silent confirm',
+    'conversation cfgFocus compactFocusPreset customCompactFocus',
+    'conversation convBookmarksLabel outlineBookmarks vault',
+    'conversation convQueueLabel promptQueue',
+    'conversation cfgModDraftGuard draftGuard',
+    'conversation modPromptLibrary promptLibrary snippet template slash import export 提示词 词库',
+    'conversation convExportChatLabel export markdown chat archive download',
+    'guard cfgStall sessionWatchdog stallThresholdSeconds',
+    'guard cfgRadarNotify sessionRadar radarNotifyMode',
+    'guard guardAudioLabel radarAudioMode radarQuietHours chime tts audio quiet hours',
+    'guard autoAcceptLabel safeAutoAccept autoAcceptPolicy dryRun',
+    'guard guardAutoAcceptCustomLabel autoAcceptCustomPatterns',
+    'guard approvalHistory approvalHistory 确认记录',
+    'guard quotaLabel quotaPulse 5h 7d',
+    'guard guardQuota5hLabel quotaSoftTurns5h',
+    'guard guardQuota7dLabel quotaSoftTurns7d',
+    'advanced advExportLabel export config json',
+    'advanced advImportLabel import config json',
+    'advanced advResetLabel reset default',
+    'advanced advDiagLabel diagnostics debug 诊断',
+    'advanced advStorageLabel storage doctor audit backup wal sqlite brain disk 备份',
+    'advanced companionPlugin nov agy-nov 配套插件 安装',
+    'advanced scSheetTitle shortcuts 快捷键',
+  ].map((row) => row.split(' '));
+
   function normalizeSubTab(rawTab) {
     const t = String(rawTab || '').trim();
     if (SUBTAB_IDS.includes(t)) return t;
@@ -176,6 +227,13 @@
     let imeComposing = false;
     let lastLang = '';
     let lastTheme = '';
+    let applyingTheme = false;
+    const themePreviews = new WeakMap();
+    const themeSignature = () => ['data-ag-sag-theme-resolved', 'data-ag-sag-theme-colors', 'data-ag-cs-theme', 'data-ag-cs-style']
+      .map((key) => doc?.documentElement?.getAttribute?.(key)).join('|');
+    const refreshThemePreviews = () => {
+      for (const root of [mountedEl, drawerBodyEl]) themePreviews.get(root)?.();
+    };
 
     const savedRawTab = String(readUiState(SUBTAB_STORAGE_KEY, 'overview') || '').trim();
     let activeSubTab = normalizeSubTab(savedRawTab);
@@ -183,14 +241,13 @@
       writeUiState(SUBTAB_STORAGE_KEY, activeSubTab);
     }
 
+    const openDetails = new Set(savedRawTab === 'nov' ? ['nov'] : []);
     const savedExpanded = readUiState(EXPANDED_STORAGE_KEY, '1');
     let panelExpanded = savedExpanded !== '0';
 
     // Ephemeral UI draft states shared across modular Settings tab renderers (preserved across re-renders)
     let searchQuery = '';
     const uiState = {
-      copiedInstallFeedback: false,
-      copyResetTimer: null,
       novAutoRefreshInFlight: false,
       novAutoRefreshAttempted: false,
       customPackEditorOpen: false,
@@ -310,30 +367,9 @@
       svg.setAttribute('aria-hidden', 'true');
       if (testId) svg.setAttribute('data-testid', testId);
 
-      const gradId = `ag-sag-hex-grad-${letter}`;
-      const defs = mkSvg('defs');
-      const lg = mkSvg('linearGradient');
-      lg.setAttribute('id', gradId);
-      lg.setAttribute('x1', '0%');
-      lg.setAttribute('y1', '0%');
-      lg.setAttribute('x2', '100%');
-      lg.setAttribute('y2', '100%');
-      for (const [offset, color] of [
-        ['0%', '#38bdf8'],
-        ['50%', '#818cf8'],
-        ['100%', '#34d399'],
-      ]) {
-        const st = mkSvg('stop');
-        st.setAttribute('offset', offset);
-        st.setAttribute('stop-color', color);
-        lg.appendChild(st);
-      }
-      defs.appendChild(lg);
-      svg.appendChild(defs);
-
       const poly = mkSvg('polygon');
       poly.setAttribute('points', '12,2 21,7 21,17 12,22 3,17 3,7');
-      poly.setAttribute('fill', `url(#${gradId})`);
+      poly.setAttribute('fill', 'var(--primary,#3265c8)');
       svg.appendChild(poly);
 
       const txt = mkSvg('text');
@@ -357,8 +393,8 @@
       }
     }
 
-    function buildCtx(inPrism, inDrawer) {
-      const cfg = getConfig();
+    function buildCtx(inPrism, inDrawer, section) {
+      const cfg = { ...getConfig() };
       const strings = S();
       const sagStrings = typeof i18n.getSagStrings === 'function' ? i18n.getSagStrings(getLang()) : {};
       const lang = getLang();
@@ -366,10 +402,6 @@
       const novState = novSynergy?.getState ? novSynergy.getState() : null;
       const novConnected = Boolean(novState?.installed && novState?.bridgeConnected);
       const t = (key, fallback = '') => sagStrings?.[key] ?? strings?.[key] ?? fallback;
-
-      const allModuleKeys = Object.keys(cfg.modules || {});
-      const enabledModuleCount = allModuleKeys.filter((k) => Boolean(cfg.modules?.[k])).length;
-      const totalModuleCount = allModuleKeys.length || 11;
 
       const detectActiveSagPreset = () => {
         const presets = coexist?.PRESETS || {};
@@ -427,8 +459,7 @@
       const mkSuiteRow = (labelText, descText, rightEl, opts = {}) => {
         const r = doc.createElement('div');
         r.className = opts.stacked ? 'ag-sag-suite-row ag-sag-suite-row-stack' : 'ag-sag-suite-row';
-        const searchTerms = [labelText, descText, opts.searchExtra || ''].filter(Boolean).join(' ').toLowerCase();
-        r.setAttribute('data-ag-sag-search', searchTerms);
+        if (opts.searchExtra) r.setAttribute('data-ag-sag-setting', opts.searchExtra.split(' ')[0]);
         if (opts.testId) r.setAttribute('data-testid', opts.testId);
         const left = doc.createElement('div');
         left.className = 'ag-sag-suite-label';
@@ -463,8 +494,6 @@
         novSynergy,
         novSynergyMod,
         t,
-        enabledModuleCount,
-        totalModuleCount,
         activeSagPreset: detectActiveSagPreset(),
         mkChip,
         mkSwitch,
@@ -474,13 +503,30 @@
         resolveDep,
         downloadJsonPayload,
         formatStorageBytes,
-        gotoTab: (tabId) => {
-          activeSubTab = normalizeSubTab(tabId);
-          searchQuery = '';
-          if (activeSubTab === 'nov') uiState.novAutoRefreshAttempted = false;
-          writeUiState(SUBTAB_STORAGE_KEY, activeSubTab);
-          refreshAllViews();
+        gotoTab: (tabId, key) => showSetting(tabId, key, section),
+        fold: (id, label) => {
+          const details = doc.createElement('details');
+          details.className = 'ag-sag-details';
+          details.setAttribute('data-ag-sag-setting', id);
+          details.open = openDetails.has(id);
+          details.addEventListener('toggle', () => {
+            if (details.isConnected === false) return;
+            if (details.open) openDetails.add(id);
+            else openDetails.delete(id);
+          });
+          const summary = doc.createElement('summary');
+          summary.textContent = label;
+          details.appendChild(summary);
+          return details;
         },
+        getConfig,
+        updateTheme: (patch) => {
+          applyingTheme = true;
+          try { updateConfig(patch); } finally { applyingTheme = false; }
+          refreshThemePreviews();
+        },
+        onThemePreview: (fn) => themePreviews.set(section, fn),
+        openShortcutSheet,
         getMountedRoots: () => ({ mountedEl, drawerBodyEl, drawerOpen, mountedMode }),
         isDestroyed: () => destroyed,
         uiState,
@@ -489,83 +535,49 @@
       };
     }
 
-    function renderHeader(suite, ctx, onFocusAfterToggle) {
-      const { cfg, t, enabledModuleCount, totalModuleCount, novConnected, inDrawer } = ctx;
-      const foldHead = doc.createElement('div');
-      foldHead.className = 'ag-sag-fold-head';
-      foldHead.setAttribute('data-testid', 'ag-sag-fold-head');
-      foldHead.setAttribute('role', 'button');
-      foldHead.setAttribute('tabindex', '0');
-      const expandedNow = inDrawer ? true : panelExpanded;
-      foldHead.setAttribute('aria-expanded', String(expandedNow));
-      foldHead.title = expandedNow ? t('foldCollapse', 'Collapse') : t('foldExpand', 'Expand');
-
-      const foldLeft = doc.createElement('div');
-      foldLeft.className = 'ag-sag-fold-left';
-
-      const brandBadge = doc.createElement('span');
-      brandBadge.className = 'ag-sag-brand-badge';
-      brandBadge.appendChild(createHexBadgeSvg('S', 15, 'ag-sag-hex-logo'));
-      const brandTxt = doc.createElement('span');
-      brandTxt.textContent = t('foldBrand', 'agy-Sag');
-      brandBadge.appendChild(brandTxt);
-      foldLeft.appendChild(brandBadge);
-
-      const foldRight = doc.createElement('div');
-      foldRight.className = 'ag-sag-fold-right';
-
-      if (novConnected) {
-        const dualPill = doc.createElement('button');
-        dualPill.type = 'button';
-        dualPill.className = 'ag-sag-dual-pill';
-        dualPill.setAttribute('data-testid', 'ag-sag-dual-star-pill');
-        dualPill.appendChild(createHexBadgeSvg('N', 13, 'ag-sag-nov-mini-hex'));
-        const dLbl = doc.createElement('span');
-        dLbl.textContent = 'agy-NOV';
-        dualPill.appendChild(dLbl);
-        dualPill.addEventListener('click', (ev) => {
-          ev?.preventDefault?.();
-          ev?.stopPropagation?.();
-          panelExpanded = true;
-          activeSubTab = 'nov';
-          searchQuery = '';
-          writeUiState(EXPANDED_STORAGE_KEY, '1');
-          writeUiState(SUBTAB_STORAGE_KEY, 'nov');
-          refreshAllViews();
-        });
-        foldRight.appendChild(dualPill);
+    function showSetting(tab, key, rootHost) {
+      activeSubTab = normalizeSubTab(tab);
+      searchQuery = '';
+      if (tab === 'nov' || key === 'nov') {
+        openDetails.add('nov');
+        uiState.novAutoRefreshAttempted = false;
       }
-
-      if (!inDrawer) {
-        const chev = doc.createElement('span');
-        chev.className = 'ag-sag-fold-chevron';
-        chev.setAttribute('aria-hidden', 'true');
-        chev.textContent = panelExpanded ? '▾' : '▸';
-        foldRight.appendChild(chev);
-
-        const toggleFold = () => {
-          panelExpanded = !panelExpanded;
-          writeUiState(EXPANDED_STORAGE_KEY, panelExpanded ? '1' : '0');
-          refreshAllViews();
-        };
-        foldHead.addEventListener('click', (ev) => {
-          ev?.preventDefault?.();
-          ev?.stopPropagation?.();
-          toggleFold();
-        });
-        foldHead.addEventListener('keydown', (ev) => {
-          if (ev?.key === 'Enter' || ev?.key === ' ') {
-            ev?.preventDefault?.();
-            ev?.stopPropagation?.();
-            toggleFold();
-            onFocusAfterToggle?.();
-          }
-        });
+      panelExpanded = true;
+      writeUiState(EXPANDED_STORAGE_KEY, '1');
+      writeUiState(SUBTAB_STORAGE_KEY, activeSubTab);
+      refreshAllViews();
+      if (!key) return;
+      const row = rootHost?.querySelector?.(`[data-ag-sag-setting="${key}"]`);
+      for (let node = row; node && node !== rootHost; node = node.parentElement) {
+        if (node.tagName === 'DETAILS') {
+          node.open = true;
+          if (node.getAttribute('data-ag-sag-setting')) openDetails.add(node.getAttribute('data-ag-sag-setting'));
+        }
       }
+      const control = (key === 'nov' ? row?.querySelector?.('summary') : (row?.querySelector?.('textarea, select, input, button') || row?.querySelector?.('summary'))) || row;
+      control?.setAttribute?.('tabindex', '0');
+      control?.scrollIntoView?.({ block: 'nearest' });
+      control?.focus?.();
+    }
 
-      foldHead.appendChild(foldLeft);
-      foldHead.appendChild(foldRight);
-      suite.appendChild(foldHead);
+    function renderHeader(suite, ctx) {
+      const head = doc.createElement('button');
+      head.type = 'button';
+      head.className = 'ag-sag-fold-head';
+      head.setAttribute('data-testid', 'ag-sag-fold-head');
+      head.setAttribute('aria-expanded', String(panelExpanded));
+      head.appendChild(createHexBadgeSvg('S', 15, 'ag-sag-hex-logo'));
+      const title = doc.createElement('span');
+      title.textContent = ctx.t('drawerTitle', 'agy-Sag settings');
+      head.appendChild(title);
+      head.addEventListener('click', () => {
+        const root = suite.parentElement;
+        panelExpanded = !panelExpanded;
+        writeUiState(EXPANDED_STORAGE_KEY, panelExpanded ? '1' : '0');
+        refreshAllViews();
+        root?.querySelector?.('[data-testid="ag-sag-fold-head"]')?.focus?.();
+      });
+      suite.appendChild(head);
     }
 
     function renderPresetRow(foldBody, ctx) {
@@ -578,10 +590,7 @@
       tdLeft.className = 'ag-sag-suite-label';
       const tdTitle = doc.createElement('strong');
       tdTitle.textContent = t('presetLabel', 'Presets');
-      const tdDesc = doc.createElement('span');
-      tdDesc.textContent = t('presetDesc', '');
       tdLeft.appendChild(tdTitle);
-      tdLeft.appendChild(tdDesc);
 
       const pGrid = doc.createElement('div');
       pGrid.className = 'ag-sag-ext-grid';
@@ -614,38 +623,17 @@
     }
 
     function renderTabBar(foldBody, ctx, rootHost) {
-      const { cfg, t, novConnected } = ctx;
+      const { t } = ctx;
       const subtabs = doc.createElement('div');
       subtabs.className = 'ag-sag-subtabs';
       subtabs.setAttribute('data-testid', 'ag-sag-subtabs');
       subtabs.setAttribute('role', 'tablist');
 
-      const uiHasOn = Boolean(cfg.modules?.hostI18n || cfg.modules?.themeStudio);
-      const convHasOn = Boolean(
-        cfg.modules?.compactGuard ||
-          cfg.modules?.precompactExport ||
-          cfg.modules?.draftGuard ||
-          cfg.modules?.promptQueue ||
-          cfg.modules?.outlineBookmarks
-      );
-      const guardHasOn = Boolean(
-        cfg.modules?.sessionWatchdog ||
-          cfg.modules?.sessionRadar ||
-          cfg.modules?.safeAutoAccept ||
-          cfg.modules?.quotaPulse
-      );
-
-      const showNovTab = Boolean(novConnected || ctx.novState?.installed);
-      const tabSpecs = [
-        ['overview', t('tabOverview', 'Overview'), false],
-        ['ui', t('tabUi', 'UI'), uiHasOn],
-        ['conversation', t('tabConversation', 'Chat'), convHasOn],
-        ['guard', t('tabGuard', 'Guard'), guardHasOn],
-        ...(showNovTab ? [['nov', t('tabNov', 'agy-NOV'), novConnected]] : []),
-        ['advanced', t('tabAdvanced', 'Advanced'), false],
-      ];
-
-      for (const [tabId, tabLabel, hasDot] of tabSpecs) {
+      for (const [tabId, key] of [
+        ['overview', 'tabOverview'], ['ui', 'tabUi'], ['conversation', 'tabConversation'],
+        ['guard', 'tabGuard'], ['advanced', 'tabAdvanced'],
+      ]) {
+        const tabLabel = t(key);
         const tb = doc.createElement('button');
         tb.type = 'button';
         tb.className = 'ag-sag-subtab';
@@ -653,22 +641,13 @@
         tb.setAttribute('data-ag-sag-subtab', tabId);
         tb.setAttribute('aria-pressed', String(activeSubTab === tabId));
         tb.setAttribute('aria-selected', String(activeSubTab === tabId));
-        if (hasDot) {
-          const dot = doc.createElement('span');
-          dot.className = 'ag-sag-subtab-dot';
-          dot.setAttribute('aria-hidden', 'true');
-          tb.appendChild(dot);
-        }
-        const lblSpan = doc.createElement('span');
-        lblSpan.textContent = tabLabel;
-        tb.appendChild(lblSpan);
+        tb.textContent = tabLabel;
         tb.addEventListener('click', (ev) => {
           ev?.preventDefault?.();
           ev?.stopPropagation?.();
           const wasFocused = doc.activeElement === tb;
           activeSubTab = tabId;
           searchQuery = '';
-          if (tabId === 'nov') uiState.novAutoRefreshAttempted = false;
           writeUiState(SUBTAB_STORAGE_KEY, tabId);
           refreshAllViews();
           if (wasFocused) {
@@ -689,20 +668,26 @@
 
     function renderHub(section, { inPrism = false, inDrawer = false } = {}) {
       if (!section || !doc) return;
+      if (inDrawer) {
+        const strings = i18n.getSagStrings(getLang());
+        const title = drawerEl?.querySelector?.('[data-testid="ag-sag-drawer-title"]');
+        if (title) title.textContent = strings.drawerTitle;
+        const close = drawerEl?.querySelector?.('[data-testid="ag-sag-drawer-close"]');
+        if (close) close.textContent = strings.drawerClose;
+      }
       const sagStrings = typeof i18n.getSagStrings === 'function' ? i18n.getSagStrings(getLang()) : null;
       if (!sagStrings) return;
 
       const hadSearchFocus = doc.activeElement?.getAttribute?.('data-testid') === 'ag-sag-search-input';
-      const ctx = buildCtx(inPrism, inDrawer);
+      const ctx = buildCtx(inPrism, inDrawer, section);
+      themePreviews.delete(section);
       while (section.firstChild) section.removeChild(section.firstChild);
 
       const suite = doc.createElement('div');
       suite.className = 'ag-sag-suite-panel';
       suite.setAttribute('data-testid', 'ag-sag-suite-panel');
 
-      renderHeader(suite, ctx, () => {
-        section.querySelector?.('[data-testid="ag-sag-fold-head"]')?.focus?.();
-      });
+      if (!inDrawer) renderHeader(suite, ctx);
 
       const foldBody = doc.createElement('div');
       foldBody.className = 'ag-sag-fold-body';
@@ -717,6 +702,7 @@
       searchInp.className = 'ag-sag-search-input';
       searchInp.setAttribute('data-testid', 'ag-sag-search-input');
       searchInp.placeholder = ctx.t('searchPlaceholder', 'Search settings…');
+      searchInp.setAttribute('aria-label', searchInp.placeholder);
       searchInp.value = searchQuery;
 
       const clearSearchBtn = ctx.mkChip({
@@ -737,20 +723,43 @@
 
       const presetAndTabsWrap = doc.createElement('div');
       presetAndTabsWrap.className = 'ag-sag-pane';
-      renderPresetRow(presetAndTabsWrap, ctx);
       renderTabBar(presetAndTabsWrap, ctx, section);
 
-      const showNovTab = Boolean(ctx.novConnected || ctx.novState?.installed);
-      const effectiveTab = activeSubTab === 'nov' && !showNovTab ? 'overview' : activeSubTab;
+      const effectiveTab = activeSubTab;
       const pane = doc.createElement('div');
       pane.className = 'ag-sag-pane';
       pane.setAttribute('data-ag-sag-pane', effectiveTab);
-      if (effectiveTab === 'overview') renderOverview(pane, ctx);
+      if (effectiveTab === 'overview') {
+        renderPresetRow(pane, ctx);
+        renderOverview(pane, ctx);
+        pane.appendChild(ctx.mkChip({
+          label: ctx.t('companionPlugin'),
+          testId: 'ag-sag-dual-star-pill',
+          onClick: () => showSetting('nov', 'nov', section),
+        }));
+      }
       else if (effectiveTab === 'ui') renderUiTab(pane, ctx);
       else if (effectiveTab === 'conversation') renderConversationTab(pane, ctx);
       else if (effectiveTab === 'guard') renderGuardTab(pane, ctx);
-      else if (effectiveTab === 'nov') renderNovTab(pane, ctx);
-      else if (effectiveTab === 'advanced') renderAdvancedTab(pane, ctx);
+      else if (effectiveTab === 'advanced') {
+        const companion = ctx.fold('nov', ctx.t('companionPlugin'));
+        const plugins = doc.createElement('div');
+        plugins.className = 'ag-sag-details-body';
+        renderNovTab(plugins, { ...ctx, allowNovAutoRefresh: companion.open });
+        companion.appendChild(plugins);
+        companion.addEventListener('toggle', () => {
+          if (companion.open && !ctx.novConnected && !uiState.novAutoRefreshAttempted) {
+            uiState.novAutoRefreshAttempted = true;
+            void novSynergy?.refresh?.();
+          }
+        });
+        pane.appendChild(ctx.mkSuiteRow(ctx.t('scSheetTitle'), '', ctx.mkChip({
+          label: ctx.t('scBtnTitle'),
+          onClick: openShortcutSheet,
+        }), { searchExtra: 'shortcuts' }));
+        pane.appendChild(companion);
+        renderAdvancedTab(pane, ctx);
+      }
       presetAndTabsWrap.appendChild(pane);
 
       const searchResultsHost = doc.createElement('div');
@@ -769,32 +778,28 @@
         presetAndTabsWrap.hidden = true;
         searchResultsHost.hidden = false;
 
-        const virtualAll = doc.createElement('div');
-        const searchCtx = { ...ctx, allowNovAutoRefresh: false };
-        renderOverview(virtualAll, searchCtx);
-        renderUiTab(virtualAll, searchCtx);
-        renderConversationTab(virtualAll, searchCtx);
-        renderGuardTab(virtualAll, searchCtx);
-        if (showNovTab) renderNovTab(virtualAll, searchCtx);
-        renderAdvancedTab(virtualAll, searchCtx);
-
-        const matches = Array.from(virtualAll.querySelectorAll?.('[data-ag-sag-search]') || []).filter((el) =>
-          String(el.getAttribute('data-ag-sag-search') || '').includes(q)
-        );
-        if (!matches.length) {
+        const terms = q.split(/\s+/);
+        const index = SETTINGS_INDEX.concat(Object.values(coexist.MODULE_META || {}).map(
+          (m) => ['overview', m.labelKey, m.id, m.descKey]
+        ));
+        for (const [tab, labelKey, id, ...aliases] of index) {
+          const label = ctx.t(labelKey, id);
+          const keywords = [label, id, ...aliases.map((key) => ctx.t(key, key))].join(' ').toLowerCase();
+          if (!terms.every((word) => keywords.includes(word))) continue;
+          searchResultsHost.appendChild(ctx.mkChip({
+            label,
+            title: ctx.t({ overview: 'tabOverview', ui: 'tabUi', conversation: 'tabConversation', guard: 'tabGuard', advanced: 'tabAdvanced' }[tab]),
+            attr: 'data-ag-sag-result',
+            val: id,
+            onClick: () => showSetting(tab, id, section),
+          }));
+        }
+        if (!searchResultsHost.firstChild) {
           const emptyEl = doc.createElement('div');
           emptyEl.className = 'ag-sag-badge-note';
           emptyEl.setAttribute('data-testid', 'ag-sag-search-empty');
-          emptyEl.textContent = ctx.t('searchEmpty', 'No matching settings found');
+          emptyEl.textContent = ctx.t('searchEmpty', 'No matching settings');
           searchResultsHost.appendChild(emptyEl);
-          return;
-        }
-        for (const item of matches) {
-          searchResultsHost.appendChild(item);
-        }
-        const liveCfgStatus = virtualAll.querySelector?.('[data-testid="ag-sag-cfg-status"]');
-        if (liveCfgStatus && !searchResultsHost.querySelector?.('[data-testid="ag-sag-cfg-status"]')) {
-          searchResultsHost.appendChild(liveCfgStatus);
         }
       };
 
@@ -838,23 +843,12 @@
         dTitle.className = 'ag-sag-brand-badge';
         dTitle.appendChild(createHexBadgeSvg('S', 16));
         const dTxt = doc.createElement('span');
+        dTxt.setAttribute('data-testid', 'ag-sag-drawer-title');
         dTxt.textContent = typeof i18n.getSagStrings === 'function' ? i18n.getSagStrings(getLang())?.drawerTitle || 'agy-Sag' : 'agy-Sag';
         dTitle.appendChild(dTxt);
 
         const dActs = doc.createElement('div');
         dActs.className = 'ag-sag-code-acts';
-
-        const dKey = doc.createElement('button');
-        dKey.type = 'button';
-        dKey.className = 'ag-sag-chip';
-        dKey.setAttribute('data-testid', 'ag-sag-drawer-shortcuts');
-        dKey.textContent = '⌨';
-        dKey.title = typeof i18n.getSagStrings === 'function' ? i18n.getSagStrings(getLang())?.scBtnTitle || 'Shortcuts (Ctrl/Cmd+Shift+Alt+/)' : 'Shortcuts (Ctrl/Cmd+Shift+Alt+/)';
-        dKey.addEventListener('click', (ev) => {
-          ev?.preventDefault?.();
-          ev?.stopPropagation?.();
-          openShortcutSheet();
-        });
 
         const dClose = doc.createElement('button');
         dClose.type = 'button';
@@ -866,7 +860,6 @@
           ev?.stopPropagation?.();
           closeDrawer();
         });
-        dActs.appendChild(dKey);
         dActs.appendChild(dClose);
         dHead.appendChild(dTitle);
         dHead.appendChild(dActs);
@@ -886,6 +879,7 @@
       if (destroyed || !doc) return false;
       if (tabId) {
         activeSubTab = normalizeSubTab(tabId);
+        if (tabId === 'nov') openDetails.add('nov');
         writeUiState(SUBTAB_STORAGE_KEY, activeSubTab);
       }
       drawerOpen = true;
@@ -900,9 +894,6 @@
       drawerOpen = false;
       if (drawerBackdropEl) {
         drawerBackdropEl.hidden = true;
-      }
-      if (drawerBodyEl) {
-        while (drawerBodyEl.firstChild) drawerBodyEl.removeChild(drawerBodyEl.firstChild);
       }
       return true;
     }
@@ -1139,29 +1130,23 @@
     function checkHostContextChange() {
       if (destroyed || !doc?.documentElement) return;
       const curLang = readHostLangSignature();
-      const curTheme =
-        doc.documentElement.getAttribute?.('data-ag-sag-theme') ||
-        doc.documentElement.getAttribute?.('data-ag-cs-theme') ||
-        '';
-      if (curLang !== lastLang || curTheme !== lastTheme) {
-        lastLang = curLang;
-        lastTheme = curTheme;
-        if (typeof options.onHostContextChange === 'function') {
-          try { options.onHostContextChange({ lang: curLang, theme: curTheme }); } catch {}
-        }
-        lastLang = readHostLangSignature();
-        refreshAllViews();
-      }
+      const curTheme = themeSignature();
+      if (curLang === lastLang && curTheme === lastTheme) return false;
+      const languageChanged = curLang !== lastLang;
+      lastLang = curLang;
+      lastTheme = curTheme;
+      try { options.onHostContextChange?.({ lang: curLang, theme: curTheme }); } catch {}
+      lastLang = readHostLangSignature();
+      if (languageChanged) refreshAllViews();
+      else refreshThemePreviews();
+      return languageChanged;
     }
 
     function sync() {
       if (destroyed) return false;
-      checkHostContextChange();
-      const mountedOk = renderIntoSettings();
-      if (drawerOpen && drawerBodyEl) {
-        renderHub(drawerBodyEl, { inPrism: false, inDrawer: true });
-      }
-      return mountedOk;
+      if (applyingTheme) return Boolean(mountedEl);
+      if (!checkHostContextChange()) refreshAllViews();
+      return Boolean(mountedEl);
     }
 
     function bindShortcuts() {
@@ -1251,7 +1236,7 @@
         }
         runHtmlSync();
       };
-      const HTML_ATTR_FILTER = ['data-ag-sag-lang', 'data-ag-sag-theme', 'data-ag-cs-lang', 'data-ag-cs-theme', 'data-ag-cs-style', 'lang'];
+      const HTML_ATTR_FILTER = ['data-ag-sag-lang', 'data-ag-sag-theme-resolved', 'data-ag-sag-theme-colors', 'data-ag-cs-lang', 'data-ag-cs-theme', 'data-ag-cs-style', 'lang'];
       try {
         if (!domObserver && !domBusUnsub) {
           const domBus = coexist?.getDomMutationBus?.(doc, win);
@@ -1339,10 +1324,6 @@
       htmlRaf = 0;
       htmlSyncInFlight = false;
       htmlSyncQueued = false;
-      if (uiState.copyResetTimer) {
-        try { clearTimeout(uiState.copyResetTimer); } catch {}
-        uiState.copyResetTimer = null;
-      }
       if (keydownCleanup) {
         try { keydownCleanup(); } catch {}
         keydownCleanup = null;
@@ -1379,10 +1360,7 @@
     }
 
     lastLang = readHostLangSignature();
-    lastTheme =
-      doc?.documentElement?.getAttribute?.('data-ag-sag-theme') ||
-      doc?.documentElement?.getAttribute?.('data-ag-cs-theme') ||
-      '';
+    lastTheme = themeSignature();
     bindShortcuts();
     renderIntoSettings();
     if (options.autoObserve !== false) startObservers();
@@ -1398,12 +1376,7 @@
       isShortcutSheetOpen: () => shortcutSheetOpen,
       getActiveSubTab: () => activeSubTab,
       setActiveSubTab: (tabId) => {
-        const next = normalizeSubTab(tabId);
-        if (!SUBTAB_IDS.includes(next)) return false;
-        activeSubTab = next;
-        searchQuery = '';
-        writeUiState(SUBTAB_STORAGE_KEY, next);
-        refreshAllViews();
+        showSetting(tabId, tabId === 'nov' ? 'nov' : null, drawerOpen ? drawerBodyEl : mountedEl);
         return true;
       },
       isExpanded: () => panelExpanded,

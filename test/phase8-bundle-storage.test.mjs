@@ -95,12 +95,12 @@ test('Phase 8A: compactCoreSource preserves JS syntax across all core files, reg
   assert.ok(compactRu <= 1_550_000, `Compact sync ru bundle must stay <= 1.55 MB, got ${compactRu}`);
   assert.ok(compactRuExpr.includes('calc(100% + 10px)'), 'CSS calc() spacing must remain intact in compacted bundle');
 
-  // Watch deferred ext-pack mode stays well under 960 KB
+  // Keep space in the deferred bundle for additional settings work.
   const deferredRu = Buffer.byteLength(
     buildInjectExpression({ hostI18nLocale: 'ru' }, { deferExtPack: true }),
     'utf8'
   );
-  assert.ok(deferredRu < 960_000, `Deferred Watch bundle must stay < 960 KB, got ${deferredRu}`);
+  assert.ok(deferredRu <= 955_000, `Deferred Watch bundle must stay at or below 955,000 B, got ${deferredRu}`);
   assert.ok(!buildInjectExpression({ hostI18nLocale: 'ru' }, { deferExtPack: true }).includes('window.__agSagExtPacks["ru"]'));
 
   // computeCoreHash matches buildInjectExpression targetHash

@@ -8,6 +8,20 @@
 })(typeof globalThis !== 'undefined' ? globalThis : typeof window !== 'undefined' ? window : this, function () {
   'use strict';
 
+  const localeChoices = (t) => [
+      ['auto', t('hostI18nAuto', 'Auto Detect')],
+      ['en', t('hostI18nOrig', 'English')],
+      ['zh-CN', '简体中文 (zh-CN)'],
+      ['zh-TW', '繁體中文 (zh-TW)'],
+      ['ja', '日本語 (ja)'],
+      ['ko', '한국어 (ko)'],
+      ['es', 'Español (es)'],
+      ['fr', 'Français (fr)'],
+      ['de', 'Deutsch (de)'],
+      ['ru', 'Русский (ru)'],
+      ['pt-BR', 'Português (pt-BR)'],
+    ];
+
   function renderUiTab(pane, ctx) {
     const {
       doc,
@@ -24,12 +38,6 @@
       resolveDep,
       downloadJsonPayload,
       getMountedRoots,
-      novState,
-      novConnected,
-      novSynergy,
-      novSynergyMod,
-      refreshAllViews,
-      isDestroyed,
       uiState,
     } = ctx;
 
@@ -39,19 +47,7 @@
     const sel = doc.createElement('select');
     sel.className = 'ag-sag-select';
     sel.setAttribute('data-testid', 'ag-sag-host-locale-select');
-    const localeOpts = [
-      ['auto', t('hostI18nAuto', 'Auto Detect')],
-      ['en', t('hostI18nOrig', 'English')],
-      ['zh-CN', '简体中文 (zh-CN)'],
-      ['zh-TW', '繁體中文 (zh-TW)'],
-      ['ja', '日本語 (ja)'],
-      ['ko', '한국어 (ko)'],
-      ['es', 'Español (es)'],
-      ['fr', 'Français (fr)'],
-      ['de', 'Deutsch (de)'],
-      ['ru', 'Русский (ru)'],
-      ['pt-BR', 'Português (pt-BR)'],
-    ];
+    const localeOpts = localeChoices(t);
     for (const [code, label] of localeOpts) {
       const opt = doc.createElement('option');
       opt.value = code;
@@ -70,7 +66,7 @@
     langCtrl.appendChild(sel);
     langCtrl.appendChild(
       mkChip({
-        label: cfg.hostI18nConflictPolicy === 'takeover' ? t('conflictTakeover', 'Takeover') : t('conflictYield', 'Auto Yield'),
+        label: cfg.hostI18nConflictPolicy === 'takeover' ? t('conflictTakeover') : t('conflictYield'),
         active: cfg.hostI18nConflictPolicy === 'takeover',
         attr: 'data-ag-sag-i18n-policy',
         val: cfg.hostI18nConflictPolicy || 'yield',
@@ -80,16 +76,22 @@
           }),
       })
     );
-    pane.appendChild(mkSuiteRow(t('hostI18nLabel', 'Native UI Translation'), t('hostI18nDesc', ''), langCtrl, { searchExtra: 'hostI18n locale language' }));
+
 
     // 2. One-Click Visual Atmosphere Looks (8 curated combinations) + Auto Dark/Light Pairing
     const themeStudioMod = resolveDep('__agSagThemeStudio', './theme-studio.js');
     const themePresetMap = themeStudioMod?.THEME_PRESETS || {};
-    const themeOn = Boolean(cfg.modules?.themeStudio);
-    const hostScheme = themeStudioMod?.detectHostColorScheme ? themeStudioMod.detectHostColorScheme(doc, win) : 'dark';
-    const resolvedSpec = themeStudioMod?.resolveEffectivePreset
-      ? themeStudioMod.resolveEffectivePreset(cfg.themePreset || 'native', Boolean(cfg.themeAutoPair), hostScheme)
-      : null;
+    let themeOn = Boolean(cfg.modules?.themeStudio);
+    const pick = (patch) => {
+      const current = ctx.getConfig();
+      const scheme = themeStudioMod.detectHostColorScheme(doc, win);
+      const target = themePresetMap[patch.themePreset]?.colorScheme;
+      ctx.updateTheme({
+        ...patch,
+        ...(target && target !== scheme ? { themeAutoPair: false } : {}),
+        modules: { ...current.modules, themeStudio: patch.themePreset !== 'native' || Boolean(current.modules?.themeStudio) },
+      });
+    };
     const lookRow = doc.createElement('div');
     lookRow.className = 'ag-sag-look-row';
     const lookDefs = [
@@ -122,40 +124,9 @@
       lbl.textContent = lLbl;
       btn.appendChild(dotWrap);
       btn.appendChild(lbl);
-      btn.addEventListener('click', () => {
-        if (!patch) return;
-        const spec = themePresetMap[patch.themePreset];
-        const nextPatch = {
-          ...patch,
-          modules: { ...cfg.modules, themeStudio: true },
-        };
-        if (spec?.colorScheme && spec.colorScheme !== hostScheme && cfg.themeAutoPair) {
-          nextPatch.themeAutoPair = false;
-        }
-        updateConfig(nextPatch);
-      });
+      btn.addEventListener('click', () => { if (patch) pick(patch); });
       lookRow.appendChild(btn);
     }
-    lookRow.appendChild(
-      mkChip({
-        label: t('themeAutoPairLabel', 'Auto Dark/Light Pairing'),
-        active: themeOn && Boolean(cfg.themeAutoPair),
-        attr: 'data-ag-sag-theme-autopair',
-        val: cfg.themeAutoPair ? '1' : '0',
-        onClick: () =>
-          updateConfig({
-            themeAutoPair: !cfg.themeAutoPair,
-            modules: { ...cfg.modules, themeStudio: true },
-          }),
-      })
-    );
-    pane.appendChild(
-      mkSuiteRow(t('themeLookLabel', 'One-Click Visual Looks'), t('themeLookDesc', ''), lookRow, {
-        stacked: true,
-        searchExtra: 'look preset obsidian matcha phantom doodle pixel aurora autoPair',
-      })
-    );
-
     // 3. Visual Theme Swatch Gallery (Standalone Restore Native + 15 grouped dark / light / stylized skins)
     const gallery = doc.createElement('div');
     gallery.className = 'ag-sag-theme-gallery';
@@ -186,23 +157,9 @@
         active: !themeOn || (cfg.themePreset || 'native') === 'native',
         attr: 'data-ag-sag-theme',
         val: 'native',
-        onClick: () =>
-          updateConfig({
-            themePreset: 'native',
-            themeAutoPair: false,
-            themeAccent: 'follow',
-            modules: { ...cfg.modules, themeStudio: Boolean(cfg.modules?.themeStudio) },
-          }),
+        onClick: () => pick({ themePreset: 'native', themeAutoPair: false, themeAccent: 'follow' }),
       })
     );
-    if (themeOn && cfg.themeAutoPair && resolvedSpec && resolvedSpec.id && resolvedSpec.id !== (cfg.themePreset || 'native')) {
-      const pairHint = doc.createElement('span');
-      pairHint.className = 'ag-sag-pair-hint';
-      pairHint.setAttribute('data-testid', 'ag-sag-pair-hint');
-      const resolvedName = themeLabels[resolvedSpec.id] || resolvedSpec.id;
-      pairHint.textContent = t('themePairActiveHint', 'Auto-pair active: showing {name}').replace('{name}', resolvedName);
-      galleryBar.appendChild(pairHint);
-    }
     gallery.appendChild(galleryBar);
 
     const gallerySections = [
@@ -238,28 +195,85 @@
         nameEl.textContent = themeLabels[tid] || tid;
         card.appendChild(dots);
         card.appendChild(nameEl);
-        card.addEventListener('click', () => {
-          const patch = {
-            themePreset: tid,
-            modules: { ...cfg.modules, themeStudio: true },
-          };
-          if (spec?.colorScheme && spec.colorScheme !== hostScheme && cfg.themeAutoPair) {
-            patch.themeAutoPair = false;
-          }
-          updateConfig(patch);
-        });
+        card.addEventListener('click', () => pick({ themePreset: tid }));
         grid.appendChild(card);
       }
       gallery.appendChild(grid);
     }
-    pane.appendChild(
-      mkSuiteRow(t('themeLabel', 'Optical Theme & Aesthetic Skins'), t('themeDesc', ''), gallery, {
-        stacked: true,
-        searchExtra: 'theme skin palette obsidian warm midnight nord oled tokyo catppuccin crystal paper matcha phantom doodle pixel aurora',
-      })
-    );
+    const preview = doc.createElement('div');
+    preview.className = 'ag-sag-pack-ctrl ag-sag-theme-summary';
+    const name = doc.createElement('strong');
+    name.setAttribute('data-testid', 'ag-sag-current-theme');
+    name.setAttribute('aria-live', 'polite');
+    const surfaces = doc.createElement('div');
+    surfaces.className = 'ag-sag-theme-preview';
+    surfaces.setAttribute('aria-hidden', 'true');
+    const surfaceVars = ['--sidebar', '--content', '--card'];
+    const tiles = surfaceVars.map(() => doc.createElement('span'));
+    for (const tile of tiles) surfaces.appendChild(tile);
+    const hint = doc.createElement('span');
+    hint.setAttribute('data-testid', 'ag-sag-pair-hint');
+    const pairLabel = t('themeAutoPairLabel');
+    const pair = mkSwitch({
+      title: pairLabel,
+      attr: 'data-ag-sag-theme-autopair', val: cfg.themeAutoPair ? '1' : '0',
+      onClick: () => pick({ themeAutoPair: !ctx.getConfig().themeAutoPair }),
+    });
+    for (const el of [name, hint, surfaces]) preview.appendChild(el);
+    pane.appendChild(preview);
+    pane.appendChild(mkSuiteRow(pairLabel, '', pair, { searchExtra: 'themeAutoPair' }));
+    pane.appendChild(mkSuiteRow(t('hostI18nLabel'), t('hostI18nDesc'), langCtrl, { searchExtra: 'hostI18n locale language' }));
+    pane.appendChild(mkSuiteRow(t('themeLabel'), '', gallery, { stacked: true, searchExtra: 'theme' }));
+    pane.appendChild(mkSuiteRow(t('themeLookLabel'), '', lookRow, { stacked: true, searchExtra: 'look' }));
+
+    const syncTheme = () => {
+      const current = ctx.getConfig();
+      Object.assign(cfg, current);
+      themeOn = Boolean(current.modules?.themeStudio);
+      const html = doc.documentElement;
+      const active = html?.getAttribute?.('data-ag-sag-theme-colors') === 'active';
+      const prism = themeStudioMod?.detectPrismTheme(doc) && !(active && current.themeConflictPolicy === 'takeover');
+      const effective = active ? html.getAttribute('data-ag-sag-theme-resolved') : 'native';
+      name.textContent = i18n.formatTemplate(t('themeUsing'), { name: prism ? 'Obsidian Prism' : themeLabels[effective] || themeLabels.native });
+      hint.textContent = prism ? t('themeManagedPrism') : active ? t('themeManagedSag') : '';
+      hint.hidden = !hint.textContent;
+      const vars = active && themeStudioMod.buildEffectiveVars(themePresetMap[effective], current.themeAccent,
+        themeStudioMod.detectHostColorScheme(doc, win));
+      tiles.forEach((tile, index) => {
+        const key = surfaceVars[index];
+        if (tile.style) tile.style.backgroundColor = vars?.[key] || `var(${key},var(--background))`;
+      });
+      if (surfaces.style) surfaces.style.borderBottomColor = vars?.['--primary'] || 'var(--primary,#3186ff)';
+      pair.setAttribute('aria-checked', String(themeOn && Boolean(current.themeAutoPair)));
+      pair.setAttribute('data-ag-sag-theme-autopair', current.themeAutoPair ? '1' : '0');
+      reduce.setAttribute('aria-checked', String(themeOn && current.themeStreamFade === false && current.themeSmoothCaret === false && current.themeAmbientGlow === 'off'));
+      const values = {
+        accent: current.themeAccent, surface: current.themeSurface, corners: current.themeCorners,
+        density: current.themeDensity, 'code-font': current.themeCodeFont, 'chat-font': current.themeChatFont,
+        glow: current.themeAmbientGlow,
+      };
+      for (const [key, value] of Object.entries(values)) {
+        const attr = `data-ag-sag-theme-${key}`;
+        for (const chip of appearance.querySelectorAll(`[${attr}]`)) {
+          chip.setAttribute('aria-pressed', String(themeOn && chip.getAttribute(attr) === value));
+        }
+      }
+      for (const [key, value] of [['ligatures', current.themeCodeLigatures], ['stream-fade', current.themeStreamFade !== false], ['smooth-caret', current.themeSmoothCaret !== false]]) {
+        appearance.querySelector(`[data-ag-sag-theme-${key}]`)?.setAttribute('aria-pressed', String(themeOn && Boolean(value)));
+      }
+      for (const card of gallery.querySelectorAll('[data-ag-sag-theme]')) {
+        card.setAttribute('aria-pressed', String(!prism && card.getAttribute('data-ag-sag-theme') === effective));
+      }
+      for (const chip of lookRow.querySelectorAll('[data-ag-sag-look]')) {
+        const id = chip.getAttribute('data-ag-sag-look');
+        const selected = !prism && themeStudioMod.matchesLookPreset(current, id) &&
+          themeStudioMod.resolveLookPresetPatch(id).themePreset === effective;
+        chip.setAttribute('aria-pressed', String(selected));
+      }
+    };
 
     // 4. Accent Tone Override (7 options with color dots)
+    const appearance = ctx.fold('appearance', t('themeAdvSummary'));
     const accRow = doc.createElement('div');
     accRow.className = 'ag-sag-ext-grid';
     for (const [aid, aLbl, hex] of [
@@ -290,7 +304,7 @@
       }
       accRow.appendChild(chip);
     }
-    pane.appendChild(
+    appearance.appendChild(
       mkSuiteRow(t('themeAccentLabel', 'Accent Tone Override'), t('themeAccentDesc', ''), accRow, {
         stacked: true,
         searchExtra: 'themeAccent accent cobalt iris amber emerald rose mono',
@@ -382,7 +396,7 @@
         )
       )
     );
-    pane.appendChild(
+    appearance.appendChild(
       mkSuiteRow(t('themeSurfaceLabel', 'Surface Material, Corners & Density'), t('themeSurfaceDesc', ''), surfWrap, {
         stacked: true,
         searchExtra: 'themeSurface smoked paper glass themeCorners sharp balanced soft pill themeDensity',
@@ -476,7 +490,7 @@
         )
       )
     );
-    pane.appendChild(
+    appearance.appendChild(
       mkSuiteRow(t('themeFontMotionLabel', 'Code Font & Reading Motion'), t('themeFontMotionDesc', ''), fmWrap, {
         stacked: true,
         searchExtra: 'themeCodeFont jetbrains cascadia fira sfmono sarasa ligatures streamFade smoothCaret ambientGlow',
@@ -484,15 +498,7 @@
     );
 
     // 7. Advanced Appearance (<details>)
-    const advThemeDetails = doc.createElement('details');
-    advThemeDetails.className = 'ag-sag-details';
-    advThemeDetails.setAttribute('data-testid', 'ag-sag-adv-appearance');
-    const advThemeSum = doc.createElement('summary');
-    advThemeSum.textContent = t('themeAdvSummary', 'Advanced Appearance');
-    advThemeDetails.appendChild(advThemeSum);
-
-    const advThemeBody = doc.createElement('div');
-    advThemeBody.className = 'ag-sag-details-body';
+    const advThemeBody = appearance;
 
     const chatFontRow = doc.createElement('div');
     chatFontRow.className = 'ag-sag-ext-grid';
@@ -548,7 +554,7 @@
         t('themeConflictPolicyLabel', 'External Theme Policy'),
         '',
         mkChip({
-          label: cfg.themeConflictPolicy === 'takeover' ? t('conflictTakeover', 'Takeover') : t('conflictYield', 'Auto Yield'),
+          label: cfg.themeConflictPolicy === 'takeover' ? t('conflictTakeover') : t('conflictYield'),
           active: cfg.themeConflictPolicy === 'takeover',
           attr: 'data-ag-sag-theme-policy',
           val: cfg.themeConflictPolicy || 'yield',
@@ -650,42 +656,28 @@
     }
     cssWrap.appendChild(cssTa);
     cssWrap.appendChild(cssBtns);
-    advThemeBody.appendChild(mkSuiteRow(t('themeCustomCssLabel', 'Custom CSS'), '', cssWrap, { stacked: true, searchExtra: 'themeCustomCss' }));
-
-    // ReadingNav auto-fold line threshold
-    const rnGrid = doc.createElement('div');
-    rnGrid.className = 'ag-sag-ext-grid';
-    for (const nLines of [20, 40, 60, 80]) {
-      rnGrid.appendChild(
-        mkChip({
-          label: `${nLines}`,
-          active: (cfg.readingCollapseLines || 40) === nLines,
-          attr: 'data-ag-sag-rnav-lines',
-          val: nLines,
-          onClick: () => updateConfig({ readingCollapseLines: nLines }),
-        })
-      );
-    }
-    advThemeBody.appendChild(
-      mkSuiteRow(t('uiReadingCollapseLabel', 'Code Fold Threshold'), t('uiReadingCollapseDesc', ''), rnGrid, {
-        searchExtra: 'readingNav readingCollapseLines fold code',
-      })
-    );
-
-    advThemeDetails.appendChild(advThemeBody);
-    pane.appendChild(advThemeDetails);
+    const reduce = mkSwitch({
+      title: t('themeReduceMotion'),
+      attr: 'data-ag-sag-reduce-motion', val: '1',
+      onClick: () => {
+        const enableMotion = cfg.themeStreamFade === false && cfg.themeSmoothCaret === false && cfg.themeAmbientGlow === 'off';
+        pick({ themeStreamFade: enableMotion, themeSmoothCaret: enableMotion, themeAmbientGlow: enableMotion ? 'subtle' : 'off' });
+      },
+    });
+    appearance.appendChild(mkSuiteRow(t('themeReduceMotion'), '', reduce, { searchExtra: 'reduceMotion' }));
+    const customStyles = ctx.fold('themeCustomCss', t('themeCustomCssLabel'));
+    customStyles.appendChild(cssWrap);
+    pane.appendChild(appearance);
+    pane.appendChild(customStyles);
+    syncTheme();
+    ctx.onThemePreview(syncTheme);
 
     // 8. Custom Language Pack Tools (<details>)
-    const packDetails = doc.createElement('details');
-    packDetails.className = 'ag-sag-details';
+    const packDetails = ctx.fold('customPack', t('customPackLabel'));
     packDetails.setAttribute('data-testid', 'ag-sag-adv-custom-pack');
-    if (uiState.customPackEditorOpen || cfg.hostI18nCollectMissing || uiState.customPackStatusText) {
+    if (uiState.customPackEditorOpen || uiState.customPackStatusText) {
       packDetails.open = true;
     }
-    const packSum = doc.createElement('summary');
-    packSum.textContent = t('customPackAdvSummary', 'Custom Packs & Missing Phrases');
-    packDetails.appendChild(packSum);
-
     const packCtrl = doc.createElement('div');
     packCtrl.className = 'ag-sag-pack-ctrl';
     const packBtnRow = doc.createElement('div');
@@ -851,8 +843,12 @@
     packBtnRow.appendChild(importBtn);
     packBtnRow.appendChild(toggleEditorBtn);
     packBtnRow.appendChild(exportBtn);
-    packBtnRow.appendChild(collectMissingBtn);
-    packBtnRow.appendChild(exportMissingBtn);
+    const collect = ctx.fold('collectMissing', t('customPackCollectBtn'));
+    const collectActions = doc.createElement('div');
+    collectActions.className = 'ag-sag-ext-grid';
+    collectActions.appendChild(collectMissingBtn);
+    collectActions.appendChild(exportMissingBtn);
+    collect.appendChild(collectActions);
     packBtnRow.appendChild(clearBtn);
 
     const applyBtn = mkChip({
@@ -899,23 +895,38 @@
     packCtrl.appendChild(statusEl);
     packDetails.appendChild(mkSuiteRow(t('customPackLabel', 'Custom Language Pack'), t('customPackDesc', ''), packCtrl, { stacked: true, searchExtra: 'customPack import export collectMissing' }));
     pane.appendChild(packDetails);
+    pane.appendChild(collect);
 
-    // 9. Opt-In Multi-Engine Thought & Sidebar Title Translator (<details>)
-    const thDetails = doc.createElement('details');
-    thDetails.className = 'ag-sag-details';
+  }
+
+  function renderReadingSettings(pane, { doc, cfg, t, mkChip, mkSuiteRow, updateConfig }) {
+    const rnGrid = doc.createElement('div');
+    rnGrid.className = 'ag-sag-ext-grid';
+    for (const nLines of [20, 40, 60, 80]) {
+      rnGrid.appendChild(
+        mkChip({
+          label: `${nLines}`,
+          active: (cfg.readingCollapseLines || 40) === nLines,
+          attr: 'data-ag-sag-rnav-lines',
+          val: nLines,
+          onClick: () => updateConfig({ readingCollapseLines: nLines }),
+        })
+      );
+    }
+    pane.appendChild(
+      mkSuiteRow(t('uiReadingCollapseLabel', 'Code Fold Threshold'), t('uiReadingCollapseDesc', ''), rnGrid, {
+        searchExtra: 'readingNav readingCollapseLines fold code',
+      })
+    );
+
+  }
+
+  function renderThoughtSettings(pane, ctx) {
+    const { doc, options, cfg, t, mkChip, mkSuiteRow, updateConfig, getMountedRoots, uiState } = ctx;
+    const thDetails = ctx.fold('thought', t('thoughtAdvSummary'));
     thDetails.setAttribute('data-testid', 'ag-sag-adv-thought');
-    if (cfg.modules?.thoughtTranslate || uiState.thoughtStatusText) thDetails.open = true;
-    const thSum = doc.createElement('summary');
-    thSum.textContent = t('thoughtAdvSummary', 'Thought & Sidebar Title Translation');
-    thDetails.appendChild(thSum);
-
     const thBody = doc.createElement('div');
     thBody.className = 'ag-sag-details-body';
-
-    const privNote = doc.createElement('div');
-    privNote.className = 'ag-sag-badge-note';
-    privNote.textContent = t('thoughtPrivacyHint', '');
-    thBody.appendChild(privNote);
 
     const curEngine = cfg.thoughtEngine || 'mt';
     const engGrid = doc.createElement('div');
@@ -983,6 +994,18 @@
         onClick: () => updateConfig({ thoughtTranslateTitles: !cfg.thoughtTranslateTitles }),
       })
     );
+    const language = doc.createElement('select');
+    language.className = 'ag-sag-select';
+    language.setAttribute('aria-label', t('translationLanguage'));
+    for (const [id, label] of localeChoices(t)) {
+      const option = doc.createElement('option');
+      option.value = id;
+      option.textContent = label;
+      language.appendChild(option);
+    }
+    language.value = cfg.thoughtTargetLang || 'auto';
+    language.addEventListener('change', () => updateConfig({ thoughtTargetLang: language.value }));
+    thBody.appendChild(mkSuiteRow(t('translationLanguage'), '', language, { searchExtra: 'thoughtTargetLang' }));
     thBody.appendChild(
       mkSuiteRow(t('thoughtTriggerLabel', 'Trigger & Display Mode'), '', modeGrid, {
         stacked: true,
@@ -1008,46 +1031,30 @@
 
     const isMt = curEngine === 'mt';
     const isOllama = curEngine === 'ollama';
-    let baseInp = null;
-    let modelInp = null;
-    let keyInp = null;
-    if (!isMt) {
-      baseInp = doc.createElement('input');
-      baseInp.type = 'text';
-      baseInp.className = 'ag-sag-search-input';
-      baseInp.setAttribute('data-testid', 'ag-sag-thought-baseurl');
-      baseInp.placeholder = isOllama ? 'http://127.0.0.1:11434/v1' : t('thoughtBaseUrlPh', 'Custom Base URL / Endpoint');
-      baseInp.value = uiState.thoughtDraftBaseUrl?.[curEngine] ?? cachedProv?.baseUrl ?? '';
-      baseInp.addEventListener('input', () => {
-        if (!uiState.thoughtDraftBaseUrl) uiState.thoughtDraftBaseUrl = {};
-        uiState.thoughtDraftBaseUrl[curEngine] = baseInp.value;
-      });
-      provWrap.appendChild(baseInp);
-
-      modelInp = doc.createElement('input');
-      modelInp.type = 'text';
-      modelInp.className = 'ag-sag-search-input';
-      modelInp.setAttribute('data-testid', 'ag-sag-thought-model');
-      modelInp.placeholder = t('thoughtModelPh', 'Model ID');
-      modelInp.value = uiState.thoughtDraftModel?.[curEngine] ?? cachedProv?.model ?? '';
-      modelInp.addEventListener('input', () => {
-        if (!uiState.thoughtDraftModel) uiState.thoughtDraftModel = {};
-        uiState.thoughtDraftModel[curEngine] = modelInp.value;
-      });
-      provWrap.appendChild(modelInp);
-
-      if (!isOllama) {
-        keyInp = doc.createElement('input');
-        keyInp.type = 'password';
-        keyInp.className = 'ag-sag-search-input';
-        keyInp.setAttribute('data-testid', 'ag-sag-thought-apikey');
-        keyInp.placeholder = cachedProv?.hasKey
-          ? `${t('thoughtApiKeyPh', 'API Key')} (${cachedProv.maskedKey || t('thoughtKeyStored', 'saved')})`
-          : t('thoughtApiKeyPh', 'API Key');
-        keyInp.value = '';
-        provWrap.appendChild(keyInp);
-      }
-    }
+    const field = (id, label, initial, secret = false) => {
+      const wrap = doc.createElement('label');
+      wrap.className = 'ag-sag-field';
+      wrap.textContent = label;
+      const input = doc.createElement('input');
+      input.type = secret ? 'password' : 'text';
+      input.className = 'ag-sag-search-input';
+      input.setAttribute('data-testid', `ag-sag-thought-${id}`);
+      if (secret) input.setAttribute('autocomplete', 'new-password');
+      const drafts = (uiState.thoughtFields ||= {})[curEngine] ||= {};
+      input.value = drafts[id] ?? initial ?? '';
+      input.addEventListener('input', () => { drafts[id] = input.value; });
+      wrap.appendChild(input);
+      provWrap.appendChild(wrap);
+      return input;
+    };
+    const baseInp = isMt ? null : field('baseurl', t('thoughtBaseUrlPh'), cachedProv?.baseUrl);
+    const modelInp = isMt ? null : field('model', t('thoughtModelPh'), cachedProv?.model);
+    const keyInp = isMt || isOllama ? null : field('apikey', t('thoughtApiKeyPh'), '', true);
+    const privacy = doc.createElement('div');
+    privacy.className = 'ag-sag-badge-note';
+    privacy.textContent = isOllama ? t('thoughtLocalHint') : t('thoughtSendHint');
+    if (keyInp) privacy.textContent += ` ${t('thoughtPrivacyHint')}${cachedProv?.hasKey ? ' ' + t('thoughtKeyStored') : ''}`;
+    provWrap.appendChild(privacy);
 
     const thStatusEl = doc.createElement('div');
     thStatusEl.className = 'ag-sag-pack-status';
@@ -1098,7 +1105,9 @@
               .then((res) => {
                 if (res?.ok) {
                   if (res.data) uiState.thoughtProviderStatus = res.data;
-                  if (keyInp) keyInp.value = '';
+                  if (keyInp && uiState.thoughtFields[curEngine].apikey?.trim() === req.apiKey) {
+                    delete uiState.thoughtFields[curEngine].apikey;
+                  }
                   setThStatus(t('thoughtSavedOk', 'Saved'), 'ok');
                   ctx.refreshAllViews?.();
                 } else {
@@ -1125,6 +1134,7 @@
                 .then((res) => {
                   if (res?.ok) {
                     if (res.data) uiState.thoughtProviderStatus = res.data;
+                    delete uiState.thoughtFields[curEngine].apikey;
                     setThStatus(t('thoughtSavedOk', 'Cleared'), 'ok');
                     ctx.refreshAllViews?.();
                   } else {
@@ -1217,42 +1227,7 @@
     thDetails.appendChild(thBody);
     pane.appendChild(thDetails);
 
-    if (!novConnected && !novState?.installed) {
-      if (ctx.allowNovAutoRefresh !== false && !novState?.bridgeConnected && novSynergy?.isBridgeAvailable?.() && !uiState.novAutoRefreshInFlight && !uiState.novAutoRefreshAttempted) {
-        uiState.novAutoRefreshInFlight = uiState.novAutoRefreshAttempted = true;
-        Promise.resolve(novSynergy.refresh?.()).catch(() => {}).finally(() => { uiState.novAutoRefreshInFlight = false; });
-      }
-      const cmd = novSynergyMod?.NOV_INSTALL_CMD || 'agy plugin install https://github.com/tone-leh/agy-NOV';
-      const el = (t0, c0, x0) => { const n = doc.createElement(t0); if (c0) n.className = c0; if (x0) n.textContent = x0; return n; };
-      const promo = el('div', 'ag-sag-nov-promo ag-sag-nov-promo-compact');
-      promo.setAttribute('data-testid', 'ag-sag-nov-promo');
-      promo.setAttribute('data-ag-sag-search', 'agy-nov install');
-      const hl = el('div', 'ag-sag-nov-promo-line');
-      hl.appendChild(el('span', 'ag-sag-nov-promo-title', t('novPromoTitle', 'Pair with agy-NOV')));
-      hl.appendChild(el('span', 'ag-sag-nov-promo-desc', t('novPromoDesc', '')));
-      const cr = el('div', 'ag-sag-nov-cmd-row');
-      const cc = el('code', 'ag-sag-nov-cmd-code', cmd);
-      cc.setAttribute('data-testid', 'ag-sag-nov-install-cmd');
-      const cb = el('button', 'ag-sag-synergy-act', uiState.copiedInstallFeedback ? t('novPromoCopiedBtn', 'Copied') : t('novPromoCopyBtn', 'Copy'));
-      cb.type = 'button';
-      cb.setAttribute('data-ag-nov-copy-install', '1');
-      cb.addEventListener('click', (ev) => {
-        ev?.preventDefault?.();
-        ev?.stopPropagation?.();
-        try { (options.onCopyText || ((s) => win?.navigator?.clipboard?.writeText?.(s)?.catch?.(() => {})))(cmd); } catch {}
-        uiState.copiedInstallFeedback = true;
-        refreshAllViews?.();
-        if (uiState.copyResetTimer) clearTimeout(uiState.copyResetTimer);
-        uiState.copyResetTimer = setTimeout(() => { uiState.copyResetTimer = null; if (!isDestroyed?.()) { uiState.copiedInstallFeedback = false; refreshAllViews?.(); } }, 1800);
-        uiState.copyResetTimer?.unref?.();
-      });
-      cr.appendChild(cc);
-      cr.appendChild(cb);
-      promo.appendChild(hl);
-      promo.appendChild(cr);
-      pane.appendChild(promo);
-    }
   }
 
-  return { renderUiTab };
+  return { renderUiTab, renderReadingSettings, renderThoughtSettings };
 });

@@ -1910,7 +1910,7 @@ function buildPrismMigrationPlan({
     suggestedConfig.thoughtTranslate = thoughtEnabled;
     suggestedConfig.modules.thoughtTranslate = thoughtEnabled;
     if (thoughtEnabled) {
-      suggestedConfig.thoughtEngine = rawThoughtMode === 'mt' ? 'mt' : 'openai';
+      suggestedConfig.thoughtEngine = ['mt', 'machine'].includes(rawThoughtMode) ? 'mt' : 'openai';
     }
   }
   const thoughtView = mainCfg.thoughtView ?? thoughtCfg.viewMode ?? thoughtCfg.thoughtView;

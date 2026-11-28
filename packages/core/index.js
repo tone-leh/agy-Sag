@@ -920,6 +920,8 @@
           onExportMissingTemplate: (loc) => hostI18n?.exportMissingTemplate?.(loc) || null,
           getHostI18nState: () => hostI18n?.getDebugState?.() || null,
           getAutoAcceptState: () => safeAutoAccept?.getDebugState?.() || null,
+          onPauseAutoAccept: (paused) => safeAutoAccept?.setPaused?.(paused),
+          getAutoAcceptHistory: () => safeAutoAccept?.getAuditLog?.() || [],
           getQuotaSummary: () => quotaPulse?.getSummary?.() || null,
           getQueueState: () => promptQueue?.getDebugState?.() || null,
           getDraftState: () => draftGuard?.getDebugState?.() || null,

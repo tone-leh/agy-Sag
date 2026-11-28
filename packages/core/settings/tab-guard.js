@@ -25,9 +25,10 @@
     // 1. Stall Watchdog timeout presets
     const stallGrid = doc.createElement('div');
     stallGrid.className = 'ag-sag-ext-grid';
+    const minutes = new Intl.NumberFormat(ctx.lang, { style: 'unit', unit: 'minute', unitDisplay: 'short' });
     for (const sec of STALL_PRESETS) {
       const b = mkChip({
-        label: sec === 'off' ? t('cfgStallOff', 'Off') : `${Math.round(sec / 60)}m`,
+        label: sec === 'off' ? t('cfgStallOff') : minutes.format(Math.round(sec / 60)),
         active: cfg.stallThresholdSeconds === sec,
         attr: 'data-ag-sag-stall',
         val: sec,
@@ -95,6 +96,7 @@
     quietRow.className = 'ag-sag-ext-grid';
     const quietInp = doc.createElement('input');
     quietInp.type = 'text';
+    quietInp.setAttribute('aria-label', t('guardQuietLabel'));
     quietInp.className = 'ag-sag-search-input';
     quietInp.setAttribute('data-testid', 'ag-sag-quiet-hours-input');
     quietInp.placeholder = t('guardQuietPlaceholder', 'e.g. 22:00-08:00');
@@ -126,6 +128,25 @@
 
     // 3. Safe Auto-Accept Policy + Dry Run + <details> custom allow patterns
     const aaGrid = doc.createElement('div');
+    const enabled = Boolean(cfg.modules?.safeAutoAccept);
+    const paused = Boolean(options.getAutoAcceptState?.()?.paused);
+    for (const [mode, label] of [['off', t('cfgThresholdOff')], ['run', t('approvalEnable')]]) {
+      const on = mode === 'run';
+      aaGrid.appendChild(mkChip({
+        label, active: on ? enabled && !cfg.autoAcceptDryRun : !enabled,
+        attr: 'data-ag-sag-aa-mode', val: mode, risk: on ? 'high' : '',
+        onClick: () => updateConfig({
+          autoAcceptDryRun: on ? false : cfg.autoAcceptDryRun,
+          modules: { ...cfg.modules, safeAutoAccept: on },
+        }),
+      }));
+    }
+    if (enabled && options.onPauseAutoAccept) {
+      aaGrid.appendChild(mkChip({
+        label: t(paused ? 'approvalResume' : 'approvalPause'),
+        onClick: () => { options.onPauseAutoAccept(!paused); ctx.refreshAllViews(); },
+      }));
+    }
     aaGrid.className = 'ag-sag-ext-grid';
     for (const [pol, pLbl] of [
       ['readonly-safe', t('autoAcceptReadonly', 'Read-only Safe')],
@@ -150,10 +171,10 @@
     aaGrid.appendChild(
       mkChip({
         label: t('autoAcceptDryRun', 'Dry Run'),
-        active: Boolean(cfg.autoAcceptDryRun),
+        active: enabled && Boolean(cfg.autoAcceptDryRun),
         attr: 'data-ag-sag-aa-dryrun',
         val: '1',
-        onClick: () => updateConfig({ autoAcceptDryRun: !cfg.autoAcceptDryRun }),
+        onClick: () => updateConfig({ autoAcceptDryRun: true, modules: { ...cfg.modules, safeAutoAccept: true } }),
       })
     );
     pane.appendChild(
@@ -217,6 +238,25 @@
     aaWrap.appendChild(aaBtns);
     aaAdv.appendChild(mkSuiteRow(t('guardAutoAcceptCustomLabel', 'Custom Allow Regex'), '', aaWrap, { stacked: true, searchExtra: 'autoAcceptCustomPatterns' }));
     pane.appendChild(aaAdv);
+    if (options.getAutoAcceptHistory) {
+      const history = ctx.fold('approvalHistory', t('approvalHistory'));
+      const records = options.getAutoAcceptHistory().slice(-20).reverse();
+      const list = doc.createElement('ul');
+      const decisions = {
+        accepted: 'approvalAccepted', 'dry-run': 'autoAcceptDryRun',
+        'denied-hard': 'approvalBlocked', 'skipped-policy': 'approvalSkipped',
+      };
+      for (const entry of records) {
+        const key = decisions[entry.decision];
+        if (typeof key !== 'string') continue;
+        const line = doc.createElement('li');
+        line.textContent = `${new Date(entry.ts).toLocaleTimeString(ctx.lang)} · ${t(key)} · ${entry.snippet || ''}`;
+        list.appendChild(line);
+      }
+      if (!list.firstChild) list.textContent = t('approvalEmpty');
+      history.appendChild(list);
+      pane.appendChild(history);
+    }
 
     // 4. Quota Pulse summary + <details> soft thresholds
     const qCtrl = doc.createElement('div');

@@ -595,6 +595,11 @@ test('6. v1.5 LaunchAgent plist generator & Prism zero-leak migration (dryRun, f
     assert.equal(inspected.suggestedConfig.hostI18nLocale, 'zh-CN');
     assert.equal(inspected.suggestedConfig.themePreset, 'obsidian-prism');
     assert.equal(inspected.suggestedConfig.modules.thoughtTranslate, true);
+    assert.equal(inspected.suggestedConfig.thoughtEngine, 'openai');
+    const prismConfigFile = path.join(prismPluginDir, 'config.json');
+    fs.writeFileSync(prismConfigFile, JSON.stringify({ ...JSON.parse(origPrismCfg), thoughtTranslate: 'machine' }));
+    assert.equal(inspectPrismMigration({ prismPluginDir, prismConfigDir, sagConfigDir, homeDir: tmp }).suggestedConfig.thoughtEngine, 'mt');
+    fs.writeFileSync(prismConfigFile, origPrismCfg);
     assert.equal(inspected.thoughtProfiles[0].active, true);
     assert.equal(inspected.thoughtProfiles[0].hasApiKey, true);
     assert.equal(JSON.stringify(inspected).includes('AIzaSyMigrateTestKey'), false);

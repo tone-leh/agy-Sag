@@ -16,6 +16,7 @@
       cfg,
       t,
       mkChip,
+      mkSwitch,
       mkSuiteRow,
       updateConfig,
       downloadJsonPayload,
@@ -107,6 +108,13 @@
       })
     );
 
+    const exportBefore = t('modPrecompactExport', 'Export before compacting');
+    pane.appendChild(mkSuiteRow(exportBefore, '', mkSwitch({
+      title: exportBefore,
+      checked: cfg.modules?.precompactExport,
+      onClick: () => updateConfig({ modules: { ...cfg.modules, precompactExport: !cfg.modules?.precompactExport } }),
+    }), { searchExtra: 'precompactExport' }));
+
     // 4. Bookmarks & Vault quick action
     const bmRight = doc.createElement('div');
     bmRight.className = 'ag-sag-ext-grid';
@@ -139,6 +147,10 @@
     dgBadge.className = 'ag-sag-badge-note';
     dgBadge.textContent = i18n.formatTemplate(t('convDraftCount', '{n} drafts'), { n: dgState?.savedDraftCount ?? 0 });
     pane.appendChild(mkSuiteRow(t('cfgModDraftGuard', 'Draft Guard'), t('convDraftDesc', ''), dgBadge, { searchExtra: 'draftGuard' }));
+
+    const ui = ctx.resolveDep('__agSagSettingsTabUi', './settings/tab-ui.js');
+    ui?.renderReadingSettings(pane, ctx);
+    ui?.renderThoughtSettings(pane, ctx);
 
     // 6. Prompt Library management (<details>)
     const plDetails = doc.createElement('details');

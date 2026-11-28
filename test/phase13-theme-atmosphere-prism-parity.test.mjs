@@ -639,6 +639,9 @@ test('Phase 13 hardening: Look switching clears prior codeFont/ligatures, matche
     getConfig: () => cfg,
     onUpdateConfig: (patch) => {
       cfg = coexist.sanitizeConfig({ ...cfg, ...patch, modules: { ...cfg.modules, ...(patch.modules || {}) } });
+      const spec = themeStudio.resolveEffectivePreset(cfg.themePreset, cfg.themeAutoPair, 'dark');
+      doc.documentElement.setAttribute('data-ag-sag-theme-colors', 'active');
+      doc.documentElement.setAttribute('data-ag-sag-theme-resolved', spec.id);
       bridge.sync();
       return cfg;
     },
@@ -651,7 +654,9 @@ test('Phase 13 hardening: Look switching clears prior codeFont/ligatures, matche
   assert.equal(doc.querySelectorAll('.ag-sag-subrow').length, 6, 'Surface/Corners/Density & Font/Motion/Glow must render 6 labeled sub-rows');
 
   // Switch pixel-geek -> matcha-note must reset codeFont & ligatures cleanly
-  doc.querySelector('[data-ag-sag-look="pixel-geek"]').click();
+  const pixel = doc.querySelector('[data-ag-sag-look="pixel-geek"]');
+  pixel.click();
+  assert.equal(doc.querySelector('[data-ag-sag-look="pixel-geek"]'), pixel);
   assert.equal(cfg.themeCodeFont, 'jetbrains');
   assert.equal(cfg.themeCodeLigatures, true);
   assert.equal(doc.querySelector('[data-ag-sag-look="pixel-geek"]').getAttribute('aria-pressed'), 'true');

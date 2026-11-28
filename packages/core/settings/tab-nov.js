@@ -315,6 +315,28 @@
         );
       }
       pane.appendChild(waitCard);
+    } else {
+      const code = doc.createElement('code');
+      code.className = 'ag-sag-nov-cmd-code';
+      code.setAttribute('data-testid', 'ag-sag-nov-install-cmd');
+      code.textContent = installCmd;
+      const copy = mkChip({
+        label: t('novPromoCopyBtn', 'Copy'),
+        attr: 'data-ag-nov-copy-install',
+        val: '1',
+        onClick: async () => {
+          try {
+            if (options.onCopyText) await options.onCopyText(installCmd);
+            else await win.navigator.clipboard.writeText(installCmd);
+            copy.textContent = t('novPromoCopiedBtn', 'Copied');
+          } catch {}
+        },
+      });
+      const commands = doc.createElement('div');
+      commands.className = 'ag-sag-pack-ctrl';
+      commands.appendChild(code);
+      commands.appendChild(copy);
+      pane.appendChild(mkSuiteRow('agy-NOV', t('novPromoDesc'), commands, { testId: 'ag-sag-nov-promo', stacked: true }));
     }
   }
 

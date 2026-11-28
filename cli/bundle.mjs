@@ -906,13 +906,12 @@ function packHostI18nExactRows(code) {
   return out;
 }
 
-function packStaticJsonConst(code, constName, obj) {
-  if (!obj || typeof obj !== 'object') return code;
+function staticObjectRange(code, constName) {
   const marker = `const ${constName}=`;
   const start = code.indexOf(marker);
-  if (start < 0) return code;
+  if (start < 0) return null;
   const objStart = start + marker.length;
-  if (code[objStart] !== '{') return code;
+  if (code[objStart] !== '{') return null;
   let depth = 0;
   let quote = '';
   let objEnd = -1;
@@ -930,8 +929,14 @@ function packStaticJsonConst(code, constName, obj) {
       if (depth === 0) { objEnd = i + 1; break; }
     }
   }
-  if (objEnd < 0) return code;
+  return objEnd < 0 ? null : { start, objStart, objEnd };
+}
 
+function packStaticJsonConst(code, constName, obj, bpePasses = 5) {
+  if (!obj || typeof obj !== 'object') return code;
+  const range = staticObjectRange(code, constName);
+  if (!range) return code;
+  const { objStart, objEnd } = range;
   const rawJson = JSON.stringify(obj);
   const candidates = collectPatternCandidates(
     rawJson,
@@ -947,7 +952,7 @@ function packStaticJsonConst(code, constName, obj) {
     { minGain: 6, maxCount: 640 }
   );
 
-  const compressed = compressWithFreeSymbols(rawJson, candidates, { minOccurrences: 2, entryOverhead: 3, bpePasses: 5 });
+  const compressed = compressWithFreeSymbols(rawJson, candidates, { minOccurrences: 2, entryOverhead: 3, bpePasses });
   if (!compressed) return code;
 
   const dictSrc = encodeDictLiteral(compressed.d);
@@ -1162,6 +1167,39 @@ function packFrozenObjectConst(code, constName, runtimeObj = null) {
   return code.slice(0, exprStart) + replacement + code.slice(exprEnd);
 }
 
+function packI18nCopies(code, module) {
+  const names = ['PACKS', 'SAG_UI_PACKS', 'STATUS_COPY', 'SETTINGS_COPY'];
+  const data = Object.fromEntries(names.map((name) => [name, module[name]]));
+  const ranges = names.map((name) => ({ name, ...staticObjectRange(code, name) }));
+  if (ranges.some(({ objStart }) => objStart === undefined)) return code;
+  let packed = code;
+  for (const { name, objStart, objEnd } of ranges.sort((a, b) => b.objStart - a.objStart)) {
+    packed = packed.slice(0, objStart) + `_sagCopy.${name}` + packed.slice(objEnd);
+  }
+  const { start } = ranges.at(-1);
+  let shared = packStaticJsonConst(`const _sagCopy=${JSON.stringify(data)};`, '_sagCopy', data, 7);
+  const rows = names.flatMap((name) => {
+    const entries = Object.entries(data[name]);
+    if (entries.every(([, value]) => typeof value === 'string')) return [[name], ...entries];
+    const keys = Object.keys(entries[0][1]);
+    return [[name, ...keys], ...entries.map(([lang, values]) => [lang, ...keys.map((key) => values[key])])];
+  });
+  const encoded = packStringArrayConst(`const _sagRows=${JSON.stringify(rows)};`, '_sagRows');
+  // Store the keys shared by each locale pack once, then pack the value rows.
+  const decoded = `const _sagCopy=(()=>{${encoded}const packs={};let pack,keys;
+    for(const [id,...values] of _sagRows){
+      if(${JSON.stringify(names)}.includes(id)){pack=packs[id]={};keys=values;}
+      else pack[id]=keys.length?Object.fromEntries(keys.map((key,i)=>[key,values[i]])):values[0];
+    }return packs;})();`;
+  if (Buffer.byteLength(decoded) < Buffer.byteLength(shared)) {
+    const restored = evalUmdModuleInSandbox(decoded + 'module.exports=_sagCopy;');
+    if (deepEqualAcrossRealms(restored, data)) shared = decoded;
+  }
+  packed = packed.slice(0, start) + shared + packed.slice(start);
+  const separate = names.reduce((out, name) => packStaticJsonConst(out, name, data[name]), code);
+  return Buffer.byteLength(packed) < Buffer.byteLength(separate) ? packed : separate;
+}
+
 function compactCorePart(part) {
   let code = compactCoreSource(part.code);
   if (part.file === 'styles.js') {
@@ -1204,9 +1242,7 @@ function compactCorePart(part) {
   } else if (part.file === 'i18n.js') {
     try {
       const i18nMod = evalUmdModuleInSandbox(part.code);
-      code = packStaticJsonConst(code, 'PACKS', i18nMod?.PACKS);
-      code = packStaticJsonConst(code, 'SAG_UI_PACKS', i18nMod?.SAG_UI_PACKS);
-      code = packStaticJsonConst(code, 'STATUS_COPY', i18nMod?.STATUS_COPY);
+      code = packI18nCopies(code, i18nMod);
     } catch {}
   }
   return code;
