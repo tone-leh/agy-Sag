@@ -4,6 +4,23 @@ All notable changes to **agy-Sag** *(formerly Antigravity Session Guard / 领航
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-11-29
+
+### Systemic UI/UX Refactor (Designed & Patched via Read-Only GPT-6.2-sol Review, Executed & Verified by Antigravity)
+- **Phase A — Composer Capsule & Quota/Context Card (`packages/core/status-pill.js`, `quota-pulse.js`, `context-source.js`, `clean-slate.js`, `draft-guard.js`, `styles.js`, `i18n.js`)**:
+  - Removed synthetic turn-count estimates from the composer capsule and unified `5-hour` and `weekly` remaining percentages plus reset countdowns above a CSS optical context vial (`28×64px`) and collapsible breakdown details.
+  - Fixed row wrapping and false narrow collapse (`data-compact="2"`) by measuring native footer controls directly, added draft-preservation prompts before compaction/clean-restart actions, and rejected out-of-range fallback context estimates (`>100%` / `907%` false overflow spikes).
+- **Phase B — Five-Section Settings Hub, Copy Cleanup & Live Whole-Window Theming (`packages/core/prism-bridge.js`, `settings/tab-*.js`, `theme-studio.js`, `cli/launcher.mjs`, `cli/bundle.mjs`, `packages/core/i18n.js`)**:
+  - Streamlined navigation into five user-facing sections (**Common / Appearance and language / Chat / Alerts and approvals / More**), relocated `agy-NOV` companion management into **More → Companion plugin**, removed English fallback gaps and technical jargon across built-in locales, and switched search to real control indexing with focus restoration.
+  - Surfaced the 15-theme swatch gallery and 8 quick looks directly in **Appearance and language** with accurate multi-surface swatch previews, unified whole-window CSS tokens (sidebar, chat view, composer, drawer), hid endpoint/model/key fields under Machine Translate, fixed `machine → mt` Prism migration (`cli/launcher.mjs`), and reclaimed bundle bytes via lossless `_sagRows` copy-table packing.
+- **Phase C — Unified In-Chat Overlays, Per-Session Isolation & Docs (`packages/core/prompt-library.js`, `outline-bookmarks.js`, `bookmark-vault.js`, `reading-nav.js`, `thought-translator.js`, `prompt-queue.js`, `compact-guard.js`, `draft-guard.js`, `README.md`, `README.zh-CN.md`, `docs/PRODUCT-IA.md`)**:
+  - Unified modals, inline strips, code-fold bars, and bilingual thinking cards onto shared design tokens, prevented reused-editor cross-session draft overwrites, bound queue confirmation and late translation chunks strictly to the originating conversation, and updated bilingual documentation and offline workbench labeling.
+
+### 系统性 UI/UX 重构（由只读 `GPT-6.2-sol` 评估并出具补丁，Antigravity 落地与全量验收）
+- **阶段 A — 底部状态胶囊与额度弹卡**：清除胶囊轮次估算噪音，统一展示 5 小时与每周剩余额度、重置倒计时与 CSS 上下文能量瓶（详情收纳轮次估算与高占用轮次），修复窄栏误降级与独立换行回归，补全压缩/重开前草稿防覆盖提示，并拦截越界后备估算防止 `907%` 误报。
+- **阶段 B — 五栏设置中心、文案洗净与整窗换肤**：整合为「常用 / 外观与语言 / 对话 / 提醒与自动确认 / 更多」五栏结构，将配套插件归入「更多 → 配套插件」；消除简繁中英文回退与工程黑话；主题与外观方案首屏直达且真实驱动窗口侧栏、聊天区、输入区同步变色；按翻译方式动态显隐接口字段并修复 `machine → mt` 迁移映射；通过 `_sagRows` 键表无损压缩控制包体增长。
+- **阶段 C — 对话内浮层统一与文档同步**：统一提示词库、书签档案库、阅读导轨、思考译文卡及排队/草稿/压缩就地提示视觉；加固复用输入框切会话时的草稿隔离、排队发送确认与晚到译文原会话归属；同步更新双语 `README`、`PRODUCT-IA.md` 与离线预览标注。
+
 ## [1.6.0] - 2026-11-29
 
 ### Changed & Fixed — Prism-Aligned UX Polish, Real 5h/Weekly Quota & Live Skin Switching
