@@ -6,7 +6,7 @@
 
 Live **10-language native UI translation** (~5,400 entries per locale), unified **five-section Control Hub & Global Drawer (`Ctrl/Cmd+Alt+,`)**, **segmented status capsule HUD**, **Prompt Library & Command Palette (`Ctrl/Cmd+Alt+P`)**, configurable auto `/compact` guard with viewport scroll shield, streaming **Prompt Queue**, crash-proof **Draft Vault**, turn bookmarks & cross-session archive, **policy-gated Auto-Accept** with a non-bypassable hard deny blacklist, zero-`:has()` **Optical Theme Studio**, read-only **Quota Pulse**, and offline **Storage Doctor** — **pick only the modules you want**.
 
-> **Version:** `v1.7.0` · **License:** [MIT](./LICENSE) · **Runtime:** Node.js >= 22 · **Dependencies:** Zero runtime npm deps · **Architecture:** Zero-ASAR CDP (Lossless) · **Companion:** [`agy-NOV`](https://github.com/tone-leh/agy-NOV)
+> **Version:** `v1.7.1` · **License:** [MIT](./LICENSE) · **Runtime:** Node.js >= 22 · **Dependencies:** Zero runtime npm deps · **Architecture:** Zero-ASAR CDP (Lossless) · **Companion:** [`agy-NOV`](https://github.com/tone-leh/agy-NOV)
 
 > **Non-Affiliation Disclaimer:** `agy-Sag` is an independent open-source community project and is not affiliated with, sponsored by, or endorsed by Google LLC. References to "Antigravity" and "Google" are used solely to describe software compatibility.
 
@@ -54,13 +54,13 @@ When both plugins are installed, open **More → Companion plugin** to manage ag
 
 ## 14 Modular Capabilities + Storage Doctor CLI (Pick Only What You Need)
 
-Every module in **`agy-Sag`** is independently toggleable from the `Overview` tab or CLI. Disabled modules run zero DOM observers, zero listeners, and zero timers.
+Every module in **`agy-Sag`** is independently toggleable from the **Common** tab or CLI. Disabled modules run zero DOM observers, zero listeners, and zero timers.
 
 | Layer | Module | Default | Risk / Isolation | What It Does |
 | :---: | :--- | :---: | :--- | :--- |
 | **L1** | **Native UI Translation** (`hostI18n`) | **ON** | 100% Offline · Lossless | Real-time multi-language localization for Antigravity 2.36+ UI across **10 languages** (`zh-CN`, `zh-TW`, `ja`, `ko`, `es`, `fr`, `de`, `ru`, `pt-BR`, `en`). ~5,464–5,580 entries per target locale (534 core + layered extended packs + 444 regex patterns covering composite steps & Swarm labels), 6 whitelisted attributes, shortcut/punctuation assembly, 5ms + 600-node dual slicing, per-node React write-conflict fuse, physical skip isolation (code / CLI cmds / chat bubbles / KaTeX & MathJax / slash commands), Shadow DOM recursion, and custom JSON pack import. |
 | **L1** | **Thought & Title Translation** (`thoughtTranslate`) | OFF | **Strict Opt-in** · Sidecar Proxy | Real-time translation for agent thinking blocks and optional sidebar/breadcrumb titles. Supports **5 engines**: keyless dual-route MT (Google GTX + Bing failover with backtick/path protection), BYO API Key **OpenAI-compatible multi-profile** (OpenAI / Gemini / DeepSeek / OpenRouter / Groq / LM Studio), **Anthropic**, **Gemini**, and offline local **Ollama**. Features `0600` disk-persisted cache (600 entries), macOS/env system proxy HTTP CONNECT tunneling, 9-language technical manuscript prompts (`technical`/`concise`), reasoning-model no-thinking guard, 48k chunking, zero-port SSE streaming, 20-title batch translation, target-language skip, and Prism auto-yield. |
-| **L1** | **Theme & Aesthetics** (`themeStudio`) | OFF | 100% Offline | Zero-`:has()` full-surface optical theme & motion engine: **15 dark/light/stylized skins**, **8 one-click visual looks**, automatic dark/light host pairing, right-side **Auxiliary Pane** (Subagents / Background Tasks / Files Changed / Terminals) surface styling, 7 accent overrides, 4 surface materials (Clean / Smoked Facets / Paper & Ink / Aurora Glass), 4 corner styles, 6 monospace stacks (incl. Sarasa SC) + ligatures, CJK tuning, `CSS.highlights` 5-step velvet stream fade, FastDOM smooth typing caret, 0fps semantic horizon glow (Browser-Hole safe), sanitized custom CSS, and `plugin://` extension iframe sync. |
+| **L1** | **Theme & Aesthetics** (`themeStudio`) | OFF | 100% Offline | Zero-`:has()` full-surface optical theme & motion engine: **15 dark/light/stylized skins**, **8 one-click visual looks**, automatic dark/light pairing (auto-locked when you pick a specific skin) with self-healing style/attribute re-sync, dark-mode dialog contrast fixes, right-side **Auxiliary Pane** (Subagents / Background Tasks / Files Changed / Terminals) surface styling, 7 accent overrides, 4 surface materials (Clean / Smoked Facets / Paper & Ink / Aurora Glass), 4 corner styles, 6 monospace stacks (incl. Sarasa SC) + ligatures, CJK tuning, `CSS.highlights` 5-step velvet stream fade, FastDOM smooth typing caret, 0fps semantic horizon glow (Browser-Hole safe), sanitized custom CSS, and `plugin://` extension iframe sync. |
 | **L1** | **Reading Navigation** (`readingNav`) | OFF | 100% Offline | Streaming-safe auto-folding for long code blocks (`>= 40` lines default, configurable `20/40/60/80`, covering chat, `artifact-view`, `auxiliary-pane` & `terminal-panel`) with `scrollTop` fold compensation, sticky line-count/expand/wrap/copy bar, `Alt+↑/↓` turn navigation, uncapped rail with smooth scroll-to-bottom (`⤓`), `Alt+F` searchable outline & 1-click fold-all code/steps, and zero-`innerHTML` Mermaid zoom + SVG export modal (auto-yields to Prism outline nav). |
 | **L2** | **Auto-Compact Guard** (`compactGuard`) | **ON** | 100% Offline | Configurable compaction threshold (`off` or `50%–98%`, default `80%`), silent auto-compact with viewport scroll shield, Lexical two-step slash menu support, `/clear` clean-slate restart, and post-compact anchor recovery. |
 | **L2** | **Pre-Compact Export** (`precompactExport`) | **ON** | 100% Offline | Nested under `compactGuard`: secret-redacted Markdown copy and `.md` file download before compaction (masks PEM private keys, API keys, Bearer tokens & JWTs) plus condensed denoised summary mode. |
@@ -81,7 +81,7 @@ Switch presets anytime in Settings or via CLI (`--preset=<name>`):
 - **`essential` (default)**: `hostI18n` + `compactGuard` + `precompactExport` + `draftGuard` + `promptQueue` + `sessionWatchdog`
 - **`i18n-only`**: Only `hostI18n` enabled for pure native multi-language UI translation
 - **`power`**: `essential` + `readingNav` + `promptLibrary` + `outlineBookmarks` + `themeStudio` + `quotaPulse`
-- **`full-auto`**: All 13 modules enabled (`safeAutoAccept` locked to `readonly-safe` by default)
+- **`full-auto`**: All 14 modules enabled (`safeAutoAccept` locked to `readonly-safe` by default)
 
 ---
 
@@ -93,7 +93,7 @@ Antigravity 2.x bundles its web UI inside the notarized Go `language_server` bin
 - **Strict Content Isolation**: Physically skips `<code>`, `<pre>`, Monaco editors, `.xterm` terminals, Lexical inputs, user/assistant message bubbles, git branch pills, workspace names, and `/slash` command names (translating only the description beside commands).
 - **Zero Memory Leaks & Lossless Hot-Switch**: Stores original node text and whitelisted attributes (`placeholder`, `title`, `aria-label`) in `WeakMap` snapshots with a bounded 8,000-entry FIFO cache. Switching back to `en` or calling `destroy()` restores 100% of the DOM immediately.
 - **Coexistence Arbitration**: Detects Obsidian Prism's host translator (`html[data-ag-prism-host-i18n="active"]`) and yields cleanly by default, or lets you switch to `takeover` in Settings.
-- **Layered Extended Dictionaries (~5,400 entries/locale)**: Uses a 3-tier merge hierarchy (`Custom Imported Pack > Built-in 465 Core > Extended Pack`). Built-in extended packs (`packages/core/locales/ext/*.json`, derived from MIT [`yiheng8023/antigravity-chinese`](https://github.com/yiheng8023/antigravity-chinese) plus multi-language translations) load via three paths: single-locale CDP preload (`<= 1.6 MB` cap), on-demand zero-port `sag:ext_pack` Watch Bridge requests, and read-only Workbench `/ext/<locale>.json` routes. Validate anytime with `npm run i18n:validate`. See [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
+- **Layered Extended Dictionaries (~5,500 entries/locale)**: Uses a 3-tier merge hierarchy (`Custom Imported Pack > Built-in 534 Core > Extended Pack`). Built-in extended packs (`packages/core/locales/ext/*.json`, derived from MIT [`yiheng8023/antigravity-chinese`](https://github.com/yiheng8023/antigravity-chinese) plus multi-language translations) load via three paths: single-locale CDP preload (`<= 1.6 MB` cap), on-demand zero-port `sag:ext_pack` Watch Bridge requests, and read-only Workbench `/ext/<locale>.json` routes. Validate anytime with `npm run i18n:validate`. See [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
 
 ---
 
@@ -160,7 +160,7 @@ node cli/sag-cli.mjs storage search --q="Auxiliary Pane" --limit=10
 node cli/sag-cli.mjs storage backup --out=/tmp/agy-backup --dry-run
 node cli/sag-cli.mjs storage export --session=<SESSION_ID> --format=md
 
-# Control companion agy-NOV v0.5 modules & presets directly from agy-Sag CLI (zero CDP added to NOV)
+# Control companion agy-NOV modules & presets directly from agy-Sag CLI (zero CDP added to NOV)
 node cli/sag-cli.mjs nov status
 node cli/sag-cli.mjs nov preset power
 node cli/sag-cli.mjs nov enable verify
@@ -186,11 +186,11 @@ Antigravity 2.0 Host (Electron 44 + language_server localhost UI)
  │    └── cli/storage-doctor.mjs — Read-only storage audit, WAL lock guard & secret-redacted export
  └── Renderer UMD Modules (packages/core/, 100% lossless destroy())
       ├── coexist.js             — Config schema, 4 presets, 14-module catalog, owner yield & hibernation
-      ├── host-i18n*.js          — 10-language WeakMap DOM translator + 465 core + layered ~5k/locale ext packs (locales/ext/)
+      ├── host-i18n*.js          — 10-language WeakMap DOM translator + 534 core + layered ~4.5k/locale ext packs (locales/ext/)
       ├── thought-translator.js  — Strict opt-in thought & sidebar title translator (bilingual / translated-only, Prism yield)
       ├── compact-guard.js       — Auto-silent /compact, scroll shield, clean-slate /clear & recovery
       ├── draft-guard.js         — Per-session unsent draft vault
-      ├── prompt-queue.js        — Streaming follow-up queue with 4 safety circuit-breakers (incl. NOV spec lock)
+      ├── prompt-queue.js        — Streaming follow-up queue with 5 safety circuit-breakers (incl. NOV spec lock & Send Now)
       ├── prompt-library.js      — Ctrl/Cmd+Alt+P command palette, {{var}} snippets & read-only agy-NOV templates
       ├── reading-nav.js         — Long code block auto-folding, sticky copy bar & Alt+↑/↓ mini turn rail
       ├── safe-auto-accept.js    — Policy-gated auto-accept + non-bypassable POSIX/Windows hard deny blacklist
@@ -213,7 +213,7 @@ Antigravity 2.0 Host (Electron 44 + language_server localhost UI)
 ## Development & Verification
 
 ```bash
-npm test                 # Run full native node:test suite (262/262 passing, zero external deps)
+npm test                 # Run full native node:test suite (275/275 passing, zero external deps)
 npm run i18n:validate    # Validate all 10 built-in + 9 extended UI translation packs (0 errors)
 npm run workbench:smoke  # Run automated HTTP smoke check against the offline workbench (22 markers)
 npm run doctor           # Read-only local environment diagnostics
@@ -231,7 +231,7 @@ Open-source ecosystems move forward by standing on the shoulders of generous bui
 
 Full upstream copyright headers and license texts are preserved verbatim in [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md):
 
-- **[`yiheng8023/antigravity-chinese`](https://github.com/yiheng8023/antigravity-chinese)** (`v3.3.65`, `MIT License`) — `packages/core/locales/ext/zh-CN.json` adapts its Simplified Chinese UI dictionary and dynamic pattern templates (converted to `{N}` capture syntax and deduplicated against `agy-Sag`'s 465-entry core pack), and the remaining 8 extended language packs were independently translated from the deduplicated English source table. In `agy-Sag`, UI localization runs through a Zero-ASAR DOM engine with `WeakMap` lossless restore.
+- **[`yiheng8023/antigravity-chinese`](https://github.com/yiheng8023/antigravity-chinese)** (`v3.3.65`, `MIT License`) — `packages/core/locales/ext/zh-CN.json` adapts its Simplified Chinese UI dictionary and dynamic pattern templates (converted to `{N}` capture syntax and deduplicated against `agy-Sag`'s 534-entry core pack), and the remaining 8 extended language packs were independently translated from the deduplicated English source table. In `agy-Sag`, UI localization runs through a Zero-ASAR DOM engine with `WeakMap` lossless restore.
 
 ### 2. Design Inspiration & Ecosystem References
 

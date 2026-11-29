@@ -9,7 +9,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : typeof window !== 'undefined' ? window : this, function (globalRoot) {
   'use strict';
 
-  const VERSION = '1.7.0';
+  const VERSION = '1.7.1';
 
   function resolveDep(globalKey, relPath) {
     if (globalRoot && globalRoot[globalKey]) return globalRoot[globalKey];
@@ -1006,6 +1006,10 @@
       applyPreset: (presetId) => {
         const patch = coexist.resolvePresetPatch?.(presetId);
         if (!patch) return null;
+        const cur = api.getConfig();
+        if (String(presetId || '').toLowerCase() === 'essential' && cur?.modules?.themeStudio && cur.themePreset && cur.themePreset !== 'native') {
+          patch.modules.themeStudio = true;
+        }
         return api.updateConfig(patch);
       },
       setHostLocale: (locale) => {

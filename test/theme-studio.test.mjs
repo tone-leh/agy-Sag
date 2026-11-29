@@ -334,3 +334,22 @@ test('ThemeStudio: default opt-in stays inert until enabled, handles Prism yield
   assert.equal(ctl.setEnabled(true), false);
   assert.equal(doc.getElementById(themeStudio.STYLE_ID), null);
 });
+
+test('ThemeStudio: dark dialog .bg-white contrast, self-heal on stripped style/attr & essential preset preserves active skin', () => {
+  const darkCss = themeStudio.buildThemeCss({ preset: 'obsidian-prism', autoPair: false, hostScheme: 'dark' });
+  assert.match(darkCss, /\[role="dialog"\]:not\(\.agy-overlay\) \.bg-white\{color:#0f172a!important;\}/);
+
+  const doc = createMockDocument();
+  const ctl = themeStudio.createThemeStudioController({ doc, enabled: true, preset: 'obsidian-prism', autoPair: false });
+  assert.equal(doc.documentElement.getAttribute('data-ag-sag-theme'), '1');
+  assert.ok(doc.getElementById(themeStudio.STYLE_ID));
+
+  doc.documentElement.removeAttribute('data-ag-sag-theme');
+  doc.getElementById(themeStudio.STYLE_ID).remove();
+  assert.equal(doc.getElementById(themeStudio.STYLE_ID), null);
+
+  ctl.sync();
+  assert.equal(doc.documentElement.getAttribute('data-ag-sag-theme'), '1');
+  assert.ok(doc.getElementById(themeStudio.STYLE_ID));
+  ctl.destroy();
+});

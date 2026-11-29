@@ -84,11 +84,9 @@
     let themeOn = Boolean(cfg.modules?.themeStudio);
     const pick = (patch) => {
       const current = ctx.getConfig();
-      const scheme = themeStudioMod.detectHostColorScheme(doc, win);
-      const target = themePresetMap[patch.themePreset]?.colorScheme;
       ctx.updateTheme({
         ...patch,
-        ...(target && target !== scheme ? { themeAutoPair: false } : {}),
+        ...(patch.themePreset && patch.themePreset !== 'native' && patch.themeAutoPair === undefined ? { themeAutoPair: false } : {}),
         modules: { ...current.modules, themeStudio: patch.themePreset !== 'native' || Boolean(current.modules?.themeStudio) },
       });
     };

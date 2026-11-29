@@ -727,6 +727,7 @@
           `${HC} :is(aside,${dt('sidebar')},${dt('conversation-list-sidebar')},.bg-sidebar)${nb}{--sidebar:${sb}${I};${bc}:${sb}${I};color:${fg};}` +
           `${HC} :is(.bg-card,.bg-popover,.surface-composer-card,[role="dialog"]:not(.agy-overlay))${nb}{${bc}:${cd}${I};color:${fg}${I};border-color:${cb}${I};}` +
           `${HC} [role="dialog"]:not(.agy-overlay) :is(nav,aside,.bg-sidebar){--sidebar:${sb}${I};${bc}:${sb}${I};border-color:${bd}${I};}` +
+          (effectiveScheme === 'dark' ? `${HC} [role="dialog"]:not(.agy-overlay) .bg-white{color:#0f172a${I};}` : '') +
           `${HC} ${dt('conversation-view')}${nb}{${bc}:var(--content,${bg})${I};color:${fg};}` +
           `${['auxiliary-pane', 'subagents-panel', 'background-tasks-panel', 'files-changed-panel', 'terminal-panel'].map((k) => `${HC} ${dt(k)}`).join(',')}{${bc}:var(--sag-sidebar,var(--sidebar,var(--card,${bg})))${I};border-color:${bd}${I};}`
       );
@@ -1602,6 +1603,11 @@
                 clearStreamFade();
                 if (caretActive) scheduleCaretUpdate();
               }
+              const htmlEl = doc?.documentElement;
+              if (htmlEl?.getAttribute?.('data-ag-sag-theme') !== '1' || (typeof doc?.getElementById === 'function' && !doc.getElementById(STYLE_ID))) {
+                sync();
+                return;
+              }
               const nextPrism = detectPrismTheme(doc);
               if (nextPrism !== lastPrismDetected) {
                 sync();
@@ -1634,7 +1640,7 @@
             }
             runSchemeCheck();
           };
-          const schemeFilter = ['data-theme', 'data-color-scheme', 'class', 'data-ag-cs-style', 'data-ag-cs-win-blur'];
+          const schemeFilter = ['data-theme', 'data-color-scheme', 'class', 'data-ag-cs-style', 'data-ag-cs-win-blur', 'data-ag-sag-theme', 'data-ag-sag-theme-colors'];
           if (typeof coexist?.getHtmlAttrBus === 'function') {
             schemeAttrOff = coexist.getHtmlAttrBus(doc, win).subscribe('themeStudio:scheme', onSchemeMut, {
               attributeFilter: schemeFilter,

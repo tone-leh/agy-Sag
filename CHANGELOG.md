@@ -4,6 +4,23 @@ All notable changes to **agy-Sag** *(formerly Antigravity Session Guard / 领航
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-11-29
+
+### Fixed
+- **Theme Persistence & Self-Healing (`packages/core/settings/tab-ui.js`, `packages/core/index.js`, `packages/core/theme-studio.js`)**:
+  - Locked explicit non-native skin selections by setting `themeAutoPair: false`, preventing skins from silently reverting to host-paired themes when switching panels or host surfaces.
+  - Preserved active non-native `themeStudio` skins when applying the `essential` preset instead of resetting themes off.
+  - Added self-healing attribute/style re-sync in `bindSchemeWatcher` when `data-ag-sag-theme` or `<style id="ag-sag-theme-css">` is stripped externally, plus dark-mode `.bg-white` foreground contrast (`#0f172a`) inside native settings dialogs.
+- **Documentation Sync (`README.md`, `README.zh-CN.md`)**:
+  - Updated version references, five-section Common tab naming, 14-module preset totals, 534-entry core pack counts, 5-circuit-breaker queue count, and current `275/275` test count.
+
+### 修复
+- **皮肤锁定、预设保留与自愈机制**：
+  - 在「外观与语言」中点选任意非原生皮肤时自动锁定（关闭 `themeAutoPair`），避免切页或宿主重检时意外跳回配对主题；
+  - 在「常用」应用 `推荐设置`（`essential`）预设时保留已启用的非原生皮肤；
+  - 监听自有主题属性与样式表移除事件并自动重挂恢复，同时修复深色皮肤下原生设置弹窗 `.bg-white` 选中胶囊的白底白字对比度问题；
+  - 系统性同步更新双语 `README.md` 与 `README.zh-CN.md` 的版本号、五栏入口名称、模块与词库统计及验证指标。
+
 ## [1.7.0] - 2026-11-29
 
 ### Systemic UI/UX Refactor (Designed & Patched via Read-Only GPT-6.2-sol Review, Executed & Verified by Antigravity)

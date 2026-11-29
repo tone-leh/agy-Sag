@@ -6,7 +6,7 @@
 
 内置 **10 国语言原生界面实时翻译**（每语种约 5,400 词条）、**统一 五栏 控制中心与 `Ctrl/Cmd+Alt+,` 全局设置抽屉**、**分段式状态胶囊 HUD**、**`Ctrl/Cmd+Alt+P` 提示词库与命令面板**、自定义阈值静默 `/compact` 防爆与视口滚动盾、流式运行中 **提示词排队**、防丢 **草稿保护**、轮次书签与跨会话档案库、带不可绕过高危黑名单的 **安全自动审批**、零 `:has()` **光学主题与中文字体排版**、零封号风险的 **只读配额脉冲**，以及离线 **本地存储体检与脱敏备份 CLI**——**全部模块独立开关，按需启用**。
 
-> **当前版本：** `v1.7.0` · **开源协议：** [MIT](./LICENSE) · **运行环境：** Node.js >= 22 · **外部依赖：** 零 npm 运行依赖 · **架构路线：** Zero-ASAR 无损 CDP · **双星搭档：** [`agy-NOV`](https://github.com/tone-leh/agy-NOV)
+> **当前版本：** `v1.7.1` · **开源协议：** [MIT](./LICENSE) · **运行环境：** Node.js >= 22 · **外部依赖：** 零 npm 运行依赖 · **架构路线：** Zero-ASAR 无损 CDP · **双星搭档：** [`agy-NOV`](https://github.com/tone-leh/agy-NOV)
 
 > **非官方社区项目与商标免责声明：** `agy-Sag` 为独立的开源社区项目，与 Google LLC 无任何隶属、赞助或官方背书关系；文中提及的 “Antigravity” 与 “Google” 仅作软件兼容性说明用途。
 
@@ -54,13 +54,13 @@
 
 ## 14 大独立开关渲染模块 + 离线存储体检（按需开关）
 
-所有模块均可在 `概览` 页或命令行单独开关。关闭的模块零 DOM 观察器、零事件监听、零定时器开销。
+所有模块均可在 `常用` 页或命令行单独开关。关闭的模块零 DOM 观察器、零事件监听、零定时器开销。
 
 | 层级 | 模块 | 默认状态 | 隔离与风险分级 | 核心能力 |
 | :---: | :--- | :---: | :--- | :--- |
 | **L1** | **原生界面翻译**（`hostI18n`） | **开启** | 100% 离线 · 无损热切 | 实时翻译 Antigravity 2.36+ 原生桌面界面，内置 **10 国语言**（简中、繁中、日、韩、西、法、德、俄、葡、英文还原）。每语种覆盖约 5,464–5,580 词条（534 核心 + 分层扩展词库 + 444 正则模板，覆盖复合步骤行与 Swarm 词条），支持 6 种属性翻译、快捷键/标点后缀拼装、5ms + 600 节点双预算分片、元素级 React 冲突熔断、物理豁免（代码块/CLI 命令/对话正文/KaTeX 与 MathJax 公式/斜杠命令）、穿透 Shadow DOM 与自定义 JSON 词典导入。 |
 | **L1** | **思考与标题翻译**（`thoughtTranslate`） | 关闭 | **高敏默认关** · Sidecar 代理 | 实时翻译 Agent 思考块与可选侧栏/面包屑标题。支持 **5 类引擎**：免 Key 双路容灾机翻（Google GTX + Bing 自动切换与反引号代码保护）、用户自填 API Key **OpenAI 兼容多 Profile**（OpenAI / Gemini / DeepSeek / OpenRouter / Groq / LM Studio）、**Anthropic**、**Gemini** 与本机离线 **Ollama**。内置 `0600` 磁盘持久缓存（600 条重启不重翻）、macOS/环境系统代理 HTTP CONNECT 穿透、9 语种工程手稿 Prompt（`technical`/`concise`）与推理模型降思考、48k 超长分段、零端口 SSE 流式增量渲染、20 条标题批量打包、目标语自动跳过与 Prism 礼让。 |
-| **L1** | **光学主题与美学皮肤**（`themeStudio`） | 关闭 | 100% 离线 | 零 `:has()` 全表面视觉与动效引擎：内置 **15 套精选深浅与风格皮肤**、**8 套一键外观方案**、跟随宿主明暗自动配对、右侧 **Auxiliary Pane**（子代理/后台任务/变更文件/终端面板）视觉融合、7 档强调色覆写、4 档表面材质（含黑曜切面/纸墨手帐/极光玻璃）、4 档全局圆角、6 档代码字体栈（含更纱黑体）与连字、CJK 调优、`CSS.highlights` 五级水墨流式淡入、FastDOM 丝滑输入光标、0fps 底缘语义微光（避让 Browser Hole）、净化自定义 CSS，以及向 `plugin://` 扩展面板（含 `agy-NOV`）同步主题变量。 |
+| **L1** | **光学主题与美学皮肤**（`themeStudio`） | 关闭 | 100% 离线 | 零 `:has()` 全表面视觉与动效引擎：内置 **15 套精选深浅与风格皮肤**、**8 套一键外观方案**、跟随宿主明暗自动配对（手动选定皮肤时自动锁定不回退）及样式/属性自愈重挂、深色弹窗对比度修复、右侧 **Auxiliary Pane**（子代理/后台任务/变更文件/终端面板）视觉融合、7 档强调色覆写、4 档表面材质（含黑曜切面/纸墨手帐/极光玻璃）、4 档全局圆角、6 档代码字体栈（含更纱黑体）与连字、CJK 调优、`CSS.highlights` 五级水墨流式淡入、FastDOM 丝滑输入光标、0fps 底缘语义微光（避让 Browser Hole）、净化自定义 CSS，以及向 `plugin://` 扩展面板（含 `agy-NOV`）同步主题变量。 |
 | **L1** | **阅读导航**（`readingNav`） | 关闭 | 100% 离线 | 流式保护的长代码块折叠（默认 `>= 40` 行，支持 `20/40/60/80`，同时覆盖对话区、`artifact-view`、`auxiliary-pane` 与 `terminal-panel`），收起自动 `scrollTop` 补偿、吸顶行数/展开/换行/复制条、`Alt+↑/↓` 跳轮、无上限可滚动迷你导轨与一键顺滑滚底（`⤓`）、`Alt+F` 本会话大纲实时搜索、一键折展全部代码与步骤，以及零 `innerHTML` Mermaid 缩放与 SVG 导出模态（遇 Prism 自动礼让）。 |
 | **L2** | **自动压缩保护**（`compactGuard`） | **开启** | 100% 离线 | 自定义预警与触发阈值（`关闭` 或 `50%–98%`，默认 `80%`），默认静默自动压缩并启用视口滚动盾（阅读历史消息时不跳屏）；兼容 Lexical 两步斜杠选择、`/clear` 轻量重开与压缩后锚点续接条。 |
 | **L2** | **压缩前导出**（`precompactExport`） | **开启** | 100% 离线 | 内嵌于 `compactGuard` 卡片下的子开关：压缩前一键复制或下载 `.md` 复盘档案，自动脱敏 PEM 私钥、API Key、Bearer Token 与 JWT，支持去噪结论版精简导出。 |
@@ -81,7 +81,7 @@
 - **`essential`（默认推荐）**：`hostI18n` + `compactGuard` + `precompactExport` + `draftGuard` + `promptQueue` + `sessionWatchdog`
 - **`i18n-only`（仅多语言）**：仅开启 `hostI18n`，其余增强全部关闭，零打扰体验原生界面多语言
 - **`power`（极客全能）**：`essential` + `readingNav` + `promptLibrary` + `outlineBookmarks` + `themeStudio` + `quotaPulse`
-- **`full-auto`（全开自动）**：开启全部 13 个模块（`safeAutoAccept` 默认锁定最保守的 `readonly-safe` 档位）
+- **`full-auto`（全开自动）**：开启全部 14 个模块（`safeAutoAccept` 默认锁定最保守的 `readonly-safe` 档位）
 
 ---
 
@@ -93,7 +93,7 @@ Google Antigravity 2.x 将前端界面内嵌在已签名的 Go 二进制 `langua
 - **物理级内容隔离红线**：严格跳过 `<code>`、`<pre>`、Monaco 编辑器、`.xterm` 终端、Lexical 输入框、用户/助手对话消息气泡、Git 分支与工作区名称，以及 `/compact`、`/clear` 等斜杠命令名本身（仅翻译命令右侧的说明文字）。
 - **毫秒级热切与 100% 无损还原**：通过 `WeakMap` 保存每个 TextNode 与白名单属性（`placeholder`、`title`、`aria-label`）的英文原文，配合 8,000 条有界 FIFO 缓存防内存增长；切换为 `English (原版)` 或卸载插件时瞬间还原全部节点。
 - **第三方翻译器防撞机制**：自动检测 Obsidian Prism 宿主翻译器（`html[data-ag-prism-host-i18n="active"]`），默认自动礼让避免双翻译器冲突，也可在设置里一键切为「主动接管」。
-- **三层扩展词典（每语种约 5,400 词条）**：按 `用户自定义词典 > 内置 465 核心词条 > 扩展词库` 优先级合并。`packages/core/locales/ext/*.json` 基于 MIT 上游 [`yiheng8023/antigravity-chinese`](https://github.com/yiheng8023/antigravity-chinese) 与多语种重译构建，支持单语种 CDP 预注入（总包 `<= 1.6 MB`）、`sag:ext_pack` 零端口 Watch 桥按需拉取，以及离线 Workbench `/ext/<loc>.json` 只读路由；另可用 `collectMissing` 采集新增英文界面词条并通过 `npm run i18n:validate` 校验。详见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
+- **三层扩展词典（每语种约 5,500 词条）**：按 `用户自定义词典 > 内置 534 核心词条 > 扩展词库` 优先级合并。`packages/core/locales/ext/*.json` 基于 MIT 上游 [`yiheng8023/antigravity-chinese`](https://github.com/yiheng8023/antigravity-chinese) 与多语种重译构建，支持单语种 CDP 预注入（总包 `<= 1.6 MB`）、`sag:ext_pack` 零端口 Watch 桥按需拉取，以及离线 Workbench `/ext/<loc>.json` 只读路由；另可用 `collectMissing` 采集新增英文界面词条并通过 `npm run i18n:validate` 校验。详见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
 
 ---
 
@@ -160,7 +160,7 @@ node cli/sag-cli.mjs storage search --q="Auxiliary Pane" --limit=10
 node cli/sag-cli.mjs storage backup --out=/tmp/agy-backup --dry-run
 node cli/sag-cli.mjs storage export --session=<SESSION_ID> --format=md
 
-# 直接通过 agy-Sag 命令行查看或切换双星搭档 agy-NOV v0.5 的 13 个模块与预设
+# 直接通过 agy-Sag 命令行查看或切换双星搭档 agy-NOV 的 13 个模块与预设
 node cli/sag-cli.mjs nov status
 node cli/sag-cli.mjs nov preset power
 node cli/sag-cli.mjs nov enable verify
@@ -186,11 +186,11 @@ Antigravity 2.0 宿主（Electron 44 + language_server 本地渲染界面）
  │    └── cli/storage-doctor.mjs — 只读存储诊断、WAL 活跃锁防护与密钥脱敏导出
  └── 渲染层模块化 UMD 核心（packages/core/，全部支持 100% 无损 destroy()）
       ├── coexist.js             — 配置校验、4 档预设、14 模块目录、宿主礼让与失焦休眠
-      ├── host-i18n*.js          — 10 国语言 WeakMap DOM 翻译引擎 + 465 核心 + ~5k 分层扩展词库（locales/ext/）
+      ├── host-i18n*.js          — 10 国语言 WeakMap DOM 翻译引擎 + 534 核心 + ~4.5k 分层扩展词库（locales/ext/）
       ├── thought-translator.js  — 严格默认关闭的思考与侧栏标题实时翻译（双语/纯译文、Prism 自动礼让）
       ├── compact-guard.js       — 静默 /compact、视口滚动盾、/clear 轻重开与锚点续接
       ├── draft-guard.js         — 按会话未发送草稿自动保护
-      ├── prompt-queue.js        — 流式排队预写与四重安全熔断出队（含 NOV Spec 写锁）
+      ├── prompt-queue.js        — 流式排队预写与五重安全熔断出队（含 NOV Spec 写锁与 Send Now）
       ├── prompt-library.js      — Ctrl/Cmd+Alt+P 提示词命令面板、{{变量}} 片段库与只读 NOV 模板
       ├── reading-nav.js         — 长代码块自动折叠、吸顶复制条与 Alt+↑/↓ 迷你轮次导轨
       ├── safe-auto-accept.js    — 策略门控自动审批 + 不可绕过 POSIX/Windows 铁壁高危黑名单
@@ -213,7 +213,7 @@ Antigravity 2.0 宿主（Electron 44 + language_server 本地渲染界面）
 ## 本地开发与验证
 
 ```bash
-npm test                 # 运行全量原生 node:test 单测套件（262/262 通过，零外部依赖）
+npm test                 # 运行全量原生 node:test 单测套件（275/275 通过，零外部依赖）
 npm run i18n:validate    # 校验全部 10 国内置 + 9 扩展界面翻译词典与正则模板（0 错误）
 npm run workbench:smoke  # 对离线沙盒执行自动化 HTTP 烟雾校验（22 markers）
 npm run doctor           # 只读本机环境与双星共存诊断
@@ -231,7 +231,7 @@ npm run doctor           # 只读本机环境与双星共存诊断
 
 完整原始版权声明与许可证全文忠实保留于 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)：
 
-- **[`yiheng8023/antigravity-chinese`](https://github.com/yiheng8023/antigravity-chinese)**（`v3.3.65`，`MIT License`）—— `packages/core/locales/ext/zh-CN.json` 引用并适配了其简体中文 UI 词典与动态正则模板（转换捕获语法为 `{N}` 并与 `agy-Sag` 内置 465 核心词库去重），其余 8 语种扩展词库基于其去重后的英文界面词条表独立重译；在 `agy-Sag` 中以 Zero-ASAR 零改动宿主安装包与 `WeakMap` 无损还原引擎运行。
+- **[`yiheng8023/antigravity-chinese`](https://github.com/yiheng8023/antigravity-chinese)**（`v3.3.65`，`MIT License`）—— `packages/core/locales/ext/zh-CN.json` 引用并适配了其简体中文 UI 词典与动态正则模板（转换捕获语法为 `{N}` 并与 `agy-Sag` 内置 534 核心词库去重），其余 8 语种扩展词库基于其去重后的英文界面词条表独立重译；在 `agy-Sag` 中以 Zero-ASAR 零改动宿主安装包与 `WeakMap` 无损还原引擎运行。
 
 ### 2. 设计灵感与生态参考致谢
 
