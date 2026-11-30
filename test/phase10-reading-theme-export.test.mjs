@@ -265,3 +265,100 @@ test('Phase 10: themeStudio bridges CSS vars only to allowed plugin/local iframe
   const dt = performance.now() - t0;
   assert.ok(dt < 50, `denoiseBlockText must run in linear time (<50ms), took ${dt.toFixed(2)}ms`);
 });
+
+test('Batch 2: readingNav compensates multi-ancestor scroll on fold, centers outline <mark> excerpts, pans/resets Mermaid stage, and invokes onNavigateScroll', () => {
+  const doc = {
+    documentElement: makeEl('html'),
+    head: makeEl('head'),
+    body: makeEl('body'),
+    createElement: makeEl,
+    getElementById: () => null,
+    querySelector: (s) => doc.documentElement.querySelector(s),
+    querySelectorAll: (s) => doc.documentElement.querySelectorAll(s),
+    addEventListener(ev, fn) { doc.body.addEventListener(ev, fn); },
+    removeEventListener(ev, fn) { doc.body.removeEventListener(ev, fn); },
+  };
+  doc.documentElement.appendChild(doc.head);
+  doc.documentElement.appendChild(doc.body);
+
+  const outerScroll = makeEl('div');
+  outerScroll.style = { overflowY: 'auto' };
+  outerScroll.scrollHeight = 1400;
+  outerScroll.clientHeight = 500;
+  outerScroll.scrollTop = 600;
+
+  const conv = makeEl('div');
+  conv.setAttribute('data-testid', 'conversation-view');
+  conv.style = { overflowY: 'visible' };
+  const turn1 = makeEl('div');
+  turn1.setAttribute('data-testid', 'user-message-bubble');
+  turn1.textContent = 'prefix '.repeat(12) + 'KEYWORD_TOKEN' + ' suffix'.repeat(12);
+  conv.appendChild(turn1);
+
+  const pre = makeEl('pre');
+  pre.textContent = 'const x = 1;\n'.repeat(42);
+  pre.offsetHeight = 580;
+  pre._rectTop = -150;
+  conv.appendChild(pre);
+
+  const mermaidSvg = makeEl('svg');
+  mermaidSvg.setAttribute('id', 'mermaid-pan');
+  mermaidSvg.textContent = 'graph TD; A-->B;';
+  conv.appendChild(mermaidSvg);
+
+  outerScroll.appendChild(conv);
+  doc.body.appendChild(outerScroll);
+
+  let navCalls = 0;
+  const rn = readingNavMod.createReadingNavController({
+    win: {
+      document: doc,
+      getComputedStyle: (n) => n.style || {},
+    },
+    doc,
+    coexist: coexistMod,
+    contextSource: {
+      resolveActivePaneScope: () => doc,
+      resolveActiveConversationView: () => conv,
+      findConversationScrollViewport: () => conv,
+    },
+    enabled: true,
+    autoObserve: false,
+    onNavigateScroll: () => { navCalls += 1; },
+  });
+
+  try {
+    // 1. Multi-ancestor scroll compensation when folding <pre> above viewport
+    const toggleBtn = conv.querySelector('[data-ag-sag-code-toggle="1"]');
+    toggleBtn.click(); // expand
+    pre.offsetHeight = 580;
+    toggleBtn.click(); // fold
+    assert.ok(outerScroll.scrollTop < 600, `Outer scrollable ancestor scrollTop must compensate upward, got ${outerScroll.scrollTop}`);
+
+    // 2. Outline search renders centered excerpt with <mark class="ag-sag-rnav-hl">
+    rn.openOutlineSearch();
+    const inp = doc.querySelector('[data-testid="ag-sag-rnav-outline-input"]');
+    inp.value = 'keyword_token';
+    inp.dispatchEvent({ type: 'input', target: inp });
+    const hl = doc.querySelector('.ag-sag-rnav-hl');
+    assert.ok(hl && hl.textContent === 'KEYWORD_TOKEN', 'Outline hit must highlight matched keyword via <mark class="ag-sag-rnav-hl">');
+
+    // 3. jumpToTurn & scrollToBottom trigger onNavigateScroll
+    rn.scrollToBottom();
+    assert.equal(navCalls >= 1, true);
+
+    // 4. Mermaid drag panning & dblclick reset
+    conv.querySelector('[data-ag-sag-mermaid-zoom="1"]').click();
+    const stage = doc.querySelector('.ag-sag-mermaid-stage');
+    const canvas = doc.querySelector('.ag-sag-mermaid-canvas');
+    assert.ok(stage && canvas);
+    stage.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 100, clientY: 100 });
+    stage.dispatchEvent({ type: 'pointermove', clientX: 145, clientY: 130 });
+    stage.dispatchEvent({ type: 'pointerup' });
+    assert.ok(String(canvas.style.transform || '').includes('translate(45px, 30px)'), `Expected pan transform, got ${canvas.style.transform}`);
+    stage.dispatchEvent({ type: 'dblclick' });
+    assert.ok(String(canvas.style.transform || '').includes('translate(0px, 0px)'), `Expected dblclick reset transform, got ${canvas.style.transform}`);
+  } finally {
+    rn.destroy();
+  }
+});

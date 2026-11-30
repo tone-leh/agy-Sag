@@ -261,3 +261,175 @@ test('Phase 8B: Settings Advanced tab renders storage audit card and updates sum
     pb.destroy();
   }
 });
+
+test('Batch 5: compactCoreSource preserves obj.if()/regex division, string hoisting stays semantically lossless, and CLI backup prints BACKUP PARTIAL on read failure', async () => {
+  const vmMod = await import('node:vm');
+  // 1. Property keyword access (`obj.if()`, `obj?.return`) followed by `/` must remain division, not regex start
+  const memberDivSrc = [
+    'const obj = { if() { return 12; }, return() { return 6; } };',
+    'const x = obj.if() / 2 /* m */;',
+    'const y = obj?.return() / 3;',
+    'const z = [',
+    '  "shared-long-token-alpha",',
+    '  "shared-long-token-alpha",',
+    '  "shared-long-token-beta",',
+    '  "shared-long-token-beta",',
+    '];',
+    'return { x, y, z };',
+  ].join('\n');
+  const compacted = compactCoreSource(memberDivSrc);
+  const res = vmMod.default.runInNewContext(`(()=>{${compacted}})()`);
+  assert.equal(res.x, 6);
+  assert.equal(res.y, 2);
+  assert.deepEqual([...res.z], [
+    'shared-long-token-alpha',
+    'shared-long-token-alpha',
+    'shared-long-token-beta',
+    'shared-long-token-beta',
+  ]);
+
+  // 2. Full inject bundle with hoisted string pool executes losslessly across all core parts
+  const expr = buildInjectExpression({ hostI18nLocale: 'en' }, { deferExtPack: true });
+  assert.ok(expr.includes('const _S=') || expr.includes('const _Sp='), 'Combined inject bundle should hoist shared strings');
+  const docMock = {
+    documentElement: { setAttribute() {}, removeAttribute() {}, getAttribute: () => null, classList: { add() {}, remove() {}, contains: () => false }, style: { setProperty() {}, removeProperty() {} }, querySelectorAll: () => [], querySelector: () => null },
+    head: { appendChild() {}, querySelectorAll: () => [], querySelector: () => null },
+    body: { appendChild() {}, querySelectorAll: () => [], querySelector: () => null },
+    createElement: (tag) => ({ tagName: tag.toUpperCase(), style: {}, attrs: new Map(), setAttribute(k, v) { this.attrs.set(k, v); }, getAttribute(k) { return this.attrs.get(k) || null; }, removeAttribute() {}, appendChild() {}, remove() {}, addEventListener() {}, removeEventListener() {}, classList: { add() {}, remove() {}, contains: () => false }, querySelectorAll: () => [], querySelector: () => null }),
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const sandbox = {
+    window: null,
+    globalThis: null,
+    self: null,
+    top: null,
+    document: docMock,
+    navigator: { language: 'en-US' },
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    addEventListener() {},
+    removeEventListener() {},
+    Date,
+    Math,
+    Set,
+    Map,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    JSON,
+    Error,
+    WeakMap,
+    URL,
+    URLSearchParams,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    console,
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  sandbox.self = sandbox;
+  sandbox.top = sandbox;
+  const runOut = vmMod.default.runInNewContext(expr, sandbox);
+  assert.equal(runOut?.ok, true);
+  assert.ok(sandbox.__agSag);
+  sandbox.__agSag.destroy();
+
+  // 3. Real storage CLI (`storage backup`) surfaces BACKUP PARTIAL with copied/failed counts when any file is unreadable
+  if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+    const { runSagCli } = await import('../cli/sag-cli.mjs');
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-sag-b5-bak-'));
+    const blockedPath = path.join(tmp, 'ag-data', 'brain', 'unreadable.json');
+    try {
+      const dataDir = path.join(tmp, 'ag-data');
+      const outDir = path.join(tmp, 'bak-out');
+      fs.mkdirSync(path.join(dataDir, 'brain'), { recursive: true });
+      fs.writeFileSync(path.join(dataDir, 'brain', 'ok.json'), '{"ok":true}');
+      fs.writeFileSync(blockedPath, '{"locked":true}');
+      fs.chmodSync(blockedPath, 0o000);
+      const lines = [];
+      const cliRes = await runSagCli(['storage', 'backup', `--data-dir=${dataDir}`, `--out=${outDir}`], {
+        stdout: (l) => lines.push(String(l)),
+        stderr: (l) => lines.push(String(l)),
+      });
+      assert.equal(cliRes.ok, false);
+      assert.equal(cliRes.exitCode, 1);
+      const output = lines.join('\n');
+      assert.match(output, /BACKUP PARTIAL:\s*1 file\(s\),\s*1 failed \(planned 2\)/);
+    } finally {
+      try { fs.chmodSync(blockedPath, 0o600); } catch {}
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+});
+
+test('Batch 6: postfix ++/-- division and Unicode escaped identifier shadowing (_S) stay semantically exact after compaction and string hoisting', async () => {
+  const vmMod = await import('node:vm');
+
+  // 1. `n++ / 2` & `n -- / 2` must keep `/` as division so subsequent `/a  b/` regex preserves double spaces
+  const postfixSrc = [
+    'let n = 8;',
+    'const r1 = n++ / 2 /* div */;',
+    'const r2 = (n -- / 2);',
+    'const re = /a  b/;',
+    'return { r1, r2, n, matched: re.test("a  b"), single: re.test("a b") };',
+  ].join('\n');
+  const compacted = compactCoreSource(postfixSrc);
+  const postfixRes = vmMod.default.runInNewContext(`(()=>{${compacted}})()`);
+  assert.equal(postfixRes.r1, 4);
+  assert.equal(postfixRes.r2, 4.5);
+  assert.equal(postfixRes.matched, true, 'Regex after postfix ++/-- division must retain literal double space');
+  assert.equal(postfixRes.single, false);
+
+  // 2. Inner function parameter written as `\u005fS` (`_S`) must not shadow hoisted string pool variable
+  const longPad = '// ' + 'x'.repeat(1100);
+  const shadowPart = {
+    file: 'shadow.js',
+    code: `${longPad}
+(function(root, factory) {
+  root.__agSagCore = factory(root);
+})(typeof globalThis !== 'undefined' ? globalThis : window, function() {
+  const arr = ['repeated-shared-pool-entry', 'repeated-shared-pool-entry', 'repeated-shared-pool-entry'];
+  function innerShadow(\\u005fS) {
+    return ['repeated-shared-pool-entry', \\u005fS].join(':');
+  }
+  return {
+    mountSag() {
+      rootResult = arr[0] + '|' + innerShadow('arg');
+      return { ok: true, out: rootResult, version: '1.7.1' };
+    }
+  };
+});`,
+  };
+  const expr = buildInjectExpression(null, { parts: [shadowPart], deferExtPack: true });
+  const box = {
+    document: {},
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    console,
+    rootResult: '',
+  };
+  box.window = box;
+  box.self = box;
+  box.top = box;
+  box.globalThis = box;
+  box.Array = Array;
+  box.JSON = JSON;
+  box.String = String;
+  const evalOut = vmMod.default.runInNewContext(expr, box);
+  assert.equal(evalOut.ok, true);
+  assert.equal(
+    box.rootResult,
+    'repeated-shared-pool-entry|repeated-shared-pool-entry:arg',
+    'Unicode-escaped _S parameter must not clobber string pool reference'
+  );
+});

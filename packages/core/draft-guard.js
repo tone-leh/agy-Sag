@@ -178,8 +178,13 @@
   function createDraftGuardController(options = {}) {
     const win = options.win || globalRoot;
     const doc = options.doc || win?.document || null;
-    const storage = options.storage !== undefined ? options.storage : win?.localStorage || null;
     const coexist = options.coexist || resolveDep('__agSgCoexist', './coexist.js');
+    const storage =
+      typeof coexist?.getSafeStorage === 'function'
+        ? coexist.getSafeStorage(options, win)
+        : options.storage !== undefined
+          ? options.storage
+          : (() => { try { return win?.localStorage || null; } catch { return null; } })();
     const ctxSrc = options.contextSource || resolveDep('__agSgContextSource', './context-source.js');
     const exporter = options.exporter || resolveDep('__agSgPrecompactExport', './precompact-export.js');
     const i18n = options.i18n || resolveDep('__agSgI18n', './i18n.js');
@@ -193,6 +198,7 @@
     let activePaneEl = null;
     let currentCid = '';
     let lastLiveDraftByCid = new Map();
+    const pendingDraftByScope = new WeakMap();
     const composerDraftOwners = new WeakMap();
     let dismissedCids = new Set();
     let saveTimer = null;
@@ -200,29 +206,20 @@
     let hydrationTimer = null;
     let boundEditor = null;
     let boundEditorOff = null;
+    let isComposing = false;
     let pendingSend = null;
     let barEl = null;
     let msgEl = null;
     let restoreBtn = null;
     let discardBtn = null;
-    let createdStyleEl = null;
+    const styleState = { releaseStyle: null, createdStyleEl: null };
     const listeners = [];
 
     const getLang = () => (typeof options.getLang === 'function' ? i18n.normalizeLang(options.getLang()) : i18n.detectLang(doc, win));
     const S = () => i18n.getStrings(getLang());
     const getScope = () => (ctxSrc.resolveActivePaneScope ? ctxSrc.resolveActivePaneScope(doc, activePaneEl) : doc);
-    const safeInsert = (parent, node, ref) => {
-      if (typeof coexist?.safeInsertBefore === 'function') return coexist.safeInsertBefore(parent, node, ref);
-      try {
-        if (ref && ref.parentElement === parent && typeof parent.insertBefore === 'function') parent.insertBefore(node, ref);
-        else parent?.appendChild?.(node);
-        return true;
-      } catch { return false; }
-    };
-    const safeRemove = (node) => {
-      if (typeof coexist?.safeRemoveNode === 'function') return coexist.safeRemoveNode(node);
-      try { node?.remove?.(); return true; } catch { return false; }
-    };
+    const safeInsert = (parent, node, ref) => coexist.safeInsertBefore(parent, node, ref);
+    const safeRemove = (node) => coexist.safeRemoveNode(node);
 
     function clearHydrationTimer() {
       if (hydrationTimer) {
@@ -254,20 +251,7 @@
       hydrationTimer?.unref?.();
     }
 
-    function ensureStyle() {
-      if (!doc || !styles) return;
-      const existing = doc.getElementById?.(styles.STYLE_ID);
-      if (existing) {
-        if (existing.textContent !== styles.CORE_CSS) existing.textContent = styles.CORE_CSS;
-        return;
-      }
-      const el = doc.createElement('style');
-      el.id = styles.STYLE_ID;
-      el.textContent = styles.CORE_CSS;
-      coexist.markOwnedNoTranslate(el);
-      (doc.head || doc.documentElement || doc.body)?.appendChild?.(el);
-      createdStyleEl = el;
-    }
+    const ensureStyle = () => coexist?.ensureCoreStyle?.(doc, styles, styleState);
 
     function writeIntoComposer(text, { allowOverwrite = false } = {}) {
       const scope = getScope();
@@ -364,49 +348,17 @@
         return barEl;
       }
 
-      const bar = coexist.markOwnedNoTranslate(doc.createElement('div'));
-      bar.className = 'ag-sg-draft-bar';
-      bar.setAttribute('role', 'status');
-      bar.setAttribute('data-testid', 'ag-sg-draft-bar');
-      bar.hidden = true;
-
-      const left = doc.createElement('div');
-      left.className = 'ag-sg-left';
-      const dot = doc.createElement('span');
-      dot.className = 'ag-sg-draft-dot';
-      dot.setAttribute('aria-hidden', 'true');
-      msgEl = doc.createElement('span');
-      msgEl.className = 'ag-sg-msg';
-      left.appendChild(dot);
-      left.appendChild(msgEl);
-
-      const acts = doc.createElement('div');
-      acts.className = 'ag-sg-actions';
-
-      restoreBtn = doc.createElement('button');
-      restoreBtn.type = 'button';
-      restoreBtn.className = 'ag-sg-btn ag-sg-btn-primary';
-      restoreBtn.setAttribute('data-ag-sg-act', 'draft-restore');
-      restoreBtn.addEventListener('click', (ev) => {
-        ev?.preventDefault?.();
-        ev?.stopPropagation?.();
-        restoreCurrentDraft();
-      });
-
-      discardBtn = doc.createElement('button');
-      discardBtn.type = 'button';
-      discardBtn.className = 'ag-sg-btn';
-      discardBtn.setAttribute('data-ag-sg-act', 'draft-discard');
-      discardBtn.addEventListener('click', (ev) => {
-        ev?.preventDefault?.();
-        ev?.stopPropagation?.();
-        discardCurrentDraft();
-      });
-
-      acts.appendChild(restoreBtn);
-      acts.appendChild(discardBtn);
-      bar.appendChild(left);
-      bar.appendChild(acts);
+      const { el, btn } = coexist;
+      msgEl = el(doc, 'span', 'ag-sg-msg');
+      restoreBtn = btn(doc, 'ag-sg-btn ag-sg-btn-primary', '', { 'data-ag-sg-act': 'draft-restore' }, restoreCurrentDraft, 1);
+      discardBtn = btn(doc, 'ag-sg-btn', '', { 'data-ag-sg-act': 'draft-discard' }, discardCurrentDraft, 1);
+      const bar = el(doc, 'div', 'ag-sg-draft-bar', '', { role: 'status', 'data-testid': 'ag-sg-draft-bar', hidden: true }, [
+        el(doc, 'div', 'ag-sg-left', '', null, [
+          el(doc, 'span', 'ag-sg-draft-dot', '', { 'aria-hidden': 'true' }),
+          msgEl,
+        ]),
+        el(doc, 'div', 'ag-sg-actions', '', null, [restoreBtn, discardBtn]),
+      ], 1);
 
       safeInsert(anchor.parentElement, bar, anchor);
       barEl = bar;
@@ -487,11 +439,21 @@
         hideBar();
         return null;
       }
+      if (!cid) {
+        if (isSaveableDraft(liveText) && scope) {
+          pendingDraftByScope.set(scope, { text: liveText, attachmentCount: countComposerAttachments(scope) });
+        } else if (scope) {
+          pendingDraftByScope.delete(scope);
+        }
+        hideBar();
+        return null;
+      }
       if (confirmSend(scope, cid, liveText)) return null;
 
       if (isSaveableDraft(liveText)) {
         clearHydrationTimer();
         cidSwitchedAtMs = 0;
+        if (scope) pendingDraftByScope.delete(scope);
         lastLiveDraftByCid.set(cid, liveText);
         dismissedCids.delete(cid);
         const saved = saveDraft(storage, cid, liveText, nowFn(), {
@@ -508,9 +470,17 @@
       if (destroyed || !enabled) return;
       if (saveTimer) clearTimeout(saveTimer);
       const scope = getScope();
-      const capturedCid = cidOverride || ctxSrc.detectCascadeId(doc, win, scope);
+      const capturedCid = cidOverride !== null ? cidOverride : ctxSrc.detectCascadeId(doc, win, scope);
       const capturedText = readOwnedDraft(scope, capturedCid);
       if (capturedText === null) return;
+      if (!capturedCid) {
+        if (isSaveableDraft(capturedText) && scope) {
+          pendingDraftByScope.set(scope, { text: capturedText, attachmentCount: countComposerAttachments(scope) });
+        } else if (scope) {
+          pendingDraftByScope.delete(scope);
+        }
+        return;
+      }
       if (debounceMs === 0) {
         flushNow(capturedCid);
         return;
@@ -532,64 +502,104 @@
       saveTimer?.unref?.();
     }
 
-    let historyCursor = -1; // -1 means live composer, 0..N-1 browsing sent history
+    const historyCursorByCid = new Map(); // cid -> 0..N-1 browsing index (-1 absent)
+    const preBrowseDraftByCid = new Map();
+    const historyAppliedByCid = new Map(); // cid -> { editor, text }
+    const getHistoryCursor = (cid) => (historyCursorByCid.has(cid) ? historyCursorByCid.get(cid) : -1);
     let suppressHistoryReset = false;
 
     function resolveHistoryCid(cidOverride = null, scope = getScope()) {
-      return cidOverride || currentCid || ctxSrc.detectCascadeId(doc, win, scope) || 'default-session';
+      if (cidOverride !== null && cidOverride !== undefined) return cidOverride;
+      const detected = ctxSrc.detectCascadeId(doc, win, scope);
+      return detected === '' ? '' : detected || currentCid || '';
     }
 
     function recordSentPrompt(cid, text) {
       if (!text) return;
-      pushSentHistory(storage, resolveHistoryCid(cid), text, nowFn(), exporter?.redactSecrets);
-      historyCursor = -1;
+      const targetCid = resolveHistoryCid(cid);
+      if (!targetCid) return;
+      pushSentHistory(storage, targetCid, text, nowFn(), exporter?.redactSecrets);
+      historyCursorByCid.delete(targetCid);
+      preBrowseDraftByCid.delete(targetCid);
+      historyAppliedByCid.delete(targetCid);
     }
 
     function getSentHistory(cid = null) {
-      return loadSentHistory(storage, resolveHistoryCid(cid), nowFn());
+      const targetCid = resolveHistoryCid(cid);
+      return targetCid ? loadSentHistory(storage, targetCid, nowFn()) : [];
     }
 
     function cycleSentHistory(delta) {
       if (destroyed || !enabled) return { ok: false, reason: 'disabled' };
+      if (isComposing) return { ok: false, reason: 'composing' };
       const scope = getScope();
       const cid = resolveHistoryCid(null, scope);
+      if (!cid) return { ok: false, reason: 'session-unready' };
       const list = loadSentHistory(storage, cid, nowFn());
       if (!list.length) return { ok: false, reason: 'empty-history' };
 
+      const ed = findScopedEditor(scope);
       const liveText = ctxSrc.readComposerDraft(doc, scope);
+      let curCursor = getHistoryCursor(cid);
+      if (curCursor >= 0) {
+        const applied = historyAppliedByCid.get(cid);
+        if (!applied || applied.editor !== ed || applied.text !== liveText) {
+          historyCursorByCid.delete(cid);
+          preBrowseDraftByCid.delete(cid);
+          historyAppliedByCid.delete(cid);
+          curCursor = -1;
+        }
+      }
       // Only enter history browsing from empty composer or while already browsing history
-      if (historyCursor === -1 && liveText.length > 0) {
+      if (curCursor === -1 && liveText.length > 0) {
         return { ok: false, reason: 'composer-occupied' };
+      }
+      if (curCursor === -1 && delta > 0) {
+        return { ok: false, reason: 'not-browsing' };
       }
 
       if (delta < 0) {
         // Older prompt (Ctrl+ArrowUp)
-        const nextIdx = historyCursor < 0 ? 0 : Math.min(list.length - 1, historyCursor + 1);
-        historyCursor = nextIdx;
+        const preDraft = curCursor === -1 ? liveText : preBrowseDraftByCid.get(cid) || '';
+        const nextIdx = curCursor < 0 ? 0 : Math.min(list.length - 1, curCursor + 1);
         suppressHistoryReset = true;
         try {
           const res = writeIntoComposer(list[nextIdx], { allowOverwrite: true });
+          if (res.ok) {
+            if (curCursor === -1) preBrowseDraftByCid.set(cid, preDraft);
+            historyCursorByCid.set(cid, nextIdx);
+            historyAppliedByCid.set(cid, { editor: res.editor || ed, text: list[nextIdx] });
+          }
           return { ok: res.ok, index: nextIdx, text: list[nextIdx] };
         } finally {
           suppressHistoryReset = false;
         }
       }
       // Newer prompt (Ctrl+ArrowDown)
-      if (historyCursor <= 0) {
-        historyCursor = -1;
+      if (curCursor <= 0) {
+        const restoreText = preBrowseDraftByCid.get(cid) || '';
         suppressHistoryReset = true;
         try {
-          writeIntoComposer('', { allowOverwrite: true });
+          const res = writeIntoComposer(restoreText, { allowOverwrite: true });
+          if (res.ok) {
+            historyCursorByCid.delete(cid);
+            preBrowseDraftByCid.delete(cid);
+            historyAppliedByCid.delete(cid);
+          }
+          return { ok: res.ok, index: -1, text: restoreText };
         } finally {
           suppressHistoryReset = false;
         }
-        return { ok: true, index: -1, text: '' };
       }
-      historyCursor -= 1;
+      const nextCursor = curCursor - 1;
       suppressHistoryReset = true;
       try {
-        const res = writeIntoComposer(list[historyCursor], { allowOverwrite: true });
-        return { ok: res.ok, index: historyCursor, text: list[historyCursor] };
+        const res = writeIntoComposer(list[nextCursor], { allowOverwrite: true });
+        if (res.ok) {
+          historyCursorByCid.set(cid, nextCursor);
+          historyAppliedByCid.set(cid, { editor: res.editor || ed, text: list[nextCursor] });
+        }
+        return { ok: res.ok, index: nextCursor, text: list[nextCursor] };
       } finally {
         suppressHistoryReset = false;
       }
@@ -627,13 +637,19 @@
         boundEditor = null;
       }
       if (!ed || typeof ed.addEventListener !== 'function') return;
+      const onCompStart = () => { isComposing = true; };
+      const onCompEnd = () => { isComposing = false; };
       const onInput = () => {
         if (destroyed || !enabled) return;
-        if (!suppressHistoryReset) historyCursor = -1;
         const scope = getScope();
         if (findScopedEditor(scope) !== ed) return;
         const prevCid = currentCid;
         const cid = ctxSrc.detectCascadeId(doc, win, scope);
+        if (!suppressHistoryReset && cid) {
+          historyCursorByCid.delete(cid);
+          preBrowseDraftByCid.delete(cid);
+          historyAppliedByCid.delete(cid);
+        }
         const txt = readOwnedDraft(scope, cid);
         if (txt === null) return;
         currentCid = cid;
@@ -648,6 +664,7 @@
       };
       const onKeyDown = (ev) => {
         if (destroyed || !enabled || !ev) return;
+        if (ev.isComposing || isComposing) return;
         if (ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && (ev.key === 'ArrowUp' || ev.key === 'ArrowDown')) {
           const res = cycleSentHistory(ev.key === 'ArrowUp' ? -1 : 1);
           if (res.ok) {
@@ -660,10 +677,16 @@
           if (!ev.defaultPrevented) noteSend(getScope(), ed);
         }
       };
+      ed.addEventListener('compositionstart', onCompStart);
+      ed.addEventListener('compositionend', onCompEnd);
       ed.addEventListener('input', onInput);
       ed.addEventListener('keydown', onKeyDown);
       boundEditor = ed;
+      isComposing = false;
       boundEditorOff = () => {
+        isComposing = false;
+        ed.removeEventListener?.('compositionstart', onCompStart);
+        ed.removeEventListener?.('compositionend', onCompEnd);
         ed.removeEventListener?.('input', onInput);
         ed.removeEventListener?.('keydown', onKeyDown);
       };
@@ -681,7 +704,7 @@
       if (prevCid && cid && cid !== prevCid) {
         enterHydrationGrace(prevCid);
       }
-      if (isInHydrationGrace()) {
+      if (!cid || isInHydrationGrace()) {
         hideBar();
         return;
       }
@@ -720,6 +743,10 @@
       if (destroyed || !enabled) return { ok: false, reason: 'disabled' };
       const scope = getScope();
       const cid = ctxSrc.detectCascadeId(doc, win, scope);
+      if (!cid) {
+        hideBar();
+        return { ok: false, reason: 'session-unready' };
+      }
       const saved = loadDraft(storage, cid, nowFn());
       if (!saved) {
         hideBar();
@@ -738,12 +765,16 @@
     }
 
     function discardCurrentDraft() {
-      const cid = currentCid || ctxSrc.detectCascadeId(doc, win, getScope());
-      if (cid) {
-        clearDraft(storage, cid);
-        lastLiveDraftByCid.delete(cid);
-        dismissedCids.add(cid);
+      const scope = getScope();
+      const cid = ctxSrc.detectCascadeId(doc, win, scope);
+      if (!cid) {
+        if (scope) pendingDraftByScope.delete(scope);
+        hideBar();
+        return;
       }
+      clearDraft(storage, cid);
+      lastLiveDraftByCid.delete(cid);
+      dismissedCids.add(cid);
       hideBar();
       if (typeof options.onDraftDiscarded === 'function') {
         try { options.onDraftDiscarded({ cascadeId: cid }); } catch {}
@@ -769,16 +800,32 @@
         hideBar();
         return null;
       }
+      if (!cid) {
+        if (isSaveableDraft(liveText) && scope) {
+          pendingDraftByScope.set(scope, { text: liveText, attachmentCount: countComposerAttachments(scope) });
+        } else if (scope) {
+          pendingDraftByScope.delete(scope);
+        }
+        hideBar();
+        return null;
+      }
       if (cid !== prevCid) pendingSend = null;
       confirmSend(scope, cid, liveText);
 
       if (isSaveableDraft(liveText)) {
         clearHydrationTimer();
         cidSwitchedAtMs = 0;
+        if (scope) pendingDraftByScope.delete(scope);
         lastLiveDraftByCid.set(cid, liveText);
         saveDraft(storage, cid, liveText, nowFn(), {
           attachmentCount: countComposerAttachments(scope),
         });
+      } else if (scope && !liveText) {
+        const pend = pendingDraftByScope.get(scope);
+        if (pend && isSaveableDraft(pend.text) && !loadDraft(storage, cid, nowFn())) {
+          saveDraft(storage, cid, pend.text, nowFn(), { attachmentCount: pend.attachmentCount });
+        }
+        pendingDraftByScope.delete(scope);
       }
       renderBar();
     }
@@ -846,11 +893,13 @@
         try { listeners.pop()(); } catch {}
       }
       safeRemove(barEl);
-      safeRemove(createdStyleEl);
-      barEl = msgEl = restoreBtn = discardBtn = createdStyleEl = null;
+      coexist?.releaseCoreStyle?.(styleState);
+      barEl = msgEl = restoreBtn = discardBtn = null;
       activePaneEl = null;
       lastLiveDraftByCid.clear();
       dismissedCids.clear();
+      historyCursorByCid.clear();
+      preBrowseDraftByCid.clear();
     }
 
     pruneExpiredDrafts(storage, nowFn());
@@ -873,7 +922,7 @@
         barVisible: Boolean(barEl && !barEl.hidden),
         savedDraftCount: listSavedDrafts(storage, nowFn()).length,
         sentHistoryCount: loadSentHistory(storage, currentCid, nowFn()).length,
-        historyCursor,
+        historyCursor: getHistoryCursor(currentCid),
       }),
       destroy,
     };

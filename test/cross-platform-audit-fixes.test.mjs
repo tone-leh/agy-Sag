@@ -797,9 +797,18 @@ test('9. launcher Windows/Linux hardening: quoted flags, PowerShell UTF-8/pwsh f
 
     // requestGracefulQuit treats already-exited Windows taskkill error & POSIX ESRCH as clean exit
     const winQuit = await requestGracefulQuit({
-      processes: [{ pid: 777 }],
+      processes: [{ pid: 777, commandLine: 'C:\\Users\\u\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe' }],
       platform: 'win32',
-      execFileFn: async () => {
+      execFileFn: async (cmd) => {
+        if (cmd === 'powershell.exe' || cmd === 'pwsh') {
+          return {
+            stdout: JSON.stringify({
+              ProcessId: 777,
+              ParentProcessId: 10,
+              CommandLine: 'C:\\Users\\u\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe',
+            }),
+          };
+        }
         throw new Error('ERROR: The process "777" not found.');
       },
       isProcessAliveFn: () => false,
@@ -807,8 +816,11 @@ test('9. launcher Windows/Linux hardening: quoted flags, PowerShell UTF-8/pwsh f
     assert.equal(winQuit.ok, true);
 
     const posixQuit = await requestGracefulQuit({
-      processes: [{ pid: 888 }],
+      processes: [{ pid: 888, commandLine: '/usr/bin/antigravity --remote-debugging-port=9222' }],
       platform: 'linux',
+      execFileFn: async () => ({
+        stdout: '  888     1    00:04 Fri Nov 27 14:59:56 2026 /usr/bin/antigravity --remote-debugging-port=9222',
+      }),
       killFn: () => {
         const err = new Error('No such process');
         err.code = 'ESRCH';
@@ -832,11 +844,12 @@ test('9. launcher Windows/Linux hardening: quoted flags, PowerShell UTF-8/pwsh f
             action: 'graceful-relaunch',
             platform: 'linux',
             port: 9222,
-            processes: [{ pid: 999 }],
+            processes: [{ pid: 999, commandLine: '/usr/bin/antigravity' }],
             launchSpec: { command: 'antigravity', args: ['--remote-debugging-port=9222'] },
             statePath: badStatePath,
           },
           {
+            existsSyncFn: () => true,
             killFn: () => {
               quitCalled = true;
             },
@@ -887,6 +900,7 @@ test('10. SagKeepaliveController: propagates launched fixed port to internal dae
       explicitPort: false,
       autoRelaunch: true,
       enableHostBridge: false,
+      existsSyncFn: () => true,
       execFileFn: async () => ({ stdout: '' }),
       spawnFn: () => {
         launched = true;

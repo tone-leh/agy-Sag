@@ -12,15 +12,21 @@ import {
   exportSanitizedSession,
 } from '../cli/storage-doctor.mjs';
 import { copyFileSafeAtomic } from '../cli/platform-utils.mjs';
-import { evalViaCdp } from '../cli/cdp-attach.mjs';
+import {
+  buildConfigPatchFromOpts,
+  evalViaCdp,
+  isAntigravityHostTarget,
+  verifyLiveAntigravityHostTarget,
+} from '../cli/cdp-attach.mjs';
 import { SagWatchDaemon } from '../cli/watch-daemon.mjs';
 import { buildInjectExpression, readCoreSources } from '../cli/bundle.mjs';
 import { TranslatorService, validateEndpointUrl } from '../cli/translator-service.mjs';
-import { executeLaunchPlan } from '../cli/launcher.mjs';
+import { executeLaunchPlan, requestGracefulQuit } from '../cli/launcher.mjs';
 
 const require = createRequire(import.meta.url);
 const coexist = require('../packages/core/coexist.js');
 const ctxSrc = require('../packages/core/context-source.js');
+const novSynergyMod = require('../packages/core/nov-synergy.js');
 const outlineMod = require('../packages/core/outline-bookmarks.js');
 const readingNavMod = require('../packages/core/reading-nav.js');
 const thoughtMod = require('../packages/core/thought-translator.js');
@@ -1080,4 +1086,569 @@ test('6. Round-2 CLI & Bundle hardening: fail-closed truncation orphans, backup 
   const launchRes = await executeLaunchPlan(missingPlan, { execute: true });
   assert.equal(launchRes.ok, false);
   assert.equal(launchRes.code, 'EXECUTABLE_NOT_FOUND');
+
+  // 6e. Packed bundle preserves UTF-16 surrogate pairs across UTF-8 wire roundtrip, leaves prototype objects unfrozen, and keeps prompt-library tags mutable
+  const plModReal = require('../packages/core/prompt-library.js');
+  const surrogateSample = 'abcdef\uD83D\uDE00abcdef\uD83D\uDE01abcdef\uD83D\uDE00';
+  const partsWithEmoji = readCoreSources().map((p) => {
+    if (p.file === 'prompt-library.js') {
+      return {
+        ...p,
+        code: p.code.replace(
+          'Summarize history and reclaim context window cleanly',
+          surrogateSample
+        ),
+      };
+    }
+    return p;
+  });
+  const wirePacked = Buffer.from(
+    buildInjectExpression(null, { parts: partsWithEmoji, deferExtPack: true }),
+    'utf8'
+  ).toString('utf8');
+  const { doc: sbDoc2 } = createMockDom();
+  const sbWin2 = {
+    document: sbDoc2,
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    Event,
+    navigator: { language: 'en-US' },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  sbWin2.window = sbWin2;
+  sbWin2.self = sbWin2;
+  sbWin2.top = sbWin2;
+  sbWin2.globalThis = sbWin2;
+  vm.runInNewContext(
+    `(() => {
+      Object.prototype.__sagProtoProbe = { child: { x: 1 } };
+      try {
+        ${wirePacked}
+      } finally {
+        globalThis.__sagProtoProbeState = {
+          rootFrozen: Object.isFrozen(Object.prototype.__sagProtoProbe),
+          childFrozen: Object.isFrozen(Object.prototype.__sagProtoProbe.child),
+        };
+        delete Object.prototype.__sagProtoProbe;
+      }
+    })()`,
+    sbWin2,
+    { timeout: 5000 }
+  );
+  assert.equal(sbWin2.__sagProtoProbeState.rootFrozen, false, 'Packed bundle must not freeze Object.prototype entries');
+  assert.equal(sbWin2.__sagProtoProbeState.childFrozen, false, 'Packed bundle must not freeze Object.prototype descendants');
+  const packedPl = sbWin2.__agSagPromptLibrary;
+  assert.ok(packedPl && packedPl.BUILTIN_SLASH_ITEMS);
+  assert.equal(packedPl.BUILTIN_SLASH_ITEMS[0].descEn, surrogateSample, 'Surrogate pairs must survive LZ + UTF-8 wire roundtrip');
+  assert.equal(
+    Object.isFrozen(packedPl.BUILTIN_SLASH_ITEMS[0].tags),
+    Object.isFrozen(plModReal.BUILTIN_SLASH_ITEMS[0].tags),
+    'Packed BUILTIN_SLASH_ITEMS[0].tags freeze state must match source module'
+  );
+  sbWin2.__agSag?.destroy?.();
+});
+
+test('7. Batch 1 Settings/Guard/ARIA & Split-Pane isolation regressions', () => {
+  const { doc } = createMockDom();
+  const win = { document: doc, addEventListener() {}, removeEventListener() {}, setTimeout, clearTimeout };
+  let cfg = {
+    ...coexist.DEFAULT_CONFIG,
+    modules: { ...coexist.DEFAULT_CONFIG.modules, safeAutoAccept: false, promptLibrary: false },
+  };
+  let pauseArg = null;
+  const pb = prismBridgeMod.createPrismBridgeController({
+    win,
+    doc,
+    coexist,
+    autoObserve: false,
+    getLang: () => 'en',
+    getConfig: () => cfg,
+    onUpdateConfig: (patch) => {
+      cfg = {
+        ...cfg,
+        ...patch,
+        modules: { ...cfg.modules, ...(patch.modules || {}) },
+      };
+      pb.sync();
+    },
+    onPauseAutoAccept: (val) => {
+      pauseArg = val;
+      cfg = { ...cfg, autoAcceptPaused: Boolean(val) };
+      pb.sync();
+    },
+  });
+
+  try {
+    assert.equal(pb.openDrawer('guard'), true);
+    const guardTab = doc.querySelector('[role="tab"][data-ag-sag-subtab="guard"]');
+    const guardPanel = doc.querySelector('[role="tabpanel"]');
+    assert.ok(guardTab && guardPanel);
+    assert.equal(guardTab.getAttribute('aria-controls'), guardPanel.id);
+    assert.equal(guardPanel.getAttribute('aria-labelledby'), guardTab.id);
+
+    // Clicking policy chip when safeAutoAccept is OFF must NOT silently turn safeAutoAccept ON
+    const devFlowChip = doc.querySelector('[data-ag-sag-aa-policy="dev-flow"]');
+    assert.ok(devFlowChip);
+    devFlowChip.click();
+    assert.equal(cfg.autoAcceptPolicy, 'dev-flow');
+    assert.equal(cfg.modules.safeAutoAccept, false);
+
+    // Pause button delegates to persisted handler when module is active
+    cfg = { ...cfg, modules: { ...cfg.modules, safeAutoAccept: true } };
+    pb.sync();
+    const pauseBtn = doc.querySelector('[data-ag-sag-aa-pause]');
+    assert.ok(pauseBtn);
+    pauseBtn.click();
+    assert.equal(pauseArg, true);
+    assert.equal(cfg.autoAcceptPaused, true);
+
+    // Tablist keyboard navigation: ArrowRight -> advanced, Home -> overview
+    const activeTab = doc.querySelector('[role="tab"][data-ag-sag-subtab="guard"]');
+    activeTab.dispatchEvent({ type: 'keydown', key: 'ArrowRight', preventDefault() {} });
+    assert.equal(doc.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute('data-ag-sag-subtab'), 'advanced');
+    doc.querySelector('[role="tab"][aria-selected="true"]').dispatchEvent({ type: 'keydown', key: 'Home', preventDefault() {} });
+    assert.equal(doc.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute('data-ag-sag-subtab'), 'overview');
+
+    // Search jump opens <details> ancestor when target lives inside prompt library accordion
+    const searchInp = doc.querySelector('[data-testid="ag-sag-search-input"]');
+    assert.ok(searchInp);
+    searchInp.value = 'snippet';
+    searchInp.dispatchEvent({ type: 'input', target: searchInp });
+    const jumpHit = Array.from(doc.querySelectorAll('[data-ag-sag-search-jump]')).find((b) =>
+      String(b.textContent || '').toLowerCase().includes('prompt library') || String(b.getAttribute('data-ag-sag-search-target') || '').includes('pl')
+    );
+    if (jumpHit) {
+      jumpHit.click();
+      const plDetails = doc.querySelector('[data-testid="ag-sag-adv-pl"]');
+      assert.ok(plDetails && plDetails.open === true);
+    }
+
+    // Split-pane isolation: two conversation-view panes prevent cross-pane bleed
+    const cid1 = '11111111-1111-4111-8111-111111111111';
+    const cid2 = '22222222-2222-4222-8222-222222222222';
+    const p1 = doc.createElement('div');
+    p1.setAttribute('data-testid', 'conversation-view');
+    p1.setAttribute('data-cascade-id', cid1);
+    const unlabelledBanner = doc.createElement('div');
+    unlabelledBanner.textContent = '12k / 100k tokens';
+    p1.appendChild(unlabelledBanner);
+    const p2 = doc.createElement('div');
+    p2.setAttribute('data-testid', 'conversation-view');
+    p2.setAttribute('data-cascade-id', cid2);
+    doc.body.appendChild(p1);
+    doc.body.appendChild(p2);
+    assert.equal(ctxSrc.detectCascadeId(doc, {}, p2), cid2);
+    const p2Snap = ctxSrc.sampleContextState(doc, {}, { scopeEl: p2 });
+    assert.ok(!p2Snap || p2Snap.usedTokens !== 12000);
+  } finally {
+    pb.destroy();
+  }
+});
+
+test('Batch 4: launcher blocks missing binary before graceful-quit, requestGracefulQuit checks identity, backup marks copy errors partial, and cdp-attach honors parentId/localCfg', async () => {
+  // 1. executeLaunchPlan with action=graceful-relaunch & missing executable blocks BEFORE quitting Antigravity
+  let quitInvoked = 0;
+  const tmp1 = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-sag-b4-launch-'));
+  try {
+    const missingRelaunchPlan = {
+      ok: true,
+      action: 'graceful-relaunch',
+      platform: 'linux',
+      statePath: path.join(tmp1, 'launch-state.json'),
+      processes: [{ pid: 99999, commandLine: '/usr/bin/antigravity' }],
+      executableFound: false,
+      executablePath: '/nonexistent/antigravity-bin',
+      launchSpec: { command: '/nonexistent/antigravity-bin', args: ['--remote-debugging-port=9222'] },
+    };
+    const res = await executeLaunchPlan(missingRelaunchPlan, {
+      execFileFn: async () => { quitInvoked += 1; return { stdout: '' }; },
+      killFn: () => { quitInvoked += 1; },
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'EXECUTABLE_NOT_FOUND');
+    assert.equal(quitInvoked, 0, 'Must NEVER invoke quit/SIGTERM before verifying executable exists');
+  } finally {
+    fs.rmSync(tmp1, { recursive: true, force: true });
+  }
+
+  // 2. requestGracefulQuit refuses killing mismatched process identity when commandLine is non-Antigravity
+  const mismatchedQuit = await requestGracefulQuit({
+    platform: 'linux',
+    processes: [{ pid: 12345, commandLine: '/usr/bin/node /some/other/script.mjs' }],
+    killFn: () => { throw new Error('Should not kill non-Antigravity process'); },
+  });
+  assert.equal(mismatchedQuit.ok, false);
+  assert.equal(mismatchedQuit.code, 'PROCESS_IDENTITY_MISMATCH');
+
+  // 3. createStorageBackup reports ok: false, partial: true when any real file copy fails
+  withTempDir((tmp) => {
+    const dataDir = path.join(tmp, 'ag-data');
+    const outDir = path.join(tmp, 'backup');
+    fs.mkdirSync(path.join(dataDir, 'brain'), { recursive: true });
+    fs.writeFileSync(path.join(dataDir, 'brain', 'good.json'), '{"ok":true}');
+    fs.writeFileSync(path.join(dataDir, 'brain', 'note.json'), '{"ok":false}');
+    const bakRes = createStorageBackup({
+      dataDir,
+      outDir,
+      copyFileFn: (src, dst, root, opts) => {
+        if (src.endsWith('note.json')) {
+          const e = new Error('Resource busy');
+          e.code = 'EBUSY';
+          throw e;
+        }
+        return copyFileSafeAtomic(src, dst, root, opts);
+      },
+    });
+    assert.equal(bakRes.ok, false, 'Real copy error must mark backup ok: false');
+    assert.equal(bakRes.partial, true);
+    assert.equal(bakRes.copiedFiles, 1);
+    assert.ok(Array.isArray(bakRes.copyErrors) && bakRes.copyErrors.length === 1);
+    assert.match(bakRes.copyErrors[0].reason, /copy-failed: EBUSY/);
+  });
+
+  // 4. isAntigravityHostTarget rejects targets with parentId; buildConfigPatchFromOpts passes localCfg for essential theme lock
+  assert.equal(
+    isAntigravityHostTarget(
+      { type: 'page', parentId: 'main-frame-1', url: 'app://antigravity/index.html', webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/1' },
+      { expectedPort: 9222 }
+    ),
+    false
+  );
+  const essentialLockedPatch = buildConfigPatchFromOpts(
+    { preset: 'essential' },
+    { themePreset: 'obsidian-prism', modules: { themeStudio: true } }
+  );
+  assert.equal(essentialLockedPatch.modules.themeStudio, true);
+});
+
+test('Batch 5: launcher checks PID reuse/spawn error, CDP probes loopback top-frame, novSynergy guards lock/gen, draftGuard respects host recovery, and promptQueue preserves editing & session ownership', async () => {
+  const { EventEmitter } = await import('node:events');
+
+  // 1. requestGracefulQuit rejects empty commandLine & PID startMs mismatch (PID reuse), and executeLaunchPlan captures async spawn error
+  const emptyCmdRes = await requestGracefulQuit({
+    platform: 'linux',
+    processes: [{ pid: 4444, commandLine: '' }],
+    killFn: () => { throw new Error('Should not signal process with empty commandLine'); },
+  });
+  assert.equal(emptyCmdRes.ok, false);
+  assert.equal(emptyCmdRes.code, 'PROCESS_IDENTITY_MISMATCH');
+
+  const pidReuseRes = await requestGracefulQuit({
+    platform: 'linux',
+    processes: [{ pid: 4445, commandLine: '/opt/antigravity/antigravity', startMs: 1000000 }],
+    verifyProcessesFn: async () => ({
+      ok: true,
+      byPid: new Map([[4445, { pid: 4445, commandLine: '/opt/antigravity/antigravity', startMs: 1015000 }]]),
+    }),
+    killFn: () => { throw new Error('Should not kill reused PID'); },
+  });
+  assert.equal(pidReuseRes.ok, false);
+  assert.equal(pidReuseRes.code, 'PROCESS_IDENTITY_MISMATCH');
+
+  const tmpExec = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-sag-b5-exec-'));
+  try {
+    const fakeBin = path.join(tmpExec, 'antigravity-test-bin');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const failingPlan = {
+      ok: true,
+      action: 'launch',
+      platform: process.platform,
+      statePath: path.join(tmpExec, 'launch-state.json'),
+      processes: [],
+      executableFound: true,
+      executablePath: fakeBin,
+      launchSpec: { command: fakeBin, args: ['--remote-debugging-port=9222'] },
+    };
+    const spawnFailRes = await executeLaunchPlan(failingPlan, {
+      spawnFn: () => {
+        const ee = new EventEmitter();
+        setTimeout(() => {
+          const err = new Error('ENOEXEC test');
+          err.code = 'ENOEXEC';
+          ee.emit('error', err);
+        }, 10);
+        return ee;
+      },
+    });
+    assert.equal(spawnFailRes.ok, false);
+    assert.equal(spawnFailRes.action, 'failed-spawn');
+    assert.equal(spawnFailRes.code, 'ENOEXEC');
+  } finally {
+    fs.rmSync(tmpExec, { recursive: true, force: true });
+  }
+
+  // 2. verifyLiveAntigravityHostTarget rejects local HTTP target without parentId when runtime probe reports isTop !== true
+  const spoofedSubframe = {
+    type: 'page',
+    title: 'Antigravity - Workspace',
+    url: 'http://127.0.0.1:9222/index.html',
+    webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/spoof',
+  };
+  const spoofProbeRes = await verifyLiveAntigravityHostTarget(
+    spoofedSubframe,
+    async () => ({ isTop: false, href: 'http://127.0.0.1:9222/index.html', title: 'Antigravity' }),
+    { expectedPort: 9222 }
+  );
+  assert.equal(spoofProbeRes.ok, false);
+  assert.equal(spoofProbeRes.reason, 'subframe-rejected');
+
+  // 3. novSynergy preserves last-confirmed writeLockActive on disconnect and ignores stale response superseded by push statePushGen
+  const nsDom = createMockDom();
+  const nsSent = [];
+  nsDom.win.__agSagHostBridge = (raw) => nsSent.push(JSON.parse(raw));
+  const ns = novSynergyMod.createNovSynergyController({ win: nsDom.win, autoRefresh: false });
+  try {
+    nsDom.win.__agSagBridgeReceiver.onPush({
+      event: 'nov:state',
+      state: { installed: true, version: '1.2.0', config: { preset: 'core', modules: { review: false } } },
+    });
+    const staleRefresh = ns.refresh();
+    // Push advances state before stale refresh reply returns
+    nsDom.win.__agSagBridgeReceiver.onPush({
+      event: 'nov:state',
+      state: { installed: true, version: '1.2.0', config: { preset: 'full', modules: { review: true } } },
+    });
+    nsDom.win.__agSagBridgeReceiver.onResponse({
+      reqId: nsSent[0].reqId,
+      ok: true,
+      data: { installed: true, version: '1.2.0', config: { preset: 'core', modules: { review: false } } },
+    });
+    await staleRefresh;
+    assert.equal(ns.getState().config.preset, 'full', 'Late get_state reply must not overwrite newer nov:state push');
+
+    nsDom.win.__agSagBridgeReceiver.onPush({
+      event: 'nov:feed',
+      feed: { spec: { writeLockActive: true, activeSpecId: 'spec-42' } },
+    });
+    nsDom.win.__agSagBridgeReceiver.onPush({ event: 'nov:disconnected', error: 'Connection lost' });
+    assert.equal(ns.getFeed().spec.writeLockActive, true);
+    assert.equal(ns.getFeed().stale, true);
+  } finally {
+    ns.destroy();
+  }
+
+  // 4. draftGuard resets stale history cursor when host switches back with its own populated draft (never overwrites host draft)
+  const dgDom = createMockDom();
+  const dgStorage = createMemoryStorage();
+  const CID_1 = '11111111-1111-4111-8111-111111111111';
+  const CID_2 = '22222222-2222-4222-8222-222222222222';
+  const dgConv = dgDom.makeEl('div');
+  dgConv.setAttribute('data-testid', 'conversation-view');
+  dgConv.setAttribute('data-cascade-id', CID_1);
+  const dgWrap = dgDom.makeEl('div');
+  const dgBox = dgDom.makeEl('div');
+  dgBox.setAttribute('data-testid', 'agent-input-box');
+  const dgTa = dgDom.makeEl('textarea');
+  dgTa.value = 'Draft v1';
+  dgBox.appendChild(dgTa);
+  dgWrap.appendChild(dgBox);
+  dgDom.doc.body.appendChild(dgConv);
+  dgDom.doc.body.appendChild(dgWrap);
+  const dg = draftMod.createDraftGuardController({ win: dgDom.win, doc: dgDom.doc, storage: dgStorage, enabled: true, debounceMs: 0, hydrationGraceMs: 0 });
+  try {
+    dg.flushNow();
+    dgTa.value = 'Draft v2';
+    dg.flushNow();
+    // Switch away to CID_2, then back to CID_1 where host itself restored "Host kept draft"
+    dgConv.setAttribute('data-cascade-id', CID_2);
+    dgTa.value = '';
+    dg.sync();
+    dgConv.setAttribute('data-cascade-id', CID_1);
+    dgTa.value = 'Host kept draft';
+    dg.sync();
+    assert.equal(dgTa.value, 'Host kept draft', 'Switching back with host-restored draft must not clobber composer text');
+    // Returning later without clear should not replay stale applied cursor onto restored text
+    dgConv.setAttribute('data-cascade-id', CID_2);
+    dgTa.value = '';
+    dg.sync();
+    dgConv.setAttribute('data-cascade-id', CID_1);
+    dgTa.value = 'Edited host draft';
+    dg.sync();
+    assert.equal(dgTa.value, 'Edited host draft');
+  } finally {
+    dg.destroy();
+  }
+
+  // 5. promptQueue isolates draft when switching session before Enter/Add, and preserves in-place edit input across list refresh
+  const pqDom = createMockDom();
+  const pqStorage = createMemoryStorage();
+  const pqConv = pqDom.makeEl('div');
+  pqConv.setAttribute('data-testid', 'conversation-view');
+  pqConv.setAttribute('data-cascade-id', CID_1);
+  const pqBox = pqDom.makeEl('div');
+  pqBox.setAttribute('data-testid', 'agent-input-box');
+  const pqHostTa = pqDom.makeEl('textarea');
+  pqBox.appendChild(pqHostTa);
+  pqDom.doc.body.appendChild(pqConv);
+  pqDom.doc.body.appendChild(pqBox);
+  const pq = queueMod.createPromptQueueController({ win: pqDom.win, doc: pqDom.doc, storage: pqStorage, enabled: true, autoObserve: false });
+  try {
+    pq.enqueue('Step one in A');
+    const qInput = pqDom.doc.querySelector('[data-testid="ag-sag-queue-input"]');
+    assert.ok(qInput);
+    qInput.value = 'Typed inside session A';
+    qInput.dispatchEvent({ type: 'input', target: qInput });
+
+    // Cascade switches underneath to CID_2 before UI sync completes; clicking Add must save draft back to CID_1, NOT enqueue into CID_2
+    pqConv.setAttribute('data-cascade-id', CID_2);
+    const addBtn = pqDom.doc.querySelector('[data-ag-sag-act="queue-add"]');
+    addBtn.click();
+    assert.equal(pq.getDebugState().cascadeId, CID_2);
+    assert.equal(pq.getDebugState().items.length, 0, 'Must never enqueue CID_1 input text into newly switched CID_2 queue');
+
+    // Switch back to CID_1 -> restored input preserves "Typed inside session A", and editing item keeps input element across enqueue refresh
+    pqConv.setAttribute('data-cascade-id', CID_1);
+    pq.sync();
+    const editBtn = pqDom.doc.querySelector('[data-ag-sag-act="queue-edit"]');
+    assert.ok(editBtn);
+    editBtn.click();
+    const editInp = pqDom.doc.querySelector('[data-testid="ag-sag-queue-edit-input"]');
+    assert.ok(editInp);
+    editInp.value = 'Edited live draft';
+    editInp.dispatchEvent({ type: 'input', target: editInp });
+
+    pq.enqueue('Step two appended while editing');
+    const editInpAfterRefresh = pqDom.doc.querySelector('[data-testid="ag-sag-queue-edit-input"]');
+    assert.equal(editInpAfterRefresh, editInp, 'Refreshing queue while editing must reuse existing edit input DOM node');
+    assert.equal(editInpAfterRefresh.value, 'Edited live draft');
+  } finally {
+    pq.destroy();
+  }
+});
+
+test('Batch 6: split panes with empty cascadeIds stay isolated in promptQueue, pre-disconnect fetchFeed cannot clear NOV writeLock, and stop() during live target check blocks late injection', async () => {
+  // 1. Two split panes both having empty cid stay strictly isolated on switch and submit
+  const spDom = createMockDom();
+  const spStorage = createMemoryStorage();
+  const makePane = (id) => {
+    const pane = spDom.makeEl('div');
+    pane.className = 'split-pane';
+    pane.id = id;
+    const cv = spDom.makeEl('div');
+    cv.setAttribute('data-testid', 'conversation-view');
+    const ib = spDom.makeEl('div');
+    ib.setAttribute('data-testid', 'agent-input-box');
+    const ta = spDom.makeEl('textarea');
+    ib.appendChild(ta);
+    pane.appendChild(cv);
+    pane.appendChild(ib);
+    spDom.doc.body.appendChild(pane);
+    return { pane, cv, ib, ta };
+  };
+  const paneA = makePane('pane-a');
+  const paneB = makePane('pane-b');
+  spDom.doc.activeElement = paneA.ta;
+
+  const spQueue = queueMod.createPromptQueueController({
+    win: spDom.win,
+    doc: spDom.doc,
+    storage: spStorage,
+    enabled: true,
+    autoObserve: false,
+  });
+  try {
+    spQueue.togglePanel(true);
+    const qInp = spDom.doc.querySelector('[data-testid="ag-sag-queue-input"]');
+    assert.ok(qInp);
+    qInp.value = 'Draft only for Pane A';
+    qInp.dispatchEvent({ type: 'input', target: qInp });
+
+    // Switch active focus to Pane B (both have empty cid) and sync -> Pane B must NOT see Pane A's draft
+    spDom.doc.activeElement = paneB.ta;
+    spQueue.sync();
+    assert.equal(qInp.value, '', 'Switching to Pane B with empty cid must not show Pane A pending draft');
+
+    // Switch back to Pane A -> Pane A draft returns intact; then move focus to Pane B WITHOUT syncing and click Add -> saves back to Pane A, does NOT submit into Pane B
+    spDom.doc.activeElement = paneA.ta;
+    spQueue.sync();
+    assert.equal(qInp.value, 'Draft only for Pane A');
+    spDom.doc.activeElement = paneB.ta;
+    const addBtn = spDom.doc.querySelector('[data-ag-sag-act="queue-add"]');
+    addBtn.click();
+    assert.equal(spQueue.getDebugState().items.length, 0);
+    assert.equal(qInp.value, '');
+    spDom.doc.activeElement = paneA.ta;
+    spQueue.sync();
+    assert.equal(qInp.value, 'Draft only for Pane A');
+  } finally {
+    spQueue.destroy();
+  }
+
+  // 2. Pre-disconnect in-flight fetchFeed returning later must NEVER wipe writeLockActive or stale=true
+  const nsDom = createMockDom();
+  let resolveSlowFeed;
+  const ns = novSynergyMod.createNovSynergyController({
+    win: nsDom.win,
+    autoRefresh: false,
+    novTransport: (env) => {
+      if (env.type === 'sag:nov_feed') {
+        return new Promise((r) => { resolveSlowFeed = r; });
+      }
+      return { ok: true, reqId: env.reqId, state: { installed: true, version: '1.3.0', config: { preset: 'core', modules: {} } } };
+    },
+  });
+  try {
+    nsDom.win.__agSagBridgeReceiver.onPush({
+      event: 'nov:feed',
+      feed: { spec: { writeLockActive: true, activeSpecId: 'locked-spec' } },
+    });
+    const slowFeedPromise = ns.fetchFeed();
+    nsDom.win.__agSagBridgeReceiver.onPush({ event: 'nov:disconnected', error: 'Sidecar closed' });
+    assert.equal(ns.getFeed().stale, true);
+    assert.equal(ns.getFeed().spec.writeLockActive, true);
+
+    // Pre-disconnect stale reply arrives afterwards claiming writeLockActive: false -> must be discarded!
+    resolveSlowFeed({
+      ok: true,
+      data: { feed: { spec: { writeLockActive: false, activeSpecId: null } } },
+    });
+    await slowFeedPromise;
+    assert.equal(ns.getFeed().stale, true, 'Pre-disconnect fetchFeed must not clear stale=true');
+    assert.equal(ns.getFeed().spec.writeLockActive, true, 'Pre-disconnect fetchFeed must not unlock spec writeLockActive');
+  } finally {
+    ns.destroy();
+  }
+
+  // 3. WatchDaemon stop() while blocked inside verifyLiveAntigravityHostTarget blocks subsequent bundle build/injection
+  let releaseProbe;
+  const probeGate = new Promise((r) => { releaseProbe = r; });
+  const evalCalls = [];
+  let buildCalled = 0;
+  const daemon = new SagWatchDaemon({
+    cdpPort: 9222,
+    discoverPort: () => 9222,
+    listTargets: async () => [
+      {
+        id: 'win-http',
+        type: 'page',
+        title: 'Antigravity',
+        url: 'http://127.0.0.1:9222/index.html',
+        webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/win-http',
+      },
+    ],
+    evalTarget: async (_wsUrl, expr) => {
+      evalCalls.push(String(expr));
+      if (String(expr).includes('window.top === window')) {
+        return probeGate;
+      }
+      return { ok: true, codeHash: 'hash1' };
+    },
+    buildInject: () => {
+      buildCalled += 1;
+      return { codeHash: 'hash1', expression: 'window.__injected = true' };
+    },
+    enableHostBridge: false,
+  });
+  const reconcilePromise = daemon.reconcileOnce();
+  await new Promise((r) => setTimeout(r, 20));
+  daemon.stop();
+  releaseProbe({ isTop: true, href: 'http://127.0.0.1:9222/index.html', title: 'Antigravity' });
+  const recOut = await reconcilePromise;
+  assert.equal(recOut.status, 'stopped');
+  assert.equal(buildCalled, 0, 'Must never build or inject bundle after stop() during live frame verification');
+  assert.equal(evalCalls.length, 1);
 });

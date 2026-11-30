@@ -387,3 +387,413 @@ test('4. thought-translator.js: strict opt-in, streaming guard, bilingual/transl
   assert.equal(ctrl.getDebugState().destroyed, true);
   assert.equal(coexist.DEFAULT_CONFIG.modules.thoughtTranslate, false, 'Default config keeps thoughtTranslate strictly OFF');
 });
+
+function createBatch3ThoughtDom() {
+  const matchesSingle = (el, raw) => {
+    const s = raw.trim();
+    if (!s || el.nodeType !== 1) return false;
+    let rest = s;
+    const tm = rest.match(/^[a-zA-Z0-9-]+/);
+    if (tm) { if (el.tagName !== tm[0].toUpperCase()) return false; rest = rest.slice(tm[0].length); }
+    for (const m of rest.matchAll(/\.([a-zA-Z0-9_-]+)/g)) { if (!el.classList.contains(m[1])) return false; }
+    for (const m of rest.matchAll(/\[([^\]=]+)(?:="([^"]*)")?\]/g)) {
+      if (!el.hasAttribute(m[1])) return false;
+      if (m[2] !== undefined && el.getAttribute(m[1]) !== m[2]) return false;
+    }
+    return true;
+  };
+  class Node {
+    constructor(nodeType, tagName = '', value = '') {
+      this.nodeType = nodeType;
+      this.tagName = tagName.toUpperCase();
+      this.nodeValue = value;
+      this.children = [];
+      this.childNodes = [];
+      this.parentElement = null;
+      this.attrs = new Map();
+      this.style = {};
+      this.hidden = false;
+      this.listeners = new Map();
+      this.className = '';
+      this.ownerDocument = null;
+      this.classList = {
+        contains: (c) => String(this.className || '').split(/\s+/).includes(c),
+        add: (...cs) => {
+          const s = new Set(String(this.className || '').split(/\s+/).filter(Boolean));
+          cs.forEach((c) => c && s.add(c));
+          this.className = Array.from(s).join(' ');
+        },
+        remove: (...cs) => {
+          const s = new Set(String(this.className || '').split(/\s+/).filter(Boolean));
+          cs.forEach((c) => s.delete(c));
+          this.className = Array.from(s).join(' ');
+        },
+      };
+    }
+    get textContent() { return this.nodeType === 3 ? this.nodeValue : this.childNodes.map((c) => c.textContent).join(''); }
+    set textContent(v) {
+      this.children = [];
+      this.childNodes = [];
+      if (this.nodeType === 3) { this.nodeValue = String(v ?? ''); return; }
+      if (v !== '' && v !== null && v !== undefined) {
+        const tn = new Node(3, '', String(v));
+        tn.parentElement = this;
+        this.childNodes.push(tn);
+      }
+    }
+    get firstChild() { return this.childNodes[0] || null; }
+    get nextElementSibling() {
+      if (!this.parentElement) return null;
+      const i = this.parentElement.children.indexOf(this);
+      return i >= 0 ? this.parentElement.children[i + 1] || null : null;
+    }
+    setAttribute(k, v) { this.attrs.set(k, String(v)); }
+    getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+    hasAttribute(k) { return this.attrs.has(k); }
+    removeAttribute(k) { this.attrs.delete(k); }
+    appendChild(ch) {
+      if (ch.parentElement) ch.remove();
+      ch.parentElement = this;
+      ch.ownerDocument = this.ownerDocument;
+      this.childNodes.push(ch);
+      if (ch.nodeType === 1) this.children.push(ch);
+      return ch;
+    }
+    removeChild(ch) {
+      this.childNodes = this.childNodes.filter((n) => n !== ch);
+      this.children = this.children.filter((n) => n !== ch);
+      ch.parentElement = null;
+      return ch;
+    }
+    remove() { this.parentElement?.removeChild(this); }
+    addEventListener(ev, fn) { if (!this.listeners.has(ev)) this.listeners.set(ev, []); this.listeners.get(ev).push(fn); }
+    removeEventListener() {}
+    matches(sel) { return String(sel || '').split(',').some((p) => matchesSingle(this, p)); }
+    closest(sel) { let c = this; while (c && c.nodeType === 1) { if (c.matches(sel)) return c; c = c.parentElement; } return null; }
+    querySelectorAll(sel) {
+      const out = [];
+      const w = (n) => { for (const c of n.children) { if (c.matches(sel)) out.push(c); w(c); } };
+      w(this);
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  }
+  const doc = new Node(9, '#document');
+  doc.activeElement = null;
+  doc.documentElement = new Node(1, 'html');
+  doc.head = new Node(1, 'head');
+  doc.body = new Node(1, 'body');
+  doc.documentElement.appendChild(doc.head);
+  doc.documentElement.appendChild(doc.body);
+  doc.appendChild(doc.documentElement);
+  doc.createElement = (t) => { const e = new Node(1, t); e.ownerDocument = doc; return e; };
+  doc.createTextNode = (v) => new Node(3, '', String(v ?? ''));
+  const conv = doc.createElement('div');
+  conv.setAttribute('data-testid', 'conversation-view');
+  conv.setAttribute('data-cascade-id', '77777777-2222-4333-8444-555555555555');
+  const card = doc.createElement('div');
+  const triggerBtn = doc.createElement('button');
+  triggerBtn.setAttribute('data-testid', 'thinking-collapsible-trigger');
+  triggerBtn.textContent = 'Réflexion...';
+  const panel = doc.createElement('div');
+  const origP = doc.createElement('p');
+  origP.textContent = 'Analyzing memory leak and stale observer cleanup.';
+  panel.appendChild(origP);
+  card.appendChild(triggerBtn);
+  card.appendChild(panel);
+  conv.appendChild(card);
+  doc.body.appendChild(conv);
+  return { doc, panel, triggerBtn };
+}
+
+test('Batch 3: thoughtTranslator supports multi-locale streaming cues, preserves button focus across stream chunks, renders localized error bodies, and protects batch epoch + 35s timeout', async () => {
+  const { doc, panel, triggerBtn } = createBatch3ThoughtDom();
+  let reqIdx = 0;
+  let failNext = false;
+  let resolveBatch = null;
+  const ctrl = thoughtMod.createThoughtTranslatorController({
+    win: {},
+    doc,
+    coexist,
+    enabled: true,
+    engine: 'openai',
+    targetLang: 'zh-CN',
+    triggerMode: 'auto',
+    viewMode: 'bilingual',
+    translateTitles: true,
+    autoObserve: false,
+    onRequestTranslate: (req) => {
+      reqIdx += 1;
+      if (failNext) return Promise.resolve({ ok: false, error: 'HTTP 429 rate limit' });
+      return Promise.resolve({ ok: true, data: { translated: `译文#${reqIdx}`, engine: 'openai' } });
+    },
+    onRequestBatchTitles: () => new Promise((r) => { resolveBatch = r; }),
+  });
+
+  // 1. French streaming cue ("Réflexion...") stays gated until completion duration ("Réflexion pendant 5s")
+  triggerBtn.textContent = 'Réflexion...';
+  ctrl.scanNow();
+  assert.equal(reqIdx, 0, 'Must hold auto-translation while French streaming marker is active');
+  triggerBtn.textContent = 'Réflexion pendant 5s';
+  ctrl.scanNow();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(reqIdx, 1);
+
+  // 2. Preserves toggle button instance & focus during streaming chunks
+  let releasePending;
+  const ctrl2 = thoughtMod.createThoughtTranslatorController({
+    win: {},
+    doc,
+    coexist,
+    enabled: true,
+    engine: 'openai',
+    targetLang: 'zh-CN',
+    triggerMode: 'manual',
+    autoObserve: false,
+    onRequestTranslate: (req) => new Promise((r) => {
+      ctrl2._lastReqId = req.requestId;
+      releasePending = r;
+    }),
+  });
+  const p2 = doc.createElement('div');
+  doc.querySelector('[data-testid="conversation-view"]').appendChild(p2);
+  p2.textContent = 'Step by step investigation of authentication tokens.';
+  const pendingPromise = ctrl2.translatePanel(p2, { force: true });
+  const toggleBtnBefore = p2.querySelector('[data-testid="ag-sag-thought-toggle"]');
+  assert.ok(toggleBtnBefore);
+  doc.activeElement = toggleBtnBefore;
+  assert.equal(ctrl2.applyStreamChunk(ctrl2._lastReqId, '正在流式增量翻译'), true);
+  assert.equal(p2.querySelector('[data-testid="ag-sag-thought-toggle"]'), toggleBtnBefore, 'Must reuse exact toggle button node');
+  assert.equal(doc.activeElement, toggleBtnBefore, 'Must keep button focus during stream chunks');
+  releasePending({ ok: false, error: '401 Unauthorized' });
+  await pendingPromise;
+  const errBody = p2.querySelector('[data-testid="ag-sag-thought-body"]');
+  assert.equal(errBody.getAttribute('data-error-kind'), 'auth');
+  assert.ok(errBody.textContent.includes('401'), 'Error body must display localized diagnostic message');
+
+  // 3. Batch titles epoch guard: switching locale/disabling discards in-flight batch response
+  const sideRow = doc.createElement('div');
+  sideRow.setAttribute('data-testid', 'conversation-row-sidebar');
+  const titleSpan = doc.createElement('span');
+  titleSpan.textContent = 'Investigate memory pressure';
+  sideRow.appendChild(titleSpan);
+  doc.body.appendChild(sideRow);
+  ctrl.scanNow();
+  assert.ok(typeof resolveBatch === 'function');
+  ctrl.configure({ enabled: false });
+  resolveBatch({ ok: true, data: { translations: [{ id: '0', translated: '不应该写入的过期标题' }] } });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(titleSpan.textContent, 'Investigate memory pressure');
+
+  // 4. index.js passes >= 30s timeout to novSynergy for translator calls (decoupled from 4s bridge timeout)
+  const seenTimeouts = [];
+  const coreMod = require('../packages/core/index.js');
+  const origSetTimeout = globalThis.setTimeout;
+  const freshPanel = doc.createElement('div');
+  freshPanel.textContent = 'Investigating bridge timeout decoupling behavior in worker.';
+  doc.querySelector('[data-testid="conversation-view"]').appendChild(freshPanel);
+  const sag = coreMod.mountSag({
+    win: { document: doc },
+    doc,
+    storage: { getItem: () => null, setItem() {}, removeItem() {} },
+    config: { modules: { thoughtTranslate: true, hostI18n: false } },
+    novAutoRefresh: false,
+    novTransport: (env) => ({ ok: true, reqId: env.reqId, data: { translated: 'OK' } }),
+    autoPoll: false,
+    autoObserve: false,
+    bindVaultShortcut: false,
+  });
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    seenTimeouts.push(ms);
+    return origSetTimeout(fn, ms, ...args);
+  };
+  try {
+    await sag.thoughtTranslator.translatePanel(freshPanel, { force: true });
+    assert.ok(seenTimeouts.some((ms) => Number(ms) >= 30000), `Expected translator timeout >= 30000ms, got ${JSON.stringify(seenTimeouts)}`);
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+    sag.destroy();
+  }
+  ctrl.destroy();
+  ctrl2.destroy();
+});
+
+test('Batch 4: TranslatorService unbinds apiKey on baseUrl/engine change, blocks custom proxy direct fallback, and aborts active requests on close()', async () => {
+  const tmp = makeTempDir('agy-sag-b4-tr-');
+  try {
+    const secretsFile = path.join(tmp, 'translator-secrets.json');
+    const svc = new TranslatorService({ explicitPath: secretsFile });
+
+    // 1. saveProvider unbinds apiKey when baseUrl origin changes without a new key
+    svc.saveProvider({ engine: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-old-openai-key-1234' });
+    assert.equal(svc.getStatus().providers.openai.hasKey, true);
+    svc.saveProvider({ engine: 'openai', baseUrl: 'https://proxy.example.com/v1' });
+    assert.equal(svc.getStatus().providers.openai.hasKey, false, 'Changing OpenAI baseUrl origin must clear old apiKey');
+
+    // 2. saveProfile unbinds inherited apiKey when engine or baseUrl origin changes
+    const pSave = svc.saveProfile({ id: 'p1', name: 'Work', engine: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-prof-key-8899' });
+    assert.equal(pSave.ok, true);
+    const pMoved = svc.saveProfile({ id: 'p1', name: 'Work', engine: 'openai', baseUrl: 'https://alt.example.org/v1', model: 'gpt-4o-mini' });
+    assert.equal(pMoved.ok, true);
+    assert.equal(pMoved.data.profile.hasKey, false, 'Changing profile baseUrl origin must clear old apiKey');
+
+    // 3. Custom proxyMode without valid customProxyUrl must fail explicitly (no direct bypass)
+    const fetchCalled = [];
+    const svcNoBypass = new TranslatorService({
+      explicitPath: secretsFile,
+      env: {},
+    });
+    // Override hasCustomFetch=false proxyMode check via direct saveProvider
+    svcNoBypass.saveProvider({ proxyMode: 'custom', customProxyUrl: '' });
+    svcNoBypass.fetchFn = async (url) => { fetchCalled.push(url); return makeFakeResponse([[['should not happen', 'src']]]); };
+    svcNoBypass.hasCustomFetch = false;
+    const customFail = await svcNoBypass.translate({ engine: 'mt', targetLang: 'zh-CN', text: 'Hello world', force: true });
+    assert.equal(customFail.ok, false);
+    assert.match(String(customFail.error || ''), /custom\s*proxy|proxyUrl/i);
+    assert.equal(fetchCalled.length, 0, 'Custom proxy mode missing customProxyUrl must NEVER fall back to direct fetch');
+
+    // 4. close() aborts in-flight fetch signals and rejects new translate calls
+    let seenSignal = null;
+    const svcClose = new TranslatorService({
+      explicitPath: secretsFile,
+      fetchFn: (_url, init) => new Promise((_resolve, reject) => {
+        seenSignal = init?.signal || null;
+        if (seenSignal) {
+          seenSignal.addEventListener('abort', () => reject(seenSignal.reason || new Error('aborted')), { once: true });
+        }
+      }),
+    });
+    const pending = svcClose.translate({ engine: 'mt', targetLang: 'zh-CN', text: 'Inflight cancel check', force: true });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.ok(seenSignal && !seenSignal.aborted);
+    svcClose.close();
+    assert.equal(seenSignal.aborted, true, 'close() must abort active fetch AbortController');
+    const abortedRes = await pending;
+    assert.equal(abortedRes.ok, false);
+    const afterCloseRes = await svcClose.translate({ engine: 'mt', targetLang: 'zh-CN', text: 'After close' });
+    assert.equal(afterCloseRes.ok, false);
+    assert.match(String(afterCloseRes.error || ''), /closed/i);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Batch 5: TranslatorService HTTPS proxy uses CONNECT tunnel exclusively, custom proxy resists NO_PROXY, invalid old baseUrl drops apiKey, batch aborts on close, and WatchDaemon recreates service on restart', async () => {
+  const http = await import('node:http');
+  const net = await import('node:net');
+  const { resolveProxyForUrl, requestViaHttpProxy } = await import('../cli/translator-service.mjs');
+
+  const tmp = makeTempDir('agy-sag-b5-tr-');
+  try {
+    // 1. custom proxyMode ignores NO_PROXY=* for external domains while keeping loopback direct
+    assert.equal(
+      resolveProxyForUrl('https://api.openai.com/v1/chat/completions', {
+        proxyMode: 'custom',
+        customProxyUrl: 'http://127.0.0.1:7890',
+        env: { NO_PROXY: '*' },
+      }),
+      'http://127.0.0.1:7890'
+    );
+    assert.equal(
+      resolveProxyForUrl('http://127.0.0.1:11434/v1/chat/completions', {
+        proxyMode: 'custom',
+        customProxyUrl: 'http://127.0.0.1:7890',
+        env: { NO_PROXY: '*' },
+      }),
+      null
+    );
+
+    // 2. HTTPS requestViaHttpProxy uses CONNECT through proxy server and fails over CONNECT instead of falling back direct
+    const connectTargets = [];
+    const proxySrv = http.createServer((_req, res) => {
+      res.writeHead(405);
+      res.end();
+    });
+    proxySrv.on('connect', (req, clientSocket) => {
+      connectTargets.push(req.url);
+      // Verify CONNECT attempt arrived at proxy and fail closed cleanly inside tunnel without touching upstream internet
+      clientSocket.write('HTTP/1.1 502 TunnelBlockedTest\r\n\r\n');
+      clientSocket.destroy();
+    });
+    await new Promise((resolve) => proxySrv.listen(0, '127.0.0.1', resolve));
+    const proxyPort = proxySrv.address().port;
+    try {
+      await assert.rejects(
+        requestViaHttpProxy(
+          'https://api.openai.com/v1/models',
+          { method: 'GET', headers: {} },
+          { proxyUrl: `http://127.0.0.1:${proxyPort}`, timeoutMs: 2000 }
+        ),
+        /HTTP CONNECT tunnel failed|502/i
+      );
+      assert.deepEqual(connectTargets, ['api.openai.com:443']);
+    } finally {
+      proxySrv.close();
+    }
+
+    // 3. Invalid corrupted stored baseUrl changing to valid baseUrl clears legacy apiKey
+    const secPath = path.join(tmp, 'corrupt-url-secrets.json');
+    fs.writeFileSync(
+      secPath,
+      JSON.stringify({
+        providers: {
+          openai: {
+            baseUrl: '://broken-old-url',
+            model: 'gpt-4o-mini',
+            apiKey: 'sk-legacy-should-clear-999',
+          },
+        },
+      }),
+      { mode: 0o600 }
+    );
+    const svcUrlFix = new TranslatorService({ explicitPath: secPath });
+    assert.equal(svcUrlFix.getStatus().providers.openai.hasKey, true);
+    svcUrlFix.saveProvider({ engine: 'openai', baseUrl: 'https://new.example.com/v1' });
+    assert.equal(svcUrlFix.getStatus().providers.openai.hasKey, false, 'Moving away from unparseable legacy baseUrl must clear old apiKey');
+
+    // 4. translateBatchTitles returns ok: false when aborted via close() mid-batch
+    let holdAbortReject;
+    const svcBatchClose = new TranslatorService({
+      explicitPath: path.join(tmp, 'batch-close.json'),
+      fetchFn: (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal.reason || new Error('Aborted')), { once: true });
+          holdAbortReject = () => reject(new Error('Aborted'));
+        }),
+    });
+    const batchPromise = svcBatchClose.translateBatchTitles({
+      engine: 'mt',
+      targetLang: 'zh-CN',
+      items: [
+        { id: 't1', text: 'Investigate socket leak' },
+        { id: 't2', text: 'Optimize bundle parser' },
+      ],
+      force: true,
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    svcBatchClose.close();
+    const batchRes = await batchPromise;
+    assert.equal(batchRes.ok, false, 'Aborted translateBatchTitles on close() must return ok: false');
+    assert.match(String(batchRes.error || ''), /closed|abort/i);
+
+    // 5. SagWatchDaemon stop() closes TranslatorService, and subsequent start() recreates a live instance
+    const daemon = new SagWatchDaemon({
+      cdpPort: 9999,
+      discoverFn: async () => [],
+      hostDir: tmp,
+      secretsPath: path.join(tmp, 'daemon-secrets.json'),
+    });
+    const firstSvc = daemon.translatorService;
+    daemon.stop();
+    assert.equal(firstSvc._closed, true);
+    await daemon.start();
+    try {
+      assert.notEqual(daemon.translatorService, firstSvc);
+      assert.equal(daemon.translatorService._closed, false);
+    } finally {
+      daemon.stop();
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

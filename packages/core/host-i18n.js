@@ -88,7 +88,7 @@
 
   const INPUT_CONTENT_SKIP_TAGS = new Set(['TEXTAREA', 'INPUT']);
 
-  const HARD_SKIP_CLASSES = [
+  const HARD_SKIP_CLASSES = Object.freeze([
     'monaco-editor',
     'monaco-diff-editor',
     'xterm',
@@ -99,7 +99,7 @@
     'math',
     'math-inline',
     'math-display',
-  ];
+  ]);
 
   const HARD_SKIP_TESTIDS = new Set([
     'user-message-bubble',
@@ -967,6 +967,45 @@
       syncHostMarkers(false);
     }
 
+    function restoreSubtree(rootEl) {
+      if (!rootEl) return;
+      const prevApplying = isApplying;
+      isApplying = true;
+      try {
+        const stack = [rootEl];
+        while (stack.length > 0) {
+          const cur = stack.pop();
+          if (!cur) continue;
+          if (cur.nodeType === 3) {
+            const rec = textRecords.get(cur);
+            if (rec) {
+              try {
+                if (cur.nodeValue === rec.translated) cur.nodeValue = rec.orig;
+              } catch {}
+              untrackTextNode(cur);
+            }
+            continue;
+          }
+          if (cur.nodeType === 1) {
+            const attrMap = attrRecords.get(cur);
+            if (attrMap) {
+              for (const [attr, rec] of attrMap.entries()) {
+                try {
+                  if (cur.getAttribute?.(attr) === rec.translated) cur.setAttribute?.(attr, rec.orig);
+                } catch {}
+              }
+              untrackAttrNode(cur);
+            }
+            if (cur.shadowRoot) stack.push(cur.shadowRoot);
+          }
+          const ch = getChildList(cur);
+          for (let i = 0; i < ch.length; i += 1) stack.push(ch[i]);
+        }
+      } finally {
+        isApplying = prevApplying;
+      }
+    }
+
     function processTextNode(node) {
       if (!node || node.nodeType !== 3 || node.isConnected === false) return;
       if (exemptNodes.has(node)) return;
@@ -1082,7 +1121,7 @@
           subtree: true,
           characterData: true,
           attributes: true,
-          attributeFilter: ATTR_WHITELIST,
+          attributeFilter: [...ATTR_WHITELIST, 'translate', 'data-no-translate'],
         });
         observedRoots.add(rootNode);
         if (rootNode.host && rootNode.host.nodeType === 1) {
@@ -1401,11 +1440,25 @@
           if (hasSkippedAncestor(rec.target, true)) continue;
           if (enqueuePendingNode(rec.target)) queued = true;
         } else if (rec.type === 'attributes' && rec.target) {
+          if (rec.attributeName === 'translate' || rec.attributeName === 'data-no-translate') {
+            if (isHardSkipAllElement(rec.target) || hasSkippedAncestor(rec.target, false)) {
+              restoreSubtree(rec.target);
+            } else if (!hasEditableAncestor(rec.target) && enqueuePendingNode(rec.target)) {
+              queued = true;
+            }
+            continue;
+          }
+          if (rec.target.shadowRoot && !observedRoots.has(rec.target.shadowRoot) && !isShadowHostSkipped(rec.target)) {
+            if (enqueuePendingNode(rec.target)) queued = true;
+          }
           if (hasSkippedAncestor(rec.target, false) || hasEditableAncestor(rec.target)) continue;
           if (enqueuePendingNode(rec.target)) queued = true;
         } else if (rec.type === 'childList') {
           if (shadowObservers.length > 0 && rec.removedNodes && rec.removedNodes.length > 0) {
             pruneDetachedShadowObservers();
+          }
+          if (rec.target?.shadowRoot && !observedRoots.has(rec.target.shadowRoot) && !isShadowHostSkipped(rec.target)) {
+            if (enqueuePendingNode(rec.target)) queued = true;
           }
           if (rec.target && (hasSkippedAncestor(rec.target, false) || hasEditableAncestor(rec.target))) continue;
           const added = rec.addedNodes;
@@ -1560,10 +1613,13 @@
 
     function setLocale(nextLocale) {
       if (destroyed) return currentLocale;
+      const resolved = resolveLocaleConfig(nextLocale);
+      if (resolved.configured === configuredLocale && resolved.resolved === currentLocale) {
+        return currentLocale;
+      }
       cancelScheduledFlush();
       clearPendingQueue();
       resetConflictExemption();
-      const resolved = resolveLocaleConfig(nextLocale);
       configuredLocale = resolved.configured;
       currentLocale = resolved.resolved;
       compileActivePack();
@@ -1582,6 +1638,7 @@
     function setEnabled(nextEnabled) {
       if (destroyed) return enabled;
       const flag = Boolean(nextEnabled);
+      if (flag === enabled) return enabled;
       enabled = flag;
       if (!enabled) {
         stopObservers();
@@ -1601,7 +1658,9 @@
 
     function setConflictPolicy(nextPolicy) {
       if (destroyed) return conflictPolicy;
-      conflictPolicy = nextPolicy === 'takeover' ? 'takeover' : 'yield';
+      const normalized = nextPolicy === 'takeover' ? 'takeover' : 'yield';
+      if (normalized === conflictPolicy) return conflictPolicy;
+      conflictPolicy = normalized;
       if (enabled && currentLocale !== 'en') {
         scanNow();
       } else {

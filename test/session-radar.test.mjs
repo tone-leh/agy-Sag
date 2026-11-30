@@ -274,3 +274,58 @@ test('SessionRadar Phase 5: WebAudio chime & local TTS fire only when blurred, r
   assert.equal(radar.playSynthesizedChime({}, 'completed'), false);
   assert.equal(radar.speakLocalAlert({}, 'hello', 'en'), false);
 });
+
+test('Batch 3: sessionRadar runs blurred background transition poll without mutating DOM and gates notifyStall when disabled', async () => {
+  const sidebar = makeNode('div');
+  sidebar.setAttribute('data-testid', 'conversation-list-sidebar');
+  const row = makeNode('div');
+  row.setAttribute('data-testid', 'conversation-row-sidebar');
+  row.setAttribute('data-cascade-id', 'r-bg-1');
+  row.setAttribute('data-status', 'running');
+  row.textContent = 'Running build';
+  sidebar.appendChild(row);
+
+  const doc = {
+    hidden: false,
+    documentElement: makeNode('html'),
+    body: makeNode('body'),
+    createElement: makeNode,
+    querySelector: (s) => (s === '[data-testid="conversation-list-sidebar"]' ? sidebar : null),
+    querySelectorAll: () => [],
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  doc.body.appendChild(sidebar);
+
+  const notifs = [];
+  const winListeners = new Map();
+  const ctl = radar.createSessionRadarController({
+    win: {
+      addEventListener: (ev, fn) => { if (!winListeners.has(ev)) winListeners.set(ev, []); winListeners.get(ev).push(fn); },
+      removeEventListener() {},
+    },
+    doc,
+    enabled: true,
+    notifyMode: 'all',
+    backgroundPollMs: 35,
+    onNotify: (ev) => notifs.push(ev),
+  });
+
+  try {
+    // Switch window to blurred & advance row status to awaiting_decision -> background timer fires notification without filtering sidebar
+    doc.hidden = true;
+    for (const fn of winListeners.get('blur') || []) fn();
+    row.setAttribute('data-status', 'awaiting_decision');
+    await new Promise((r) => setTimeout(r, 90));
+    assert.equal(notifs.length, 1, 'Blurred background timer must notify awaiting_decision');
+    assert.equal(notifs[0].type, 'awaiting_decision');
+    assert.equal(row.getAttribute('data-ag-sg-radar-hidden'), null, 'Background poll must not alter sidebar DOM attributes');
+
+    // Disabling must reject notifyStall and notifyCompactThreshold
+    ctl.setEnabled(false);
+    assert.equal(ctl.notifyStall({ cascadeId: 'r-bg-1', stalledForSec: 120 }), false);
+    assert.equal(ctl.notifyCompactThreshold({ pct: 90, cascadeId: 'r-bg-1' }), false);
+  } finally {
+    ctl.destroy();
+  }
+});

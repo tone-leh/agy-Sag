@@ -1485,3 +1485,109 @@ test('14. [L-3] serializeInlineJson handles undefined safely and escapes U+2028/
   assert.equal(captured, null);
   sess.close();
 });
+
+test('Batch 4: readNovState & applyNovCommand fail-closed on malformed config.json and preserve unknown fields on update', async () => {
+  await withTempDirAsync('agy-nov-b4-', async (tmp) => {
+    const homeDir = path.join(tmp, 'home');
+    const novDataDir = path.join(tmp, 'nov-data');
+    fs.mkdirSync(novDataDir, { recursive: true });
+    const cfgPath = path.join(novDataDir, 'config.json');
+    const opts = { homeDir, env: {}, explicitDataDir: novDataDir };
+
+    // 1. Malformed JSON config is flagged configCorrupt=true and applyNovCommand refuses to overwrite
+    fs.writeFileSync(cfgPath, '{ corrupt_json ::: ', 'utf8');
+    const stCorrupt = readNovState(opts);
+    assert.equal(stCorrupt.configCorrupt, true);
+    assert.ok(stCorrupt.configError);
+    const writeErr = applyNovCommand({ action: 'set_module', moduleId: 'turbo', enabled: true }, opts);
+    assert.equal(writeErr.ok, false);
+    assert.match(writeErr.error, /malformed/i);
+    assert.equal(fs.readFileSync(cfgPath, 'utf8'), '{ corrupt_json ::: ', 'Malformed config.json must stay untouched on disk');
+
+    // 2. Valid JSON with unknown top-level and module keys is preserved intact after atomic write
+    fs.writeFileSync(
+      cfgPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        preset: 'core',
+        locale: 'auto',
+        customFlag: 'keep-me-intact',
+        modules: { review: true, guard: true, xray: true, futureExperimentalMod: true },
+      }),
+      'utf8'
+    );
+    const okSet = applyNovCommand({ action: 'set_module', moduleId: 'turbo', enabled: true }, opts);
+    assert.equal(okSet.ok, true);
+    const savedOnDisk = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    assert.equal(savedOnDisk.customFlag, 'keep-me-intact', 'Unknown top-level keys must be preserved');
+    assert.equal(savedOnDisk.modules.futureExperimentalMod, true, 'Unknown module flags must be preserved');
+    assert.equal(savedOnDisk.modules.turbo, true);
+  });
+});
+
+test('Batch 5: nov-bridge validates nested config structures, blocks deep __proto__, and guards against concurrent write lock / signature drift', async () => {
+  await withTempDirAsync('agy-nov-b5-', async (tmp) => {
+    const homeDir = path.join(tmp, 'home');
+    const novDataDir = path.join(tmp, 'nov-data');
+    fs.mkdirSync(novDataDir, { recursive: true });
+    const cfgPath = path.join(novDataDir, 'config.json');
+    const opts = { homeDir, env: {}, explicitDataDir: novDataDir };
+
+    // 1. Structural corruption (modules as Array instead of plain Object) fails readNovState & applyNovCommand
+    fs.writeFileSync(cfgPath, JSON.stringify({ schemaVersion: 1, preset: 'core', modules: [] }), 'utf8');
+    const stArr = readNovState(opts);
+    assert.equal(stArr.configCorrupt, true);
+    assert.match(String(stArr.configError || ''), /modules/i);
+    const rejArr = applyNovCommand({ action: 'set_module', moduleId: 'turbo', enabled: true }, opts);
+    assert.equal(rejArr.ok, false);
+    assert.equal(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).modules.length, 0);
+
+    // 2. Deep forbidden keys (__proto__) inside existing config modules are rejected before writeback
+    fs.writeFileSync(
+      cfgPath,
+      '{"schemaVersion":1,"preset":"core","modules":{"review":true,"nested":{"__proto__":{"polluted":true}}}}',
+      'utf8'
+    );
+    const deepRes = applyNovCommand({ action: 'set_module', moduleId: 'turbo', enabled: true }, opts);
+    assert.equal(deepRes.ok, false);
+    assert.match(String(deepRes.error || ''), /__proto__|forbidden/i);
+
+    // 3. Valid config protected by .lock file rejects concurrent blind write without overwriting disk
+    const validRaw = JSON.stringify({ schemaVersion: 1, preset: 'core', modules: { review: true, turbo: false } });
+    fs.writeFileSync(cfgPath, validRaw, 'utf8');
+    const lockPath = `${cfgPath}.lock`;
+    fs.writeFileSync(lockPath, 'held-by-peer', { flag: 'wx', mode: 0o600 });
+    try {
+      const lockErr = applyNovCommand({ action: 'set_module', moduleId: 'turbo', enabled: true }, opts);
+      assert.equal(lockErr.ok, false);
+      assert.match(String(lockErr.error || ''), /Concurrent agy-NOV config write in progress/i);
+      assert.equal(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).modules.turbo, false);
+    } finally {
+      try { fs.unlinkSync(lockPath); } catch {}
+    }
+
+    // 4. Stale lock held by live PID is refused; stale lock held by confirmed-dead PID (ESRCH) is safely reclaimed
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: process.pid, owner: 'agy-nov', createdAt: new Date().toISOString() }),
+      { flag: 'wx', mode: 0o600 }
+    );
+    try {
+      const liveLockErr = applyNovCommand({ action: 'set_module', moduleId: 'turbo', enabled: true }, opts);
+      assert.equal(liveLockErr.ok, false);
+      assert.match(String(liveLockErr.error || ''), /Concurrent agy-NOV config write in progress/i);
+    } finally {
+      try { fs.unlinkSync(lockPath); } catch {}
+    }
+
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: 99999999, owner: 'agy-sag', createdAt: new Date(0).toISOString() }),
+      { flag: 'wx', mode: 0o600 }
+    );
+    const deadReclaimed = applyNovCommand({ action: 'set_module', moduleId: 'turbo', enabled: true }, opts);
+    assert.equal(deadReclaimed.ok, true, 'Lock owned by strictly confirmed dead PID (ESRCH) must be reclaimed');
+    assert.equal(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).modules.turbo, true);
+    assert.equal(fs.existsSync(lockPath), false, 'Lock file must be removed after dead-lock recovery commit');
+  });
+});

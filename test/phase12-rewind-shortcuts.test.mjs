@@ -214,6 +214,9 @@ test('Phase 12: prismBridge mounts native Settings nav anchor & dynamic Ctrl/Cmd
     assert.equal(pb.isShortcutSheetOpen(), true);
     const modal = doc.querySelector('[data-testid="ag-sag-shortcuts-modal"]');
     assert.ok(modal);
+    assert.ok(modal.className.includes('ag-sag-shortcuts-modal'));
+    assert.equal(modal.getAttribute('aria-modal'), 'true');
+    assert.ok(modal.getAttribute('aria-labelledby'));
     assert.ok(modal.textContent.includes('Ctrl/Cmd + Alt + P'), 'Active promptLibrary shortcut must appear');
     assert.ok(modal.textContent.includes('Alt + F'), 'Active readingNav shortcut must appear');
     assert.ok(!modal.textContent.includes('Ctrl/Cmd + Shift + B'), 'Disabled outlineBookmarks shortcut must be omitted');

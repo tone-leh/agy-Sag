@@ -90,12 +90,9 @@ export function mergeMigratedConfigPatch(cliPatch = {}, localCfg = null) {
   const merged = { ...base, ...cli };
   if (base.modules || cli.modules) {
     const mergedMods = { ...(base.modules || {}), ...(cli.modules || {}) };
-    // Preserve explicit user-migrated opt-in modules (e.g. thoughtTranslate / themeStudio) when a preset defaults them to false
+    // Preserve explicit user-migrated thoughtTranslate opt-in when an auto preset defaults it to false
     if (base.modules?.thoughtTranslate === true && mergedMods.thoughtTranslate === false) {
       mergedMods.thoughtTranslate = true;
-    }
-    if (base.modules?.themeStudio === true && mergedMods.themeStudio === false) {
-      mergedMods.themeStudio = true;
     }
     merged.modules = mergedMods;
   }
@@ -118,10 +115,10 @@ export function validateHostLang(raw, flagText = `--lang=${raw}`) {
   return val;
 }
 
-export function buildConfigPatchFromOpts(opts = {}) {
+export function buildConfigPatchFromOpts(opts = {}, localCfg = null) {
   const cfgPatch = {};
   if (opts.preset) {
-    const presetPatch = coexist.resolvePresetPatch?.(opts.preset);
+    const presetPatch = coexist.resolvePresetPatch?.(opts.preset, localCfg);
     if (presetPatch) {
       Object.assign(cfgPatch, presetPatch);
       if (presetPatch.modules) cfgPatch.modules = { ...presetPatch.modules };
@@ -365,7 +362,7 @@ export function isAntigravityHostTarget(target, opts = null) {
     opts && typeof opts === 'object' && Number.isInteger(opts.expectedPort) && opts.expectedPort > 0
       ? opts.expectedPort
       : null;
-  if (!target || target.type !== 'page' || !isLoopbackWsUrl(target.webSocketDebuggerUrl, expectedPort)) return false;
+  if (!target || target.type !== 'page' || target.parentId || !isLoopbackWsUrl(target.webSocketDebuggerUrl, expectedPort)) return false;
   const url = String(target.url || '').toLowerCase();
   const title = String(target.title || '');
   if (/^(?:devtools|chrome|chrome-extension|data|blob|plugin):/.test(url)) return false;
@@ -395,6 +392,29 @@ export function isAntigravitySwarmTarget(target, opts = null) {
 export function selectSwarmTargets(targets, opts = null) {
   if (!Array.isArray(targets)) return [];
   return targets.filter((t) => isAntigravitySwarmTarget(t, opts));
+}
+
+const LIVE_MAIN_FRAME_PROBE_EXPR =
+  '(() => ({ isTop: typeof window !== "undefined" && window.top === window, href: String(typeof location !== "undefined" ? location.href : ""), title: String(typeof document !== "undefined" ? document.title : "") }))()';
+
+export async function verifyLiveAntigravityHostTarget(target, evalFn, opts = null) {
+  if (!isAntigravityHostTarget(target, opts)) {
+    return { ok: false, reason: 'target-not-host' };
+  }
+  const url = String(target?.url || '').trim();
+  // Local HTTP(S) targets without reliable parentId metadata must re-verify authoritative top-frame & current URL before injection
+  if (/^https?:\/\//i.test(url)) {
+    const probe = await evalFn(target.webSocketDebuggerUrl, LIVE_MAIN_FRAME_PROBE_EXPR);
+    if (!probe || probe.isTop !== true) {
+      return { ok: false, reason: 'subframe-rejected' };
+    }
+    const liveHref = String(probe.href || '').trim();
+    const liveTitle = String(probe.title || target.title || '');
+    if (!isAntigravityHostUrl(liveHref) || (/^https?:\/\//i.test(liveHref) && !/antigravity/i.test(liveTitle))) {
+      return { ok: false, reason: 'live-url-mismatch' };
+    }
+  }
+  return { ok: true };
 }
 
 function formatCdpExceptionDetails(exceptionDetails) {
@@ -497,11 +517,11 @@ export async function runCdpAttachCli(argv = process.argv.slice(2), deps = {}) {
   const targets = await listFn(port);
   const hostPages = (Array.isArray(targets) ? targets : []).filter((t) => isAntigravityHostTarget(t, { expectedPort: port }));
 
-  const rawCliPatch = buildConfigPatchFromOpts(opts);
   const isMockedCall = Boolean(deps.discoverPort || deps.listTargets || deps.evalTarget);
   const shouldLoadLocal =
     deps.loadLocalConfig === true || (deps.loadLocalConfig !== false && !isMockedCall);
   const localCfg = shouldLoadLocal ? readLocalSagConfig({ explicitPath: deps.localConfigPath || null }) : null;
+  const rawCliPatch = buildConfigPatchFromOpts(opts, localCfg);
   const cfgPatch = mergeMigratedConfigPatch(rawCliPatch, localCfg);
 
   if (opts.dryRun) {
@@ -544,6 +564,12 @@ export async function runCdpAttachCli(argv = process.argv.slice(2), deps = {}) {
   let failedCount = 0;
   for (const page of hostPages) {
     try {
+      const liveCheck = await verifyLiveAntigravityHostTarget(page, evalFn, { expectedPort: port });
+      if (!liveCheck.ok) {
+        failedCount += 1;
+        results.push({ title: page.title, ok: false, error: `Refused target (${liveCheck.reason})`, result: null });
+        continue;
+      }
       const res = await evalFn(page.webSocketDebuggerUrl, expr);
       const targetFailed =
         (opts.action === 'attach' || opts.action === 'remove') &&

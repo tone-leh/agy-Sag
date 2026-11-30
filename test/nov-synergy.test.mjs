@@ -847,3 +847,47 @@ test('6. Regression [H-2 & L-2]: late host bridge attachment auto-refreshes when
     api.destroy();
   }
 });
+
+test('Batch 3: novSynergy drops stale out-of-order responses, clears stale writeLock on disconnect, and resolvePresetPatch aligns essential theme lock', async () => {
+  const { win } = createHostDom();
+  const coexistMod = require('../packages/core/coexist.js');
+  const sent = [];
+  win.__agSagHostBridge = (raw) => {
+    sent.push(JSON.parse(raw));
+  };
+  const ns = novSynergyMod.createNovSynergyController({ win, autoRefresh: false });
+  try {
+    // 1. Out-of-order responses: req2 arrives first (preset=power), stale req1 arrives later (preset=core) -> must keep power
+    const p1 = ns.refresh();
+    const p2 = ns.applyPreset('power');
+    win.__agSagBridgeReceiver.onResponse({
+      reqId: sent[1].reqId,
+      ok: true,
+      data: { installed: true, version: '1.2.0', config: { preset: 'power', modules: { review: true } } },
+    });
+    await p2;
+    win.__agSagBridgeReceiver.onResponse({
+      reqId: sent[0].reqId,
+      ok: true,
+      data: { installed: true, version: '1.2.0', config: { preset: 'core', modules: { review: false } } },
+    });
+    await p1;
+    assert.equal(ns.getState().config.preset, 'power', 'Older response must not overwrite newer state');
+
+    // 2. Push sets writeLockActive=true, then disconnect preserves last-confirmed writeLockActive while marking feed stale
+    win.__agSagBridgeReceiver.onPush({ event: 'nov:feed', feed: { spec: { writeLockActive: true, activeSpecId: 's1' } } });
+    assert.equal(ns.getFeed().spec.writeLockActive, true);
+    win.__agSagBridgeReceiver.onPush({ event: 'nov:disconnected', error: 'Plugin stopped' });
+    assert.equal(ns.getState().bridgeConnected, false);
+    assert.equal(ns.getFeed().spec.writeLockActive, true, 'Disconnect must preserve last-confirmed writeLockActive until explicit unlock');
+    assert.equal(ns.getFeed().stale, true);
+
+    // 3. coexist.resolvePresetPatch("essential", cfg) preserves non-native locked skin identically across CLI & UI
+    const patchWithLockedTheme = coexistMod.resolvePresetPatch('essential', { themePreset: 'obsidian-prism', modules: { themeStudio: true } });
+    assert.equal(patchWithLockedTheme.modules.themeStudio, true);
+    const patchNative = coexistMod.resolvePresetPatch('essential', { themePreset: 'native', modules: { themeStudio: false } });
+    assert.equal(patchNative.modules.themeStudio, false);
+  } finally {
+    ns.destroy();
+  }
+});

@@ -862,3 +862,69 @@ test('Adversarial policy escape prevention: redirections, single &, process sub,
   }
 });
 
+test('Batch 3: safeAutoAccept ignores generic non-approval [role="dialog"], handles reused DOM buttons across semantic requests, and surfaces errors', () => {
+  const dom = createApprovalDom();
+  const recordedErrors = [];
+  const ctrl = saaMod.createSafeAutoAcceptController({
+    win: { document: dom.doc },
+    doc: dom.doc,
+    enabled: true,
+    policy: 'dev-flow',
+    cooldownMs: 0,
+    autoObserve: false,
+    onError: (e) => recordedErrors.push(e),
+  });
+
+  // 1. Generic modal dialog with [role="dialog"] and an "Allow" button but NO approval semantics must never be clicked (even under custom ".*")
+  const dialog = dom.doc.createElement('div');
+  dialog.setAttribute('role', 'dialog');
+  const titleEl = dom.doc.createElement('div');
+  titleEl.textContent = 'Workspace Preferences & Appearance';
+  const genBtn = dom.doc.createElement('button');
+  let genClicks = 0;
+  genBtn.textContent = 'Allow';
+  genBtn.addEventListener('click', () => { genClicks += 1; });
+  dialog.appendChild(titleEl);
+  dialog.appendChild(genBtn);
+  dom.doc.body.appendChild(dialog);
+  assert.equal(ctrl.scanNow().accepted, 0);
+  assert.equal(genClicks, 0, 'Generic dialog without approval semantics must not be clicked');
+  dialog.remove();
+
+  // 2. Same DOM button node reused for two different semantic cards -> second card still evaluates & runs
+  const card = dom.addCard({ text: 'git status', confirmLabel: 'Run' });
+  assert.equal(ctrl.scanNow().accepted, 1);
+  assert.equal(card.getConfirmClicks(), 1);
+  // Same card rescanned without semantic change -> never double-clicked
+  assert.equal(ctrl.scanNow().accepted, 0);
+  assert.equal(card.getConfirmClicks(), 1);
+  // Card text changes while reusing same DOM button node -> re-evaluates cleanly
+  card.card.children[0].textContent = 'npm test';
+  assert.equal(ctrl.scanNow().accepted, 1);
+  assert.equal(card.getConfirmClicks(), 2);
+
+  // 3. Thrown click handler records diagnostic error instead of counting as accepted
+  card.confirmBtn.click = () => { throw new Error('DOM click rejected'); };
+  card.card.children[0].textContent = 'git log -n 3';
+  assert.equal(ctrl.scanNow().accepted, 0);
+  assert.ok(ctrl.getAuditLog().some((e) => e.decision === 'click-failed'));
+  assert.ok(String(ctrl.getDebugState().lastError || '').includes('DOM click rejected'));
+  assert.equal(recordedErrors.length, 1);
+
+  // 4. Same request (or same command with tweaked header wording) after cooldown is never double-clicked,
+  //    and distinct data-request-id items still trigger once each even with identical >512 char prefix
+  const cReq1 = dom.addCard({ text: 'Run command: git status', confirmLabel: 'Run' });
+  cReq1.card.setAttribute('data-request-id', 'req-alpha-1');
+  let reqClicks = 0;
+  cReq1.confirmBtn.click = () => { reqClicks += 1; };
+  assert.equal(ctrl.scanNow().accepted, 1);
+  assert.equal(reqClicks, 1);
+  cReq1.card.children[0].textContent = 'Command: git status';
+  assert.equal(ctrl.scanNow().accepted, 0);
+  assert.equal(reqClicks, 1);
+  cReq1.card.setAttribute('data-request-id', 'req-alpha-2');
+  assert.equal(ctrl.scanNow().accepted, 1);
+  assert.equal(reqClicks, 2);
+  ctrl.destroy();
+});
+

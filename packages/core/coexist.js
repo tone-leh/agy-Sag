@@ -132,6 +132,7 @@
     autoAcceptPolicy: 'readonly-safe', // 'readonly-safe' | 'dev-flow' | 'custom'
     autoAcceptCustomPatterns: Object.freeze([]), // string[] allow patterns (always subordinate to HARD_DENY_PATTERNS)
     autoAcceptDryRun: false, // audit-only simulation mode
+    autoAcceptPaused: false, // persisted pause toggle when safeAutoAccept is enabled
     themePreset: 'native', // 16 presets: native + 15 dark/light/stylized optical skins
     themeAutoPair: false, // opt-in automatic dark/light skin pairing with host color scheme
     themeAccent: 'follow', // 'follow' | 'cobalt' | 'iris' | 'amber' | 'emerald' | 'rose' | 'mono'
@@ -250,11 +251,14 @@
     }),
   });
 
-  function resolvePresetPatch(presetId) {
+  function resolvePresetPatch(presetId, currentConfig = null) {
     const key = String(presetId || '').trim().toLowerCase();
     const spec = PRESETS[key];
     if (!spec) return null;
     const patch = { modules: { ...spec.modules } };
+    if (key === 'essential' && currentConfig?.modules?.themeStudio && currentConfig.themePreset && currentConfig.themePreset !== 'native') {
+      patch.modules.themeStudio = true;
+    }
     if (spec.autoAcceptPolicy) patch.autoAcceptPolicy = spec.autoAcceptPolicy;
     return patch;
   }
@@ -365,6 +369,9 @@
 
     const autoAcceptDryRun =
       src.autoAcceptDryRun !== undefined ? Boolean(src.autoAcceptDryRun) : Boolean(fallback.autoAcceptDryRun);
+
+    const autoAcceptPaused =
+      src.autoAcceptPaused !== undefined ? Boolean(src.autoAcceptPaused) : Boolean(fallback.autoAcceptPaused);
 
     const themePreset = ALLOWED_THEME_PRESETS.includes(src.themePreset)
       ? src.themePreset
@@ -494,6 +501,7 @@
       autoAcceptPolicy,
       autoAcceptCustomPatterns,
       autoAcceptDryRun,
+      autoAcceptPaused,
       themePreset,
       themeAutoPair,
       themeAccent,
@@ -643,12 +651,26 @@
     return res;
   }
 
-  function isOwnedNode(node) {
+  function isOwnedNode(node, extraTestId) {
     if (!node) return false;
     const el = node.nodeType === 1 ? node : node.parentElement;
     if (!el || el.nodeType !== 1) return false;
-    if (el.getAttribute?.('data-ag-sg-owned') === '1' || el.getAttribute?.('data-ag-sag-owned') === '1') return true;
-    return Boolean(el.closest?.('[data-ag-sg-owned="1"], [data-ag-sag-owned="1"]'));
+    if (el.closest) {
+      if (el.closest('[data-ag-sg-owned="1"], [data-ag-sag-owned="1"]')) return true;
+      if (extraTestId && el.closest(`[data-testid="${extraTestId}"]`)) return true;
+    }
+    let cur = el;
+    while (cur) {
+      if (
+        cur.getAttribute?.('data-ag-sg-owned') === '1' ||
+        cur.getAttribute?.('data-ag-sag-owned') === '1' ||
+        (extraTestId && cur.getAttribute?.('data-testid') === extraTestId)
+      ) {
+        return true;
+      }
+      cur = cur.parentElement;
+    }
+    return false;
   }
 
   function isMutationOwnedOnly(records) {
@@ -716,6 +738,55 @@
       }
     } catch {}
     return false;
+  }
+
+  function el(doc, tag, cls, txt, attrs, chOrOwned = true) {
+    if (!doc?.createElement) return null;
+    const isKids = Array.isArray(chOrOwned);
+    const node = doc.createElement(tag || 'div');
+    if (isKids || chOrOwned !== false) markOwnedNoTranslate(node);
+    if (cls) node.className = cls;
+    if (txt != null && txt !== '') node.textContent = String(txt);
+    if (attrs && typeof attrs === 'object') {
+      const ks = Object.keys(attrs);
+      for (let i = 0; i < ks.length; i += 1) {
+        const k = ks[i];
+        const v = attrs[k];
+        if (k.startsWith('aria-') && typeof v === 'boolean') {
+          node.setAttribute?.(k, v ? 'true' : 'false');
+          continue;
+        }
+        if (v == null || v === false) continue;
+        if (k === 'title') node.title = String(v);
+        else if (k === 'value') node.value = String(v);
+        else if (k === 'type') node.type = String(v);
+        else if (k === 'disabled' || k === 'hidden' || k === 'selected') node[k] = true;
+        else if (k === 'placeholder') node.placeholder = String(v);
+        node.setAttribute?.(k, v === true ? '' : String(v));
+      }
+    }
+    if (isKids && typeof node.appendChild === 'function') {
+      for (let i = 0; i < chOrOwned.length; i += 1) {
+        if (chOrOwned[i]) node.appendChild(chOrOwned[i]);
+      }
+    }
+    return node;
+  }
+
+  function btn(doc, cls, txt, attrs, onClick, stop = false, chOrOwned = true) {
+    const node = el(doc, 'button', cls, txt, attrs, chOrOwned);
+    if (!node) return null;
+    if (!attrs || attrs.type === undefined) node.type = 'button';
+    if (typeof onClick === 'function' && typeof node.addEventListener === 'function') {
+      node.addEventListener('click', (ev) => {
+        if (stop) {
+          ev?.preventDefault?.();
+          ev?.stopPropagation?.();
+        }
+        return onClick(ev);
+      });
+    }
+    return node;
   }
 
   const domMutationBuses = new WeakMap();
@@ -1110,6 +1181,121 @@
   }
   const isComposing = (editor) => composing.has(editor);
 
+  // Reference-counted <style> manager per document so destroying one module never strips styles for live siblings
+  const styleRegistryByDoc = new WeakMap();
+  const STYLE_MANAGED_ATTR = 'data-ag-sag-style-managed';
+  function acquireStyleSheet(doc, styleId, cssText) {
+    if (!doc || !styleId || typeof doc.createElement !== 'function') return () => {};
+    let map = styleRegistryByDoc.get(doc);
+    if (!map) {
+      map = new Map();
+      styleRegistryByDoc.set(doc, map);
+    }
+    let rec = map.get(styleId);
+    if (!rec) {
+      rec = { tokens: new Set(), el: null, owned: false };
+      map.set(styleId, rec);
+    }
+    const token = Symbol(styleId);
+    rec.tokens.add(token);
+
+    let el = rec.el && rec.el.isConnected !== false ? rec.el : null;
+    let blockedByExternal = false;
+    if (!el) {
+      const existing = doc.getElementById?.(styleId) || null;
+      if (existing && existing.isConnected !== false) {
+        if (existing.getAttribute?.(STYLE_MANAGED_ATTR) === '1' || isOwnedNode(existing)) {
+          el = existing;
+          rec.owned = true;
+        } else {
+          // Respect unmanaged external stylesheet sharing the same ID: never overwrite or remove it
+          rec.el = null;
+          rec.owned = false;
+          blockedByExternal = true;
+        }
+      } else {
+        el = markOwnedNoTranslate(doc.createElement('style'));
+        el.setAttribute?.(STYLE_MANAGED_ATTR, '1');
+        el.id = styleId;
+        el.textContent = String(cssText || '');
+        (doc.head || doc.documentElement || doc.body)?.appendChild?.(el);
+        rec.owned = true;
+      }
+    }
+    if (!blockedByExternal && el && rec.owned) {
+      if (typeof cssText === 'string' && el.textContent !== cssText) {
+        el.textContent = cssText;
+      }
+      rec.el = el;
+    }
+
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      rec.tokens.delete(token);
+      if (rec.tokens.size === 0) {
+        if (rec.owned && rec.el) {
+          const cur = doc.getElementById?.(styleId) || rec.el;
+          if (cur === rec.el && (cur.getAttribute?.(STYLE_MANAGED_ATTR) === '1' || isOwnedNode(cur))) {
+            safeRemoveNode(cur);
+          } else if (rec.el.isConnected !== false && (rec.el.getAttribute?.(STYLE_MANAGED_ATTR) === '1' || isOwnedNode(rec.el))) {
+            safeRemoveNode(rec.el);
+          }
+        }
+        rec.el = null;
+        rec.owned = false;
+        map.delete(styleId);
+      }
+    };
+  }
+
+  function hasActiveStyleSheet(doc, styleId) {
+    if (!doc || !styleId) return false;
+    const rec = styleRegistryByDoc.get(doc)?.get(styleId);
+    return Boolean(rec && rec.tokens.size > 0);
+  }
+
+  function ensureCoreStyle(doc, styles, state) {
+    if (!doc || !styles || !state) return;
+    if (state.releaseStyle) {
+      if (!doc.getElementById || doc.getElementById(styles.STYLE_ID)) return;
+      try { state.releaseStyle(); } catch {}
+      state.releaseStyle = null;
+    }
+    state.releaseStyle = acquireStyleSheet(doc, styles.STYLE_ID, styles.CORE_CSS);
+  }
+
+  function releaseCoreStyle(state) {
+    if (!state) return;
+    if (state.releaseStyle) {
+      try { state.releaseStyle(); } catch {}
+      state.releaseStyle = null;
+    }
+    if (state.createdStyleEl) {
+      safeRemoveNode(state.createdStyleEl);
+      state.createdStyleEl = null;
+    }
+  }
+
+  function isEditableEl(el) {
+    if (!el) return false;
+    const tag = String(el.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (el.getAttribute?.('contenteditable') === 'true') return true;
+    return Boolean(el.closest?.('[contenteditable="true"], [data-lexical-editor="true"]'));
+  }
+
+  function getSafeStorage(options, win, kind = 'localStorage') {
+    if (options && options.storage !== undefined) return options.storage;
+    if (!win) return null;
+    try {
+      return win[kind] || null;
+    } catch {
+      return null;
+    }
+  }
+
   function writeComposerTextSafely(doc, win, ed, text, { replace = true } = {}) {
     if (!ed || isComposing(ed)) return false;
     try {
@@ -1227,11 +1413,19 @@
     safeInsertBefore,
     safeAppendChild,
     safeRemoveNode,
+    el,
+    btn,
     getDomMutationBus,
     getHtmlAttrBus,
     writeComposerTextSafely,
     watchComposition,
     isComposing,
+    acquireStyleSheet,
+    ensureCoreStyle,
+    releaseCoreStyle,
+    hasActiveStyleSheet,
+    isEditableEl,
+    getSafeStorage,
     readStoredConfig,
     writeStoredConfig,
     clearStoredConfig,

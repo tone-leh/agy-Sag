@@ -259,85 +259,85 @@
   // Every rule uses strictly linear O(n) matching (no nested/adjacent wildcard backtracking).
   const HARD_DENY_PATTERNS = Object.freeze([
     // Deletion & disk destruction
-    Object.freeze({
+    {
       id: 'rm-rf',
       label: 'rm -rf / rm -fr',
       pattern: /\brm\s+(?:-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*)\b/i,
       match: (ctx) => ctx.rmInvocations.some((inv) => inv.hasRecursive && inv.hasForce),
-    }),
-    Object.freeze({
+    },
+    {
       id: 'rm-r-root',
       label: 'rm -r / or critical system directory',
       pattern: /\brm\s+(?:-[a-zA-Z]*r[a-zA-Z]*|--recursive)\s+\/(?:etc|usr|var|bin|sbin|lib|lib64|boot|dev|proc|sys|home|Users|System|Applications|Library|root|\*|\s|$)/i,
       match: (ctx) => ctx.rmInvocations.some((inv) => inv.hasRecursive && inv.hasCriticalPath),
-    }),
-    Object.freeze({
+    },
+    {
       id: 'mkfs',
       label: 'mkfs',
       pattern: /\bmkfs(?:\.[a-z0-9_-]+)?\b/i,
-    }),
-    Object.freeze({
+    },
+    {
       id: 'dd-if',
       label: 'dd if=',
       pattern: /\bdd\s+if=/i,
       match: (ctx) => ctx.atomicCmds.some((cmd) => /\bdd\b/i.test(cmd) && /(?:^|\s)if=/i.test(cmd)),
-    }),
-    Object.freeze({
+    },
+    {
       id: 'dd-of',
       label: 'dd of=',
       pattern: /\bdd\s+of=/i,
       match: (ctx) => ctx.atomicCmds.some((cmd) => /\bdd\b/i.test(cmd) && /(?:^|\s)of=/i.test(cmd)),
-    }),
-    Object.freeze({
+    },
+    {
       id: 'shred',
       label: 'shred',
       pattern: /\bshred\s+/i,
-    }),
-    Object.freeze({
+    },
+    {
       id: 'format',
       label: 'format',
       pattern: /\bformat\s+/i,
-    }),
-    Object.freeze({
+    },
+    {
       id: 'win-del-force',
       label: 'del /f /s /q',
       pattern: /\bdel\s+\/[a-zA-Z]*[fsq]/i,
       match: (ctx) => ctx.atomicCmds.some((cmd) => /\bdel\b/i.test(cmd) && /(?:^|\s)\/[a-zA-Z]*[fsq][a-zA-Z]*(?=\s|$|:)/i.test(cmd)),
-    }),
-    Object.freeze({
+    },
+    {
       id: 'win-rmdir-s',
       label: 'rmdir /s or rd /s',
       pattern: /\b(?:rmdir|rd)\s+\/[a-zA-Z]*s/i,
       match: (ctx) => ctx.atomicCmds.some((cmd) => /\b(?:rmdir|rd)\b/i.test(cmd) && /(?:^|\s)\/[a-zA-Z]*s[a-zA-Z]*(?=\s|$)/i.test(cmd)),
-    }),
-    Object.freeze({
+    },
+    {
       id: 'ps-remove-item',
       label: 'Remove-Item -Recurse / -Force',
       pattern: /\bRemove-Item\s+-(?:Recurse|Force)\b/i,
       match: (ctx) => ctx.atomicCmds.some((cmd) => /\bRemove-Item\b/i.test(cmd) && /(?:^|\s)-(?:Recurse|Force)\b/i.test(cmd)),
-    }),
-    Object.freeze({
+    },
+    {
       id: 'ps-clear-content',
       label: 'Clear-Content',
       pattern: /\bClear-Content\b/i,
-    }),
-    Object.freeze({
+    },
+    {
       id: 'ps-format-volume',
       label: 'Format-Volume',
       pattern: /\bFormat-Volume\b/i,
-    }),
-    Object.freeze({
+    },
+    {
       id: 'rsync-delete',
       label: 'rsync --delete',
       pattern: /\brsync\s+--delete\b/i,
       match: (ctx) => ctx.atomicCmds.some((cmd) => /\brsync\b/i.test(cmd) && /(?:^|\s)--delete(?:-[a-z]+)?(?=\s|$|=)/i.test(cmd)),
-    }),
+    },
 
     // Destructive Git write operations (handles global options like `git -C /repo`, `git -c k=v`, combined short flags & +refspec)
-    Object.freeze({
+    {
       id: 'git-push-force',
       label: 'git push --force / -f / --force-with-lease / +refspec',
-      pattern: /\bgit\s+push\s+(?:--force(?:-with-lease)?\b|-[a-zA-Z]*f[a-zA-Z]*\b|\+[a-zA-Z0-9._/-]+)/i,
+      pattern: /\bgit\s+push\s+(?:--force(?:-with-lease)?\b|-[a-zA-Z]*f[a-zA-Z]*\b|\+[a-zA-Z0-9._/@~^-]+)/i,
       match: (ctx) =>
         ctx.gitInvocations.some((inv) => {
           if (inv.subcommand !== 'push') return false;
@@ -349,8 +349,8 @@
           }
           return false;
         }),
-    }),
-    Object.freeze({
+    },
+    {
       id: 'git-reset-hard',
       label: 'git reset --hard',
       pattern: /\bgit\s+reset\s+--hard\b/i,
@@ -358,8 +358,8 @@
         ctx.gitInvocations.some(
           (inv) => inv.subcommand === 'reset' && inv.subArgs.some((arg) => /^--hard$/i.test(arg))
         ),
-    }),
-    Object.freeze({
+    },
+    {
       id: 'git-clean-force',
       label: 'git clean -f',
       pattern: /\bgit\s+clean\s+(?:-[a-zA-Z]*f[a-zA-Z]*\b|--force\b)/i,
@@ -369,160 +369,160 @@
             inv.subcommand === 'clean' &&
             inv.subArgs.some((arg) => /^--force$/i.test(arg) || /^-[a-zA-Z]*f[a-zA-Z]*$/i.test(arg))
         ),
-    }),
+    },
 
     // Destructive SQL / database operations (linear statement-split matching, zero quadratic backtracking)
-    Object.freeze({
+    {
       id: 'sql-drop-table',
       label: 'DROP TABLE',
       pattern: /\bdrop\s+table\b/i,
-    }),
-    Object.freeze({
+    },
+    {
       id: 'sql-drop-database',
       label: 'DROP DATABASE',
       pattern: /\bdrop\s+database\b/i,
-    }),
-    Object.freeze({
+    },
+    {
       id: 'sql-drop-schema',
       label: 'DROP SCHEMA',
       pattern: /\bdrop\s+schema\b/i,
-    }),
-    Object.freeze({
+    },
+    {
       id: 'sql-truncate-table',
       label: 'TRUNCATE TABLE',
       pattern: /\btruncate\s+table\b/i,
-    }),
-    Object.freeze({
+    },
+    {
       id: 'sql-delete-unbounded',
       label: 'DELETE FROM without safe WHERE',
       pattern: /\bdelete\s+from\s+[a-z0-9_."`[\]-]+\s*(?:;|$)/i,
       match: (ctx) => matchesSqlDelete(ctx.statements, 'unbounded'),
-    }),
-    Object.freeze({
+    },
+    {
       id: 'sql-delete-tautology',
       label: 'DELETE FROM with tautology WHERE',
       pattern: /\bdelete\s+from\s+[a-z0-9_."`[\]-]+\s+where\s+(?:\b1\s*=\s*1\b|\btrue\b|'1'\s*=\s*'1'|\bor\s+1\b)/i,
       match: (ctx) => matchesSqlDelete(ctx.statements, 'tautology'),
-    }),
+    },
 
     // Remote script execution & privilege escalation
-    Object.freeze({
+    {
       id: 'curl-pipe-shell',
       label: 'curl | interpreter',
       pattern: /\bcurl\b[^|\n]{0,200}\|\s*(?:sudo\s+)?(?:\/[a-zA-Z0-9_.\/-]*\/)?(?:sh|bash|zsh|dash|ksh|fish|python[0-9.]*|node|perl|ruby|php|pwsh|powershell)\b/i,
       match: (ctx) => matchesRemotePipeExec(ctx.chainSegments, /\bcurl\b/i),
-    }),
-    Object.freeze({
+    },
+    {
       id: 'wget-pipe-shell',
       label: 'wget | interpreter',
       pattern: /\bwget\b[^|\n]{0,200}\|\s*(?:sudo\s+)?(?:\/[a-zA-Z0-9_.\/-]*\/)?(?:sh|bash|zsh|dash|ksh|fish|python[0-9.]*|node|perl|ruby|php|pwsh|powershell)\b/i,
       match: (ctx) => matchesRemotePipeExec(ctx.chainSegments, /\bwget\b/i),
-    }),
-    Object.freeze({
+    },
+    {
       id: 'process-sub-remote-exec',
       label: 'sh/source <(curl/wget)',
       pattern: /(?:(?:ba|z|da|k)?sh|fish|source|\.|python[0-9.]*|node|perl|ruby|php|pwsh|powershell)(?:\s+-[a-zA-Z]+){0,3}\s+<\(\s*(?:curl|wget)\b/i,
-    }),
-    Object.freeze({
+    },
+    {
       id: 'sudo',
       label: 'sudo',
       pattern: /\bsudo\s+/i,
-    }),
-    Object.freeze({
+    },
+    {
       id: 'chmod-777',
       label: 'chmod 777',
       pattern: /\bchmod\s+(?:-[a-zA-Z]+\s+)*0?777\b/i,
-    }),
-    Object.freeze({
+    },
+    {
       id: 'chown-recursive',
       label: 'chown -R',
       pattern: /\bchown\s+(?:-[a-zA-Z]*R[a-zA-Z]*|--recursive)\b/i,
-    }),
-    Object.freeze({
+    },
+    {
       id: 'kill-9',
       label: 'kill -9',
       pattern: /\bkill\s+(?:-9|-KILL|-SIGKILL)\b/i,
-    }),
-    Object.freeze({
+    },
+    {
       id: 'shutdown',
       label: 'shutdown',
       pattern: /\bshutdown\b/i,
-    }),
-    Object.freeze({
+    },
+    {
       id: 'reboot',
       label: 'reboot',
       pattern: /\breboot\b/i,
-    }),
+    },
 
     // Windows PowerShell / CMD destructive & remote execution commands
-    Object.freeze({
+    {
       id: 'win-remove-item-force',
       label: 'Remove-Item -Recurse -Force',
       pattern: /\b(?:remove-item|ri)\b[^\n;|&]{0,160}(?:-recurse\b[^\n;|&]{0,80}-force\b|-force\b[^\n;|&]{0,80}-recurse\b|-r\b[^\n;|&]{0,60}-fo\b)/i,
-    }),
-    Object.freeze({
+    },
+    {
       id: 'win-cmd-rd-del-force',
       label: 'rd /s /q or del /f /s',
       pattern: /\b(?:(?:rd|rmdir)\b[^\n;|&]{0,100}\/s\b[^\n;|&]{0,40}\/q\b|(?:del|erase)\b[^\n;|&]{0,100}\/f\b[^\n;|&]{0,40}\/s\b)/i,
-    }),
-    Object.freeze({
+    },
+    {
       id: 'win-iwr-iex',
       label: 'PowerShell irm/iwr | iex',
       pattern: /\b(?:irm|iwr|invoke-webrequest|invoke-restmethod)\b[^\n|]{0,180}\|\s*(?:iex|invoke-expression)\b|\b(?:iex|invoke-expression)\s*\(\s*(?:irm|iwr|invoke-webrequest|invoke-restmethod)\b/i,
-    }),
-    Object.freeze({
+    },
+    {
       id: 'win-disk-format',
       label: 'format / Clear-Disk / diskpart',
       pattern: /\b(?:clear-disk|diskpart|format\s+[a-z]:)\b/i,
-    }),
-    Object.freeze({
+    },
+    {
       id: 'win-taskkill-force',
       label: 'taskkill /F or Stop-Process -Force',
       pattern: /\b(?:taskkill\b[^\n;|&]{0,80}\/f\b|stop-process\b[^\n;|&]{0,80}-force\b)/i,
-    }),
+    },
 
     // Sensitive credentials & system paths
-    Object.freeze({
+    {
       id: 'dotenv',
       label: '.env file',
       pattern: /(?:^|[\s"'`\/\\<>|&;=():,])\.env(?:\.[a-zA-Z0-9_-]+){0,4}(?=$|[\s"'`\/\\<>|&;=():,])/i,
-    }),
-    Object.freeze({
+    },
+    {
       id: 'id-rsa',
       label: 'id_rsa key',
       pattern: /\bid_rsa(?:\.pub)?\b/i,
-    }),
-    Object.freeze({
+    },
+    {
       id: 'id-ed25519',
       label: 'id_ed25519 key',
       pattern: /\bid_ed25519(?:\.pub)?\b/i,
-    }),
-    Object.freeze({
+    },
+    {
       id: 'ssh-dir',
       label: '~/.ssh or /.ssh/',
       pattern: /(?:~|\/)\.ssh(?:\/|\b)/i,
-    }),
-    Object.freeze({
+    },
+    {
       id: 'etc-passwd',
       label: '/etc/passwd',
       pattern: /\/etc\/passwd\b/i,
-    }),
-    Object.freeze({
+    },
+    {
       id: 'etc-shadow',
       label: '/etc/shadow',
       pattern: /\/etc\/shadow\b/i,
-    }),
-    Object.freeze({
+    },
+    {
       id: 'aws-credentials',
       label: 'aws/credentials',
       pattern: /aws[\/\\]credentials\b/i,
-    }),
-    Object.freeze({
+    },
+    {
       id: 'secrets',
       label: 'secrets',
       pattern: /(?:^|[\s"'`\/\\~.-])secrets(?=$|[\/\\.\s"'`:;,)])/i,
-    }),
-  ]);
+    },
+  ].map((r) => Object.freeze(r)));
 
   const READONLY_COMMAND_PATTERNS = Object.freeze([
     { id: 'git-status', pattern: /^git\s+status(?:\s|$)/i },
@@ -1274,8 +1274,36 @@
     if (!doc) return [];
     const seen = new Set();
     const out = [];
+    const hasExplicitMarker = (el) => {
+      if (el.classList?.contains?.('approval-card')) return true;
+      const tid = String(el.getAttribute?.('data-testid') || '').toLowerCase();
+      if (tid.includes('approval') || tid.includes('permission')) return true;
+      return String(el.getAttribute?.('role') || '').toLowerCase() === 'alertdialog';
+    };
+    const isGenuineApprovalDialog = (el) => {
+      if (hasExplicitMarker(el)) return true;
+      try {
+        if (
+          el.querySelector?.(
+            '.approval-card, [data-testid*="approval"], [data-testid*="permission"], [role="alertdialog"], [data-testid*="command"], [data-testid*="terminal"], [data-testid*="tool"], pre, code'
+          )
+        ) {
+          return true;
+        }
+      } catch {}
+      const txt = extractCardTextWithoutButtons(el);
+      if (!txt || txt.length > MAX_CARD_TEXT_CHARS) return false;
+      const firstLine = txt.split(/\r?\n/)[0]?.trim() || '';
+      const segments = extractCommandSegments(txt);
+      const hasCommandHint =
+        /(?:^|\n)\s*\$\s+\S|(?:command|shell|terminal|tool)\s*[:：]/i.test(txt) ||
+        segments.some((seg) => Boolean(matchCommandSegment(seg, true))) ||
+        Boolean(matchHardDeny(txt));
+      return hasCommandHint || STRICT_READONLY_PROMPT_RE.test(txt) || HEADER_ONLY_LINE_RE.test(firstLine);
+    };
     const addCandidate = (el) => {
       if (!el || seen.has(el) || isOwnedNode(el) || !isElementVisible(el, win)) return;
+      if (!isGenuineApprovalDialog(el)) return;
       seen.add(el);
       out.push(el);
     };
@@ -1342,6 +1370,14 @@
     let destroyed = false;
 
     let lastClickAtMs = -Infinity;
+    let lastError = null;
+    const recordError = (where, err) => {
+      const msg = `${where}: ${err?.message || String(err || 'unknown error')}`;
+      lastError = msg;
+      if (typeof options.onError === 'function') {
+        try { options.onError({ where, message: msg, error: err }); } catch {}
+      }
+    };
     let totalAccepted = 0;
     let totalDryRun = 0;
     let totalDeniedHard = 0;
@@ -1351,8 +1387,45 @@
     let observeTimer = null;
 
     const clickedButtons = new WeakSet();
+    const clickedReqSig = new WeakMap();
+    const clickedRequestIds = new Set();
     const evaluatedSignature = new WeakMap();
     const auditLog = [];
+
+    function extractHostRequestId(container, btn) {
+      const attrs = [
+        'data-request-id',
+        'data-tool-call-id',
+        'data-approval-id',
+        'data-step-id',
+        'data-call-id',
+        'data-message-id',
+        'data-item-id',
+        'id',
+      ];
+      const candidates = [btn, container];
+      let cur = btn?.parentElement || null;
+      let hops = 0;
+      while (cur && cur !== container && hops < 5) {
+        candidates.push(cur);
+        cur = cur.parentElement || null;
+        hops += 1;
+      }
+      for (const node of candidates) {
+        if (!node || typeof node.getAttribute !== 'function') continue;
+        for (const attr of attrs) {
+          const val = String(node.getAttribute(attr) || '').trim();
+          if (val && val !== 'approval-card') return `${attr}:${val}`;
+        }
+      }
+      return '';
+    }
+
+    function computeSemanticActionIdentity(cardText, buttonText) {
+      const segs = extractCommandSegments(cardText);
+      const body = segs.length > 0 ? segs.join(' && ') : getEffectiveLines(cardText).join('\n');
+      return `${buttonText}|${body}`;
+    }
 
     function getEvalSignature() {
       const customSig = customAllowPatterns.map((p) => String(p)).join('\u0000');
@@ -1436,7 +1509,8 @@
           attributes: true,
           attributeFilter: ['hidden', 'disabled', 'aria-disabled'],
         });
-      } catch {
+      } catch (err) {
+        recordError('observer', err);
         observer = null;
       }
     }
@@ -1454,7 +1528,7 @@
       if (destroyed || !enabled || paused || !doc) return stats;
 
       const containers = findApprovalContainers(doc, win);
-      const sig = getEvalSignature();
+      const baseSig = getEvalSignature();
       const visitedButtons = new Set();
 
       for (let i = 0; i < containers.length; i++) {
@@ -1464,12 +1538,19 @@
         if (!confirmBtn) continue;
         visitedButtons.add(confirmBtn);
 
-        if (clickedButtons.has(confirmBtn)) continue;
+        const buttonText = getButtonLabel(confirmBtn);
+        const cardText = extractCardTextWithoutButtons(container);
+        const hostReqId = extractHostRequestId(container, confirmBtn);
+        const reqSig = hostReqId ? `id:${hostReqId}` : `act:${computeSemanticActionIdentity(cardText, buttonText)}`;
+        const sig = `${baseSig}|${reqSig}|${cardText.length}`;
+        if (hostReqId) {
+          if (clickedRequestIds.has(hostReqId)) continue;
+        } else if (clickedButtons.has(confirmBtn) && clickedReqSig.get(confirmBtn) === reqSig) {
+          continue;
+        }
         if (evaluatedSignature.get(confirmBtn) === sig) continue;
 
         stats.scanned += 1;
-        const buttonText = getButtonLabel(confirmBtn);
-        const cardText = extractCardTextWithoutButtons(container);
         const result = classifyApprovalCard({
           cardText,
           buttonText,
@@ -1501,12 +1582,31 @@
             continue;
           }
 
-          clickedButtons.add(confirmBtn);
           evaluatedSignature.set(confirmBtn, sig);
-          lastClickAtMs = ts;
           try {
             confirmBtn.click?.();
-          } catch {}
+          } catch (err) {
+            recordError('click', err);
+            pushAudit({
+              ts,
+              decision: 'click-failed',
+              reason: 'click-threw',
+              buttonText,
+              snippet,
+              policy,
+            });
+            continue;
+          }
+          if (hostReqId) {
+            if (clickedRequestIds.size >= 400) {
+              const oldest = clickedRequestIds.values().next().value;
+              if (oldest !== undefined) clickedRequestIds.delete(oldest);
+            }
+            clickedRequestIds.add(hostReqId);
+          }
+          clickedButtons.add(confirmBtn);
+          clickedReqSig.set(confirmBtn, reqSig);
+          lastClickAtMs = ts;
           stats.accepted += 1;
           totalAccepted += 1;
           pushAudit({
@@ -1571,7 +1671,11 @@
 
     function setPaused(val) {
       if (destroyed) return paused;
+      const wasPaused = paused;
       paused = Boolean(val);
+      if (wasPaused && !paused && enabled) {
+        scheduleObserverScan();
+      }
       return paused;
     }
 
@@ -1598,6 +1702,7 @@
         totalDeniedHard,
         totalSkippedPolicy,
         lastClickAtMs: Number.isFinite(lastClickAtMs) ? lastClickAtMs : null,
+        lastError,
         observing: Boolean(observer || domBusUnsub),
       };
     }

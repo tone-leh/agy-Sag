@@ -55,6 +55,7 @@ const require = createRequire(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const coexist = require('../packages/core/coexist.js');
 const packsMod = require('../packages/core/host-i18n-packs.js');
+const sagUiI18n = require('../packages/core/i18n.js');
 
 const PRESET_DESCRIPTIONS = Object.freeze({
   essential: 'Balanced default: 10-language UI translation, compact guard, draft vault, prompt queue & watchdog.',
@@ -279,6 +280,80 @@ function validateExtendedPacksOnDisk(repoRoot = REPO_ROOT) {
   return { errors, extStats };
 }
 
+function validateSagUiStrings() {
+  const UI_LOCALES = ['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de', 'ru', 'pt-BR'];
+  const errors = [];
+  const pipeTables = [
+    ['STATUS_COPY', sagUiI18n.STATUS_COPY],
+    ['SETTINGS_ACTIONS', sagUiI18n.SETTINGS_ACTIONS],
+    ['INTERACTION_COPY', sagUiI18n.INTERACTION_COPY],
+    ['QUEUE_COPY', sagUiI18n.QUEUE_COPY],
+    ['RNAV_COPY', sagUiI18n.RNAV_COPY],
+    ['PL_UI_COPY', sagUiI18n.PL_UI_COPY],
+  ];
+  for (const [name, table] of pipeTables) {
+    if (!table || typeof table.en !== 'string') {
+      errors.push(`[ui:${name}] Missing base "en" entry`);
+      continue;
+    }
+    const baseLen = table.en.split('|').length;
+    for (const loc of UI_LOCALES) {
+      const raw = table[loc];
+      if (typeof raw !== 'string') {
+        errors.push(`[ui:${name}:${loc}] Missing locale row`);
+        continue;
+      }
+      const parts = raw.split('|');
+      if (parts.length !== baseLen) {
+        errors.push(`[ui:${name}:${loc}] Pipe column mismatch (expected ${baseLen}, got ${parts.length})`);
+      }
+      for (let idx = 0; idx < parts.length; idx += 1) {
+        if (!String(parts[idx] || '').trim()) {
+          errors.push(`[ui:${name}:${loc}] Empty column at index ${idx}`);
+        }
+      }
+    }
+  }
+  const enSag = sagUiI18n.getSagStrings('en') || {};
+  const enSagKeys = Object.keys(enSag);
+  const enPackKeys = Object.keys(sagUiI18n.PACKS?.en || {});
+  const enQueueKeys = Object.keys(sagUiI18n.getQueueStrings?.('en') || {});
+  const enStatusKeys = Object.keys(sagUiI18n.getStatusStrings?.('en') || {});
+  for (const loc of UI_LOCALES) {
+    const sagMap = sagUiI18n.getSagStrings(loc) || {};
+    for (const k of enSagKeys) {
+      if (typeof sagMap[k] !== 'string' || !sagMap[k].trim()) {
+        errors.push(`[ui:sag:${loc}] Missing or empty key "${k}"`);
+      }
+    }
+    const packMap = sagUiI18n.getStrings(loc) || {};
+    for (const k of enPackKeys) {
+      if (typeof packMap[k] !== 'string' || !packMap[k].trim()) {
+        errors.push(`[ui:pack:${loc}] Missing or empty key "${k}"`);
+      }
+    }
+    const qMap = sagUiI18n.getQueueStrings(loc) || {};
+    for (const k of enQueueKeys) {
+      if (typeof qMap[k] !== 'string' || !qMap[k].trim()) {
+        errors.push(`[ui:queue:${loc}] Missing or empty key "${k}"`);
+      }
+    }
+    const stMap = sagUiI18n.getStatusStrings(loc) || {};
+    for (const k of enStatusKeys) {
+      if (typeof stMap[k] !== 'string' || !stMap[k].trim()) {
+        errors.push(`[ui:status:${loc}] Missing or empty key "${k}"`);
+      }
+    }
+    if (loc !== 'en' && sagMap.novBridgeWaiting === enSag.novBridgeWaiting) {
+      errors.push(`[ui:sag:${loc}] novBridgeWaiting fell back to English`);
+    }
+  }
+  return {
+    errors,
+    uiKeyCount: enSagKeys.length + enPackKeys.length + enQueueKeys.length + enStatusKeys.length,
+  };
+}
+
 function formatI18nValidateHuman(res) {
   const metaMap = new Map(packsMod.listLocales().map((m) => [m.locale, m]));
   const extStats = res.stats?.extendedLocales || {};
@@ -349,8 +424,11 @@ function runStorageForward(rest, out) {
     if (opts.json) {
       out.stdout(JSON.stringify(res, null, 2));
     } else {
-      const mode = res.dryRun ? 'DRY RUN' : 'BACKUP COMPLETE';
-      out.stdout(`[agy-Sag:storage] ${mode}: ${res.fileCount} file(s), ${formatBytes(res.totalBytes)} -> ${res.outDir}`);
+      const mode = res.dryRun ? 'DRY RUN' : res.partial || !res.ok ? 'BACKUP PARTIAL' : 'BACKUP COMPLETE';
+      const actualFiles = Number.isInteger(res.copiedFiles) ? res.copiedFiles : res.fileCount;
+      const errCount = Array.isArray(res.copyErrors) ? res.copyErrors.length : 0;
+      const errSuffix = errCount > 0 ? `, ${errCount} failed (planned ${res.fileCount})` : '';
+      out.stdout(`[agy-Sag:storage] ${mode}: ${actualFiles} file(s)${errSuffix}, ${formatBytes(res.totalBytes)} -> ${res.outDir}`);
       if (res.walActive) {
         out.stdout('⚠ WAL active detected; live SQLite WAL/SHM/DB lock files were skipped safely.');
       }
@@ -565,12 +643,15 @@ export async function runSagCli(argv = process.argv.slice(2), io = {}) {
     if (sub === 'validate') {
       const coreRes = packsMod.validatePacks();
       const extCheck = validateExtendedPacksOnDisk();
+      const uiCheck = validateSagUiStrings();
+      const allErrors = [...(coreRes.errors || []), ...extCheck.errors, ...uiCheck.errors];
       const res = {
-        ok: Boolean(coreRes.ok && extCheck.errors.length === 0),
-        errors: [...(coreRes.errors || []), ...extCheck.errors],
+        ok: Boolean(coreRes.ok && allErrors.length === 0),
+        errors: allErrors,
         stats: {
           ...(coreRes.stats || {}),
           extendedLocales: extCheck.extStats,
+          uiKeyCount: uiCheck.uiKeyCount,
         },
       };
       out.stdout(jsonMode ? JSON.stringify(res, null, 2) : formatI18nValidateHuman(res));

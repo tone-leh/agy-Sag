@@ -360,10 +360,6 @@ export function resolveProxyForUrl(targetUrl, opts = {}) {
   } catch {
     return null;
   }
-  const env = opts.env || process.env;
-  const noProxy = getEnvCI(env, 'NO_PROXY');
-  if (matchesNoProxy(targetParsed, noProxy)) return null;
-
   // Keep loopback endpoints (e.g., local Ollama/LM Studio) direct in all proxy modes
   if (isLoopbackHost(targetParsed.hostname)) return null;
 
@@ -373,6 +369,10 @@ export function resolveProxyForUrl(targetUrl, opts = {}) {
     const v = validateProxyUrl(customRaw);
     return v.ok && v.url ? v.url : null;
   }
+
+  const env = opts.env || process.env;
+  const noProxy = getEnvCI(env, 'NO_PROXY');
+  if (matchesNoProxy(targetParsed, noProxy)) return null;
 
   const isHttps = targetParsed.protocol === 'https:';
   const envCandidates = isHttps
@@ -669,18 +669,31 @@ export function requestViaHttpProxy(
         return;
       }
       tlsSocket.on('error', fail);
-      upstreamReq = https.request(
-        {
-          agent: false,
-          hostname: targetHostBare,
-          port: targetPort,
-          path: `${target.pathname}${target.search}`,
-          method,
-          headers: { ...headers, Host: target.host },
-          createConnection: () => tlsSocket,
-        },
-        wrapIncomingResponse
-      );
+      let tunnelConsumed = false;
+      const tunnelAgent = new https.Agent({ keepAlive: false });
+      tunnelAgent.createConnection = () => {
+        if (tunnelConsumed) {
+          throw new Error('Proxy tunnel socket already consumed');
+        }
+        tunnelConsumed = true;
+        return tlsSocket;
+      };
+      try {
+        upstreamReq = https.request(
+          {
+            agent: tunnelAgent,
+            hostname: targetHostBare,
+            port: targetPort,
+            path: `${target.pathname}${target.search}`,
+            method,
+            headers: { ...headers, Host: target.host },
+          },
+          wrapIncomingResponse
+        );
+      } catch (err) {
+        fail(err);
+        return;
+      }
       upstreamReq.on('error', fail);
       if (bodyBuf) upstreamReq.write(bodyBuf);
       upstreamReq.end();
@@ -952,6 +965,13 @@ export function updateProviderConfig(payload, opts = {}) {
         const allowPrivate = engine === 'ollama' || engine === 'openai';
         const v = validateEndpointUrl(payload.baseUrl.trim(), { allowPrivateHttp: allowPrivate });
         if (!v.ok) return { ok: false, error: v.error };
+        const prevOrigin = (() => { try { return cur.baseUrl ? new URL(cur.baseUrl).origin : ''; } catch { return ''; } })();
+        const nextOrigin = (() => { try { return new URL(v.url).origin; } catch { return ''; } })();
+        const hasNewKey = typeof payload?.apiKey === 'string' && Boolean(payload.apiKey.trim());
+        const sameValidatedOrigin = Boolean(prevOrigin && nextOrigin && prevOrigin === nextOrigin);
+        if (v.url !== cur.baseUrl && !sameValidatedOrigin && !hasNewKey) {
+          cur.apiKey = '';
+        }
         cur.baseUrl = v.url;
       }
       if (typeof payload?.model === 'string' && payload.model.trim()) {
@@ -1177,13 +1197,30 @@ function makeHttpError(status, preview) {
 }
 
 async function fetchRawSafe(ctx, url, init, timeoutMs = DEFAULT_TIMEOUT_MS, maxBytes = MAX_RESPONSE_BYTES) {
+  if (ctx.isClosed?.()) {
+    throw new Error('Translator service closed');
+  }
   const effectiveTimeout = Math.max(1, Number(timeoutMs) || DEFAULT_TIMEOUT_MS);
   const controller = new AbortController();
+  ctx.activeControllers?.add?.(controller);
+  const unregister = () => {
+    clearTimeout(timer);
+    ctx.activeControllers?.delete?.(controller);
+  };
   const timer = setTimeout(() => controller.abort(new Error('Request timed out')), effectiveTimeout);
   timer?.unref?.();
 
   try {
     if (!ctx.hasCustomFetch) {
+      if (ctx.proxyMode === 'custom') {
+        let parsedTarget = null;
+        try { parsedTarget = new URL(String(url || '')); } catch {}
+        const bypassDirect = Boolean(parsedTarget && isLoopbackHost(parsedTarget.hostname));
+        const customCheck = validateProxyUrl(String(ctx.customProxyUrl || '').trim());
+        if (!bypassDirect && (!String(ctx.customProxyUrl || '').trim() || !customCheck.ok || !customCheck.url)) {
+          throw new Error(customCheck.error || 'Custom proxy mode requires a valid customProxyUrl');
+        }
+      }
       const proxyUrl = resolveProxyForUrl(url, {
         proxyMode: ctx.proxyMode,
         customProxyUrl: ctx.customProxyUrl,
@@ -1202,7 +1239,7 @@ async function fetchRawSafe(ctx, url, init, timeoutMs = DEFAULT_TIMEOUT_MS, maxB
             allowPrivateHttp: true,
           }
         );
-        return { res, cleanup: () => clearTimeout(timer) };
+        return { res, cleanup: unregister };
       }
     }
     const res = await ctx.fetchFn(url, {
@@ -1210,9 +1247,9 @@ async function fetchRawSafe(ctx, url, init, timeoutMs = DEFAULT_TIMEOUT_MS, maxB
       redirect: 'error',
       signal: controller.signal,
     });
-    return { res, cleanup: () => clearTimeout(timer) };
+    return { res, cleanup: unregister };
   } catch (err) {
-    clearTimeout(timer);
+    unregister();
     throw err;
   }
 }
@@ -1346,6 +1383,7 @@ async function translateViaMt(text, targetLang, providerCfg, ctx, deadline) {
     let chunkOut = '';
     let lastErr = null;
     for (const route of order) {
+      if (ctx.isClosed?.()) throw new Error('Translator service closed');
       const remainingMs = deadline - Date.now();
       if (remainingMs <= 0) throw new Error('Request timed out');
       try {
@@ -1356,6 +1394,9 @@ async function translateViaMt(text, targetLang, providerCfg, ctx, deadline) {
         lastErr = null;
         break;
       } catch (err) {
+        if (ctx.isClosed?.() || /Translator service closed/i.test(err?.message || '')) {
+          throw err;
+        }
         lastErr = err;
         const st = Number(err?.httpStatus || 0);
         if (st === 429 || st === 403) {
@@ -1672,6 +1713,7 @@ async function translateViaLlm(eng, text, promptOpts, providerCfg, ctx, deadline
   const outChunks = [];
 
   for (const chunk of chunks) {
+    if (ctx.isClosed?.()) throw new Error('Translator service closed');
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) throw new Error('Request timed out');
     let resText;
@@ -1752,6 +1794,8 @@ export class TranslatorService {
     };
     this.inFlight = 0;
     this.waitQueue = [];
+    this._activeControllers = new Set();
+    this._closed = false;
     this._loadDiskCache();
   }
 
@@ -1859,6 +1903,29 @@ export class TranslatorService {
     return { ok: true, data: this.getCacheStats() };
   }
 
+  close() {
+    this._closed = true;
+    if (this._cacheFlushTimer) {
+      clearTimeout(this._cacheFlushTimer);
+      this._cacheFlushTimer = null;
+    }
+    if (this._cacheDirty) {
+      this.flushCacheSync({ force: true });
+    }
+    for (const controller of Array.from(this._activeControllers)) {
+      try {
+        controller.abort(new Error('Translator service closed'));
+      } catch {}
+    }
+    this._activeControllers.clear();
+    while (this.waitQueue.length > 0) {
+      const entry = this.waitQueue.shift();
+      try {
+        entry?.abort?.(new Error('Translator service closed'));
+      } catch {}
+    }
+  }
+
   getCacheStats() {
     return {
       entries: this.cache.size,
@@ -1904,6 +1971,8 @@ export class TranslatorService {
       execFileSyncFn: this.options.execFileSyncFn || execFileSync,
       nowFn: this.nowFn,
       mtState: this._mtState,
+      activeControllers: this._activeControllers,
+      isClosed: () => this._closed,
     };
   }
 
@@ -1940,6 +2009,7 @@ export class TranslatorService {
   }
 
   async _withSlot(fn) {
+    if (this._closed) throw new Error('Translator service closed');
     if (this.inFlight < MAX_CONCURRENT_REQUESTS) {
       this.inFlight += 1;
     } else {
@@ -1961,6 +2031,16 @@ export class TranslatorService {
             resolve();
             return true;
           },
+          abort: (err) => {
+            if (entry.settled) return false;
+            entry.settled = true;
+            if (entry.timer !== null) {
+              clearTimeout(entry.timer);
+              entry.timer = null;
+            }
+            reject(err || new Error('Translator service closed'));
+            return true;
+          },
         };
         entry.timer = setTimeout(() => {
           if (entry.settled) return;
@@ -1975,10 +2055,11 @@ export class TranslatorService {
       });
     }
     try {
+      if (this._closed) throw new Error('Translator service closed');
       return await fn();
     } finally {
       let handedOff = false;
-      while (this.waitQueue.length > 0) {
+      while (!this._closed && this.waitQueue.length > 0) {
         const next = this.waitQueue.shift();
         if (next && next.grant()) {
           handedOff = true;
@@ -2046,11 +2127,20 @@ export class TranslatorService {
       baseUrl = v.url;
     }
     const model = cleanStr(profileInput.model, 160) || existing?.model || def.model || '';
+    const existingOrigin = (() => { try { return existing?.baseUrl ? new URL(existing.baseUrl).origin : ''; } catch { return ''; } })();
+    const nextOrigin = (() => { try { return baseUrl ? new URL(baseUrl).origin : ''; } catch { return ''; } })();
+    const sameValidatedOrigin = Boolean(existingOrigin && nextOrigin && existingOrigin === nextOrigin);
+    const engineOrOriginChanged = Boolean(
+      existing &&
+        (engine !== existing.engine || (baseUrl !== (existing.baseUrl || '') && !sameValidatedOrigin))
+    );
     let apiKey = existing?.apiKey || '';
     if (profileInput.clearApiKey === true) {
       apiKey = '';
     } else if (typeof profileInput.apiKey === 'string' && profileInput.apiKey.trim()) {
       apiKey = profileInput.apiKey.trim().slice(0, 512);
+    } else if (engineOrOriginChanged) {
+      apiKey = '';
     }
 
     const id = existing ? existing.id : reqId || `prof-${crypto.randomBytes(6).toString('hex')}`;
@@ -2124,6 +2214,7 @@ export class TranslatorService {
     } = {},
     { onChunk: optOnChunk } = {}
   ) {
+    if (this._closed) return { ok: false, error: 'Translator service closed' };
     const onChunk = typeof optOnChunk === 'function' ? optOnChunk : typeof reqOnChunk === 'function' ? reqOnChunk : null;
     const lang = Object.prototype.hasOwnProperty.call(LANG_NAME_MAP, targetLang) ? targetLang : 'zh-CN';
     const normKind = kind === 'title' ? 'title' : 'thought';
@@ -2199,6 +2290,7 @@ export class TranslatorService {
     stylePreset,
     customPrompt,
   } = {}) {
+    if (this._closed) return { ok: false, error: 'Translator service closed' };
     if (!Array.isArray(items) || items.length === 0) {
       return { ok: true, data: { engine: engine || 'mt', model: '', results: [], latencyMs: 0 } };
     }
@@ -2272,14 +2364,21 @@ export class TranslatorService {
     const ctx = this._buildRequestCtx(store);
     const numberedPayload = uncached.map((u, i) => `[${i + 1}] ${u.original.replace(/\r?\n/g, ' ')}`).join('\n');
 
+    const isAbortedOrClosed = (err) =>
+      this._closed || ctx.isClosed?.() || /Translator service closed|Request aborted/i.test(String(err?.message || ''));
+
     try {
       await this._withSlot(async () => {
+        if (this._closed || ctx.isClosed?.()) {
+          throw new Error('Translator service closed');
+        }
         let parsedMap = new Map();
         if (eng === 'mt') {
           try {
             const batchText = await translateViaMt(numberedPayload, lang, pCfg, ctx, deadline);
             parsedMap = parseNumberedBatchOutput(batchText, uncached.length);
-          } catch {
+          } catch (err) {
+            if (isAbortedOrClosed(err)) throw err;
             parsedMap = new Map();
           }
         } else {
@@ -2295,6 +2394,9 @@ export class TranslatorService {
 
         // Fill parsed items and recover any missing items
         for (let i = 0; i < uncached.length; i += 1) {
+          if (this._closed || ctx.isClosed?.()) {
+            throw new Error('Translator service closed');
+          }
           const u = uncached[i];
           let tr = parsedMap.get(i) || '';
           if (!tr && deadline - Date.now() > 500) {
@@ -2310,7 +2412,8 @@ export class TranslatorService {
                 };
                 tr = await translateViaLlm(eng, u.original, singlePrompt, pCfg, ctx, deadline, null);
               }
-            } catch {
+            } catch (err) {
+              if (isAbortedOrClosed(err)) throw err;
               tr = '';
             }
           }

@@ -683,6 +683,7 @@
 
     let destroyed = false;
     let reqSeq = 0;
+    let latestStateSeq = 0;
     let bridgeConnected = false;
     let lastError = null;
     let lastUpdatedAt = 0;
@@ -729,6 +730,25 @@
       };
     };
     let currentFeed = normalizeNovFeed(options.initialFeed || null);
+    const mergeIncomingFeed = (feedObj) => {
+      const normalized = normalizeNovFeed(feedObj);
+      const specUnavailable = feedObj?.spec?.available === false;
+      if (specUnavailable && currentFeed?.spec?.writeLockActive) {
+        return {
+          ...normalized,
+          spec: { ...currentFeed.spec, available: false },
+          stale: true,
+        };
+      }
+      return { ...normalized, stale: false };
+    };
+    let statePushGen = 0;
+    let feedPushGen = 0;
+    let feedSeq = 0;
+    let latestStateRev = -1;
+    let latestFeedRev = -1;
+    let localeRpcInFlight = false;
+    let queuedLocaleReq = null;
     const pending = new Map(); // reqId -> { resolve, timer, type }
     const subscribers = new Set();
     let unsubscribeTransport = null;
@@ -754,22 +774,60 @@
       return !destroyed && (hasTransport() || hasHostBridge());
     }
 
-    function notifyStateChange() {
+    function notifyStateChange(meta = null) {
       const snapshot = getState();
       for (const cb of subscribers) {
         try {
-          cb(snapshot);
+          cb(snapshot, meta);
         } catch {}
       }
     }
 
-    function applyIncomingState(rawState, markConnected = true) {
+    function readVersionNum(obj) {
+      if (!obj || typeof obj !== 'object') return -1;
+      const v = Number(obj.version ?? obj.rev ?? obj.seq ?? obj.epoch);
+      return Number.isFinite(v) && v >= 0 ? v : -1;
+    }
+
+    function clearQueuedLocale(reason = 'Cancelled') {
+      if (!queuedLocaleReq) return false;
+      const leftover = queuedLocaleReq;
+      queuedLocaleReq = null;
+      for (const r of leftover.resolvers) {
+        try {
+          r.resolve({ ok: false, cancelled: true, error: reason, state: getState() });
+        } catch {}
+      }
+      return true;
+    }
+
+    function markBridgeDisconnected(errMsg = null) {
+      const wasConnected = bridgeConnected;
+      statePushGen += 1;
+      feedPushGen += 1;
+      feedSeq += 1;
+      bridgeConnected = false;
+      clearQueuedLocale('Bridge disconnected');
+      currentState = { ...currentState, bridgeConnected: false };
+      if (currentFeed && !currentFeed.stale) {
+        // Keep last-confirmed spec writeLockActive intact across disconnects so queued prompts never leak during blips
+        currentFeed = { ...currentFeed, stale: true };
+      }
+      if (errMsg) lastError = String(errMsg);
+      if (wasConnected) notifyStateChange();
+    }
+
+    function applyIncomingState(rawState, markConnected = true, seq = reqSeq, ver = -1, meta = null) {
       if (destroyed || !rawState || typeof rawState !== 'object') return currentState;
+      if (seq < latestStateSeq) return currentState;
+      if (ver >= 0 && ver < latestStateRev) return currentState;
+      latestStateSeq = Math.max(latestStateSeq, seq);
+      if (ver >= 0) latestStateRev = Math.max(latestStateRev, ver);
       if (markConnected) bridgeConnected = true;
       currentState = normalizeNovState(rawState, bridgeConnected);
       lastError = null;
       lastUpdatedAt = typeof options.now === 'function' ? options.now() : Date.now();
-      notifyStateChange();
+      notifyStateChange(meta);
       return currentState;
     }
 
@@ -785,15 +843,22 @@
       } catch {}
 
       const ok = msg.ok !== false && !msg.error;
+      const isSupersededByPush = entry.sentStateGen !== undefined && entry.sentStateGen !== statePushGen;
+      const isStaleSeq = (entry.reqSeq || 0) < latestStateSeq;
       if (!entry.skipStateApply) {
         const stateObj = extractStateFromPayload(msg);
+        const msgVer = Math.max(readVersionNum(msg), readVersionNum(stateObj));
         if (ok && stateObj) {
-          applyIncomingState(stateObj, true);
-        } else if (ok) {
+          if (!isSupersededByPush && !isStaleSeq && (msgVer < 0 || msgVer >= latestStateRev)) {
+            applyIncomingState(stateObj, true, entry.reqSeq || 0, msgVer);
+          }
+        } else if (ok && !isSupersededByPush && !isStaleSeq) {
+          latestStateSeq = Math.max(latestStateSeq, entry.reqSeq || 0);
           bridgeConnected = true;
           currentState = { ...currentState, bridgeConnected: true };
-        } else {
+        } else if (!ok && !isSupersededByPush && !isStaleSeq) {
           lastError = String(msg.error || 'Bridge request failed');
+          if (/unavailable|offline|not\s+connected|closed/i.test(lastError)) markBridgeDisconnected(lastError);
         }
       }
 
@@ -813,9 +878,24 @@
       if (!msg) return false;
       const ev = String(msg.event || msg.type || '');
       if (ev === 'nov:feed') {
-        const feedObj = msg.feed || msg.data?.feed || null;
+        const feedUnavailable = msg.available === false || msg.data?.available === false;
+        const feedObj = !feedUnavailable ? (msg.feed || msg.data?.feed || null) : null;
+        if (feedUnavailable) {
+          feedPushGen += 1;
+          feedSeq += 1;
+          if (currentFeed && !currentFeed.stale) {
+            currentFeed = { ...currentFeed, stale: true };
+            notifyStateChange();
+          }
+          return true;
+        }
         if (feedObj && typeof feedObj === 'object') {
-          currentFeed = normalizeNovFeed(feedObj);
+          const ver = Math.max(readVersionNum(msg), readVersionNum(feedObj));
+          if (ver >= 0 && ver < latestFeedRev) return true;
+          if (ver >= 0) latestFeedRev = ver;
+          feedPushGen += 1;
+          feedSeq += 1;
+          currentFeed = mergeIncomingFeed(feedObj);
           notifyStateChange();
           return true;
         }
@@ -823,9 +903,23 @@
       if (ev === 'nov:state' || ev === 'nov:state_changed') {
         const stateObj = extractStateFromPayload(msg);
         if (stateObj) {
-          applyIncomingState(stateObj, true);
+          const ver = Math.max(readVersionNum(msg), readVersionNum(stateObj));
+          if (ver >= 0 && ver < latestStateRev) return true;
+          statePushGen += 1;
+          const isInitialPush = Boolean(msg.initial || msg.data?.initial);
+          if (isInitialPush) {
+            feedPushGen += 1;
+            feedSeq += 1;
+          }
+          applyIncomingState(stateObj, true, Math.max(latestStateSeq, reqSeq), ver, {
+            initial: isInitialPush,
+          });
           return true;
         }
+      }
+      if (ev === 'nov:disconnected' || ev === 'bridge:disconnected') {
+        markBridgeDisconnected(msg.error || 'Bridge disconnected');
+        return true;
       }
       if (typeof options.onPushEvent === 'function') {
         try {
@@ -857,15 +951,16 @@
         return Promise.resolve({ ok: false, error: 'Controller destroyed', state: getState() });
       }
       if (!isBridgeAvailable()) {
-        bridgeConnected = false;
-        currentState = { ...currentState, bridgeConnected: false };
+        markBridgeDisconnected('Bridge unavailable');
         return Promise.resolve({ ok: false, error: 'Bridge unavailable', unavailable: true, state: getState() });
       }
 
-      reqSeq += 1;
-      const reqId = `sag-nov-${reqSeq}-${Math.random().toString(36).slice(2, 7)}`;
+      const seq = ++reqSeq;
+      const sentStateGen = statePushGen;
+      const reqId = `sag-nov-${seq}-${Math.random().toString(36).slice(2, 7)}`;
       const envelope = { reqId, type, payload };
       const skipStateApply = Boolean(opts && opts.rawOnly);
+      const reqTimeoutMs = Math.max(10, Number(opts && opts.timeoutMs) || timeoutMs);
 
       // Mode A: Injected novTransport (offline workbench & unit tests)
       if (hasTransport()) {
@@ -883,8 +978,8 @@
           const timer = setTimer(() => {
             lastError = 'Bridge request timed out';
             finish({ ok: false, reqId, timedOut: true, error: 'Bridge request timed out', state: getState() });
-          }, timeoutMs);
-          pending.set(reqId, { resolve: finish, timer, type, skipStateApply });
+          }, reqTimeoutMs);
+          pending.set(reqId, { resolve, timer, type, skipStateApply, reqSeq: seq, sentStateGen });
 
           try {
             const callPromise =
@@ -926,8 +1021,8 @@
           pending.delete(reqId);
           lastError = 'Bridge request timed out';
           resolve({ ok: false, reqId, timedOut: true, error: 'Bridge request timed out', state: getState() });
-        }, timeoutMs);
-        pending.set(reqId, { resolve, timer, type, skipStateApply });
+        }, reqTimeoutMs);
+        pending.set(reqId, { resolve, timer, type, skipStateApply, reqSeq: seq, sentStateGen });
 
         try {
           win[HOST_BRIDGE_GLOBAL](JSON.stringify(envelope));
@@ -944,8 +1039,8 @@
       });
     }
 
-    function requestRaw(type, payload = {}) {
-      return sendRequest(type, payload, { rawOnly: true });
+    function requestRaw(type, payload = {}, opts = {}) {
+      return sendRequest(type, payload, { ...opts, rawOnly: true });
     }
 
     function refresh() {
@@ -968,9 +1063,38 @@
       return sendRequest('nov:apply_preset', { preset: id });
     }
 
+    function dispatchSetLocale(loc) {
+      localeRpcInFlight = true;
+      return sendRequest('nov:set_locale', { locale: loc }).then((res) => {
+        localeRpcInFlight = false;
+        if (!destroyed && queuedLocaleReq) {
+          const nextReq = queuedLocaleReq;
+          queuedLocaleReq = null;
+          dispatchSetLocale(nextReq.loc).then(
+            (nextRes) => nextReq.resolvers.forEach((r) => r.resolve(nextRes)),
+            (err) => nextReq.resolvers.forEach((r) => r.reject(err))
+          );
+        }
+        return res;
+      });
+    }
+
     function setLocale(locale) {
       const loc = String(locale || 'auto').trim();
-      return sendRequest('nov:set_locale', { locale: loc });
+      if (destroyed) {
+        return Promise.resolve({ ok: false, error: 'Controller destroyed', state: getState() });
+      }
+      if (!localeRpcInFlight) {
+        return dispatchSetLocale(loc);
+      }
+      if (!queuedLocaleReq) {
+        queuedLocaleReq = { loc, resolvers: [] };
+      } else {
+        queuedLocaleReq.loc = loc;
+      }
+      return new Promise((resolve, reject) => {
+        queuedLocaleReq.resolvers.push({ resolve, reject });
+      });
     }
 
     function getState() {
@@ -1018,6 +1142,8 @@
     function destroy() {
       if (destroyed) return;
       destroyed = true;
+      localeRpcInFlight = false;
+      clearQueuedLocale('Controller destroyed');
       for (const [reqId, entry] of pending.entries()) {
         try {
           clearTimer(entry.timer);
@@ -1047,18 +1173,46 @@
 
     async function fetchFeed() {
       if (destroyed || !isBridgeAvailable()) {
+        if (currentFeed && !currentFeed.stale) {
+          currentFeed = { ...currentFeed, stale: true };
+          notifyStateChange();
+        }
         return { ok: false, feed: getFeed(), error: 'Bridge unavailable' };
       }
+      const startPushGen = feedPushGen;
+      const myFeedSeq = ++feedSeq;
+      const isStaleAttempt = (ver = -1) =>
+        feedPushGen !== startPushGen || myFeedSeq < feedSeq || (ver >= 0 && ver < latestFeedRev);
+      const markStaleOnFailure = (ver = -1) => {
+        if (!isStaleAttempt(ver) && currentFeed && !currentFeed.stale) {
+          currentFeed = { ...currentFeed, stale: true };
+          notifyStateChange();
+        }
+      };
       try {
         const res = await requestRaw('sag:nov_feed', {});
-        const feedObj = res?.raw?.data?.feed || res?.data?.feed || res?.raw?.feed || null;
-        if (res?.ok && feedObj && typeof feedObj === 'object') {
-          currentFeed = normalizeNovFeed(feedObj);
-          notifyStateChange();
+        const resData = res?.raw?.data || res?.data || res?.raw || null;
+        const explicitUnavailable = Boolean(resData && resData.available === false);
+        const feedObj = !explicitUnavailable
+          ? (res?.raw?.data?.feed || res?.data?.feed || res?.raw?.feed || null)
+          : null;
+        const ver = Math.max(readVersionNum(res?.raw), readVersionNum(resData), readVersionNum(feedObj));
+        if (res?.ok && !explicitUnavailable && feedObj && typeof feedObj === 'object') {
+          if (!isStaleAttempt(ver)) {
+            if (ver >= 0) latestFeedRev = ver;
+            currentFeed = mergeIncomingFeed(feedObj);
+            notifyStateChange();
+          }
           return { ok: true, feed: getFeed(), error: null };
         }
-        return { ok: false, feed: getFeed(), error: res?.error || 'Invalid agy-NOV feed response' };
+        markStaleOnFailure(ver);
+        return {
+          ok: false,
+          feed: getFeed(),
+          error: explicitUnavailable ? 'agy-NOV feed unavailable' : (res?.error || 'Invalid agy-NOV feed response'),
+        };
       } catch (err) {
+        markStaleOnFailure(-1);
         return { ok: false, feed: getFeed(), error: err?.message || String(err) };
       }
     }
@@ -1074,6 +1228,7 @@
         spec: { ...currentFeed.spec },
         verify: { ...currentFeed.verify },
         alerts: [...(currentFeed.alerts || [])],
+        stale: Boolean(currentFeed.stale),
       };
     }
 
@@ -1083,6 +1238,7 @@
       setModule,
       applyPreset,
       setLocale,
+      clearQueuedLocale,
       requestRaw,
       getState,
       getFeed,

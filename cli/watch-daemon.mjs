@@ -36,6 +36,7 @@ import {
   readLocalSagConfig,
   validateHostLang,
   validatePresetName,
+  verifyLiveAntigravityHostTarget,
 } from './cdp-attach.mjs';
 import { isCliEntry } from './platform-utils.mjs';
 import {
@@ -713,9 +714,14 @@ export class HostBridgeSession {
     return this.evaluate(expression, { silent: true });
   }
 
-  close() {
+  close(reason = 'Host bridge disconnected') {
     this._clearHandshakeTimer();
     if (this.closed && !this.ws) return;
+    if (!this.closed && this.isMainContextReady()) {
+      try {
+        this.push('nov:disconnected', { error: String(reason || 'Host bridge disconnected') });
+      } catch {}
+    }
     const ws = this.ws;
     this.closed = true;
     this.ready = false;
@@ -827,7 +833,9 @@ export class SagWatchDaemon {
         : !hasCustomEval && typeof this.WebSocketImpl === 'function';
     this.deferExtPack = typeof options.deferExtPack === 'boolean' ? options.deferExtPack : this.enableHostBridge;
     this.storageDataDir = options.storageDataDir || undefined;
-    this.translatorService = options.translatorService || new TranslatorService(options.translatorOpts || {});
+    this._customTranslatorService = Boolean(options.translatorService);
+    this._translatorOpts = options.translatorOpts || {};
+    this.translatorService = options.translatorService || new TranslatorService(this._translatorOpts);
     this._defaultInjectCache = new Map();
     this._storageAuditCache = new Map();
     this._quotaSummaryCache = null;
@@ -873,6 +881,7 @@ export class SagWatchDaemon {
 
     this.running = false;
     this._stopped = false;
+    this._runGen = 0;
     this.timer = null;
     this.currentDelayMs = this.intervalMs;
     this.lastPort = null;
@@ -984,7 +993,7 @@ export class SagWatchDaemon {
       return false;
     }
     const sig = this._computeNovSignature(state);
-    if (session.push?.('nov:state', { state })) {
+    if (session.push?.('nov:state', { state, initial: true })) {
       session._lastNovStateSig = sig;
       this.lastNovSignature = sig;
       this._novSignatureInitialized = true;
@@ -1376,38 +1385,48 @@ export class SagWatchDaemon {
       return { pushed: 0, changed: false, signature: sig };
     }
 
-    let feedRes;
+    let feedRes = null;
+    let feedErr = null;
     try {
       feedRes = readNovFeed(this.novBridgeOpts);
-    } catch {
-      return { pushed: 0, changed: false, signature: sig };
+    } catch (err) {
+      feedErr = err?.message || String(err);
     }
-    if (!feedRes || !feedRes.ok) {
-      return { pushed: 0, changed: false, signature: sig, error: feedRes?.errors?.join('; ') || 'Invalid feed' };
-    }
+    const readFailed = !feedRes || !feedRes.ok;
+    const available = !readFailed && feedRes.available !== false;
+    const errorMsg = readFailed ? (feedErr || feedRes?.errors?.join('; ') || 'Invalid feed') : null;
+    const pushPayload = available
+      ? { available: true, feed: feedRes.feed }
+      : { available: false, stale: true, feed: null, ...(errorMsg ? { error: errorMsg } : {}) };
 
     let pushed = 0;
+    const nextTargetSig = readFailed ? `err:${sig}` : sig;
     for (const session of targetsToPush) {
-      if (session?.push?.('nov:feed', { feed: feedRes.feed })) {
-        session._lastNovFeedSig = sig;
+      if (session?.push?.('nov:feed', pushPayload)) {
+        session._lastNovFeedSig = nextTargetSig;
         pushed += 1;
       }
     }
     if (pushed > 0 || forcePush) {
-      this.lastNovFeedSignature = sig;
+      this.lastNovFeedSignature = nextTargetSig;
     }
-    if (pushed > 0) {
+    if (pushed > 0 && available) {
       this.emit('nov-feed-pushed', {
         signature: sig,
         writeLockActive: Boolean(feedRes.feed?.spec?.writeLockActive),
         targets: pushed,
       });
     }
-    return { pushed, changed: pushed > 0 || forcePush, signature: sig, feed: feedRes.feed };
+    if (readFailed) {
+      return { pushed, changed: pushed > 0 || forcePush, signature: sig, error: errorMsg };
+    }
+    return { pushed, changed: pushed > 0 || forcePush, signature: sig, available, feed: available ? feedRes.feed : null };
   }
 
   async reconcileOnce() {
-    if (this._stopped) {
+    const cycleGen = this._runGen;
+    const isAbortedCycle = () => this._stopped || this._runGen !== cycleGen;
+    if (isAbortedCycle()) {
       return {
         status: 'stopped',
         port: null,
@@ -1434,7 +1453,7 @@ export class SagWatchDaemon {
     try {
       targets = await this.listTargets(port);
     } catch (err) {
-      if (this._stopped) {
+      if (isAbortedCycle()) {
         this._closeAllBridgeSessions();
         return {
           status: 'stopped',
@@ -1464,7 +1483,7 @@ export class SagWatchDaemon {
       return out;
     }
 
-    if (this._stopped) {
+    if (isAbortedCycle()) {
       this._closeAllBridgeSessions();
       return {
         status: 'stopped',
@@ -1503,7 +1522,7 @@ export class SagWatchDaemon {
     };
 
     for (const page of hostPages) {
-      if (this._stopped) break;
+      if (isAbortedCycle()) break;
       const key = String(page.id || page.webSocketDebuggerUrl);
       activeKeys.add(key);
       const prev = this.attachedTargets.get(key);
@@ -1513,7 +1532,7 @@ export class SagWatchDaemon {
         let needsReinject = false;
         if (prev && prev.wsUrl === page.webSocketDebuggerUrl && prev.url === page.url) {
           const probe = await this.evalTarget(page.webSocketDebuggerUrl, PROBE_EXPRESSION);
-          if (this._stopped) break;
+          if (isAbortedCycle()) break;
           if (probe?.locale && typeof probe.locale === 'string') probedLocale = probe.locale;
           if (probe?.state === 'yielded' || probe?.state === 'removed-by-user') {
             yielded += 1;
@@ -1532,9 +1551,20 @@ export class SagWatchDaemon {
           needsReinject = true;
         }
 
+        const liveCheck = await verifyLiveAntigravityHostTarget(page, this.evalTarget, { expectedPort: port });
+        if (isAbortedCycle()) break;
+        if (!liveCheck.ok) {
+          errors += 1;
+          this.attachedTargets.delete(key);
+          this._closeBridgeSession(key);
+          this.emit('target-skipped', { port, targetId: key, title: page.title || '', reason: liveCheck.reason });
+          continue;
+        }
+
         const bundle = getBundle(probedLocale);
+        if (isAbortedCycle()) break;
         const res = await this.evalTarget(page.webSocketDebuggerUrl, bundle.expression);
-        if (this._stopped) break;
+        if (isAbortedCycle()) break;
         if (res?.yielded) {
           yielded += 1;
           const nextStatus = res.removedByUser ? 'removed-by-user' : 'yielded';
@@ -1590,7 +1620,7 @@ export class SagWatchDaemon {
           this.emit('target-skipped', { port, targetId: key, title: page.title || '', result: res });
         }
       } catch (err) {
-        if (this._stopped) break;
+        if (isAbortedCycle()) break;
         errors += 1;
         this.attachedTargets.delete(key);
         this._closeBridgeSession(key);
@@ -1598,7 +1628,7 @@ export class SagWatchDaemon {
       }
     }
 
-    if (this._stopped) {
+    if (isAbortedCycle()) {
       this._closeAllBridgeSessions();
       return {
         status: 'stopped',
@@ -1653,6 +1683,10 @@ export class SagWatchDaemon {
 
   start() {
     if (this.running) return;
+    if (!this._customTranslatorService && (!this.translatorService || this.translatorService._closed)) {
+      this.translatorService = new TranslatorService(this._translatorOpts);
+    }
+    this._runGen += 1;
     this._stopped = false;
     this.running = true;
     const tick = async () => {
@@ -1677,6 +1711,7 @@ export class SagWatchDaemon {
   }
 
   stop() {
+    this._runGen += 1;
     this._stopped = true;
     this.running = false;
     if (this.timer) {
@@ -1684,6 +1719,7 @@ export class SagWatchDaemon {
       this.timer = null;
     }
     this._closeAllBridgeSessions();
+    try { this.translatorService?.close?.(); } catch {}
     this.emit('stopped', { trackedTargets: this.attachedTargets.size });
   }
 
@@ -1703,9 +1739,9 @@ export const SessionGuardWatchDaemon = SagWatchDaemon; // legacy alias
 
 export async function startWatchDaemonCli(argv = process.argv.slice(2), deps = {}) {
   const opts = parseWatchArgs(argv);
-  const rawCliPatch = buildConfigPatchFromOpts(opts);
   const localCfg =
     deps.loadLocalConfig === false ? null : readLocalSagConfig({ explicitPath: deps.localConfigPath || null });
+  const rawCliPatch = buildConfigPatchFromOpts(opts, localCfg);
   const cfgPatch = mergeMigratedConfigPatch(rawCliPatch, localCfg);
 
   const formatLog = (ev) => {

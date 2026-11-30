@@ -524,3 +524,34 @@ test('QuotaPulse: caps 5h raw entries via 60s minute-bucket compaction while pre
 
   ctl.destroy();
 });
+
+test('QuotaPulse: anchors static resetAt across repeat scans, avoids bare rate-limit false positives, and keeps dual buckets independent', () => {
+  const storage = createMockStorage();
+  let fakeNow = Date.UTC(2026, 4, 15, 18, 0, 0);
+  const banner = createMockNode({ role: 'status', text: '5h quota: 60% used · Resets in 1h 30m' });
+  const weeklyBanner = createMockNode({ role: 'status', text: 'Weekly quota: 20% · Resets in 2d' });
+  const proseMention = createMockNode({ role: 'status', text: 'Tip: check rate limit docs in settings' });
+  let nodes = [proseMention, banner, weeklyBanner];
+  const doc = { querySelectorAll: () => nodes };
+
+  const ctl = quotaPulse.createQuotaPulseController({
+    enabled: true,
+    storage,
+    doc,
+    now: () => fakeNow,
+  });
+
+  const scan1 = ctl.scanDomForSignals();
+  assert.equal(scan1.matched, true);
+  assert.equal(scan1.signal.rateLimited, false);
+  const d1 = ctl.getDebugState();
+  const firstReset5h = d1.buckets['5h'].resetAt;
+  assert.equal(d1.buckets.weekly.observedPct, 20);
+
+  // Advance clock 10 minutes with static DOM text: resetAt must NOT drift forward +10m
+  fakeNow += 10 * 60_000;
+  ctl.scanDomForSignals();
+  const d2 = ctl.getDebugState();
+  assert.equal(d2.buckets['5h'].resetAt, firstReset5h);
+  ctl.destroy();
+});

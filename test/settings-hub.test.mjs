@@ -165,6 +165,14 @@ function createHubDom({ savedTab = null, withNativeSettings = true } = {}) {
       dispatchEvent(ev) {
         for (const fn of ls.get(ev.type) || []) fn(ev);
       },
+      contains(target) {
+        let cur = target;
+        while (cur) {
+          if (cur === el) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      },
       focus() {
         doc.activeElement = el;
       },
@@ -757,5 +765,158 @@ test('Settings Hub & Status Pill polish: thought translation mt hides form, zh-C
     }
   } finally {
     api.destroy();
+  }
+});
+
+test('Core style ref-counting & prismBridge IME guard + root-scoped focus retention across re-renders', () => {
+  const { win, doc, storage } = createHubDom({ savedTab: 'ui' });
+  const coexist = require('../packages/core/coexist.js');
+  const styles = require('../packages/core/styles.js');
+  const draftGuard = require('../packages/core/draft-guard.js');
+  const readingNav = require('../packages/core/reading-nav.js');
+
+  // 1. Coexist shared stylesheet ref-counting: destroying 1 controller keeps styles for live siblings
+  const prismBridgeMod = require('../packages/core/prism-bridge.js');
+  const readingNavMod = require('../packages/core/reading-nav.js');
+  const conv = doc.createElement('div');
+  conv.setAttribute('data-testid', 'conversation-view');
+  for (let i = 1; i <= 2; i += 1) {
+    const b = doc.createElement('div');
+    b.setAttribute('data-testid', 'user-message-bubble');
+    b.textContent = `Turn ${i}`;
+    conv.appendChild(b);
+  }
+  doc.body.appendChild(conv);
+  const pb = prismBridgeMod.createPrismBridgeController({ win, doc, storage, coexist, styles, autoObserve: false, bindDrawerShortcut: false });
+  const rn = readingNavMod.createReadingNavController({ win, doc, coexist, styles, enabled: true, autoObserve: false });
+  assert.ok(doc.getElementById(styles.STYLE_ID));
+  pb.destroy();
+  assert.ok(doc.getElementById(styles.STYLE_ID), 'Destroying one module must keep shared stylesheet for live siblings');
+  rn.destroy();
+  assert.equal(doc.getElementById(styles.STYLE_ID), null, 'Destroying final module must remove stylesheet cleanly');
+
+  // 2. prismBridge IME composition guard & per-root focus preservation
+  const api = core.mountSag({
+    win,
+    doc,
+    storage,
+    autoPoll: false,
+    autoObserve: false,
+    bindVaultShortcut: false,
+    bindDrawerShortcut: false,
+    config: { modules: { themeStudio: true, hostI18n: true } },
+  });
+
+  try {
+    const sec = doc.querySelector(`[data-testid="${prismBridgeMod.NATIVE_SECTION_TESTID}"]`);
+    assert.ok(sec);
+    const searchInp = sec.querySelector('[data-testid="ag-sag-search-input"]');
+    searchInp.focus();
+    searchInp.value = '主题';
+    doc.dispatchEvent({ type: 'compositionstart', target: searchInp });
+
+    // Triggering host language change during IME composition must defer DOM tear-down
+    doc.documentElement.setAttribute('data-ag-cs-lang', 'en');
+    api.prismBridge.sync();
+    assert.equal(sec.querySelector('[data-testid="ag-sag-search-input"]'), searchInp, 'Active IME input node must stay mounted during composition');
+
+    // compositionend flushes deferred view refresh cleanly and restores focus inside same root
+    doc.dispatchEvent({ type: 'compositionend', target: searchInp });
+    const postInp = sec.querySelector('[data-testid="ag-sag-search-input"]');
+    assert.notEqual(postInp, null);
+    assert.equal(doc.activeElement, postInp, 'Focus must stay on search input within native root after deferred refresh');
+
+    // Swatch click preserves focus on the clicked swatch card within the same root (even when drawer is closed)
+    const swatch = sec.querySelector('[data-ag-sag-theme="midnight-ink"]');
+    swatch.focus();
+    swatch.click();
+    assert.equal(doc.activeElement, sec.querySelector('[data-ag-sag-theme="midnight-ink"]'));
+  } finally {
+    api.destroy();
+  }
+
+  // 3. Unmarked external stylesheet protection + active sibling ref-count respected by api.destroy()
+  {
+    const extDoc = win.document;
+    const extStyle = extDoc.createElement('style');
+    extStyle.id = styles.STYLE_ID;
+    extStyle.textContent = '/* host-style */';
+    extDoc.head.appendChild(extStyle);
+    const relExt = coexist.acquireStyleSheet(extDoc, styles.STYLE_ID, styles.CORE_CSS);
+    assert.equal(extStyle.textContent, '/* host-style */', 'External same-ID style must not be overwritten');
+    relExt();
+    assert.equal(extDoc.getElementById(styles.STYLE_ID), extStyle, 'Releasing ref must not remove unmanaged external style');
+    extStyle.remove();
+
+    const liveRel = coexist.acquireStyleSheet(extDoc, styles.STYLE_ID, styles.CORE_CSS);
+    const api2 = core.mountSag({ win, doc: extDoc, storage, autoPoll: false, autoObserve: false });
+    api2.destroy();
+    assert.ok(extDoc.getElementById(styles.STYLE_ID), 'api.destroy() must not strip shared stylesheet held by live sibling');
+    liveRel();
+    assert.equal(extDoc.getElementById(styles.STYLE_ID), null);
+  }
+
+  // 4. Plain search focus refreshes immediately on host language change; IME composing Esc & top-layer modal Esc isolation
+  const api3 = core.mountSag({
+    win,
+    doc,
+    storage,
+    autoPoll: false,
+    autoObserve: false,
+    bindVaultShortcut: false,
+    config: { modules: { promptLibrary: true, hostI18n: true } },
+  });
+  try {
+    doc.documentElement.setAttribute('data-ag-cs-lang', 'zh-CN');
+    api3.prismBridge.sync();
+    api3.prismBridge.openDrawer();
+    const drawer = doc.querySelector(`[data-testid="${prismBridge.DRAWER_TESTID}"]`);
+    const dInp = drawer.querySelector('[data-testid="ag-sag-search-input"]');
+    dInp.focus();
+
+    // Plain focus without compositionstart refreshes immediately without needing extra sync()
+    doc.documentElement.setAttribute('data-ag-cs-lang', 'en');
+    api3.prismBridge.sync();
+    assert.ok(drawer.textContent.includes('Common'), 'Plain focus inside search input must not stall language updates');
+
+    // Esc with isComposing / keyCode 229 must not close drawer
+    doc.dispatchEvent({
+      type: 'keydown',
+      key: 'Escape',
+      isComposing: true,
+      keyCode: 229,
+      target: doc.activeElement,
+      defaultPrevented: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopPropagation() {},
+    });
+    assert.equal(api3.prismBridge.getDebugState().drawerOpen, true, 'IME Escape must not close drawer');
+
+    // Higher modal (Prompt Library) open above drawer: first Esc closes only Prompt Library
+    api3.promptLibrary.open();
+    assert.equal(api3.promptLibrary.getDebugState().modalOpen, true);
+    doc.dispatchEvent({
+      type: 'keydown',
+      key: 'Escape',
+      target: doc.activeElement,
+      defaultPrevented: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopPropagation() {},
+    });
+    assert.equal(api3.promptLibrary.getDebugState().modalOpen, false);
+    assert.equal(api3.prismBridge.getDebugState().drawerOpen, true, 'First Esc must only close top-most modal, keeping drawer open');
+
+    // Second Esc closes drawer cleanly
+    doc.dispatchEvent({
+      type: 'keydown',
+      key: 'Escape',
+      target: doc.activeElement,
+      defaultPrevented: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopPropagation() {},
+    });
+    assert.equal(api3.prismBridge.getDebugState().drawerOpen, false);
+  } finally {
+    api3.destroy();
   }
 });

@@ -306,6 +306,11 @@
         cv?.closest?.('[data-cascade-id]')?.getAttribute?.('data-cascade-id') ||
         '';
       if (cvCid && GUID_RE.test(cvCid.trim())) return cvCid.trim().toLowerCase();
+      const paneCount = doc?.querySelectorAll?.('[data-testid="conversation-view"]')?.length || 0;
+      const scopedSplit = Boolean(paneCount > 1);
+      // In split view, never collapse unrelated panes onto a shared "default-session" persistence key;
+      // return empty string so callers keep in-memory pane state until a reliable GUID arrives.
+      if (scopedSplit) return '';
       const pathname = String(win?.location?.pathname || '');
       const m = pathname.match(/\/c\/([0-9a-f-]{36})/i);
       if (m && m[1]) return m[1].toLowerCase();
@@ -370,11 +375,12 @@
   }
 
   function readFromPulseShadowDom(doc, scopeEl = null) {
-    const root = isConnectedNode(scopeEl) ? scopeEl : doc;
+    const explicitScope = Boolean(isConnectedNode(scopeEl) && scopeEl !== doc);
+    const root = explicitScope ? scopeEl : doc;
     if (!root || typeof root.querySelectorAll !== 'function') return null;
     const sel = '#ag-prism-pulse-bar, [data-ag-prism-pulse-bar="true"], #ag-pulse-status-bar, [data-ag-pulse-bar="true"]';
     let hosts = root.querySelectorAll(sel);
-    if ((!hosts || hosts.length === 0) && root !== doc && doc?.querySelectorAll) {
+    if ((!hosts || hosts.length === 0) && !explicitScope && doc?.querySelectorAll) {
       hosts = doc.querySelectorAll(sel);
     }
     for (let i = 0; i < hosts.length; i++) {
@@ -655,6 +661,7 @@
         ''
       ).trim().toLowerCase();
     const bridges = [win?.__agPrismMetricsBridge, win?.agPulseHost].filter((b) => b && typeof b.getMetrics === 'function');
+    const multiPane = (doc?.querySelectorAll?.('[data-testid="conversation-view"]')?.length || 0) > 1;
     for (const bridge of bridges) {
       const latest = typeof bridge.getLatestSnapshot === 'function' ? bridge.getLatestSnapshot() : null;
       const latestCid = extractPayloadCid(latest);
@@ -663,7 +670,7 @@
       const fromLatest = latestMatches ? extractFromBridgePayload(latest) : null;
       const live = await withTimeout(bridge.getMetrics({ conversationId: cascadeId, force: false }), 1500);
       const liveCid = extractPayloadCid(live);
-      const liveMatches = !liveCid || !hasRealCid || liveCid === normCid;
+      const liveMatches = hasRealCid && (multiPane || liveCid) ? liveCid === normCid : (!liveCid || !hasRealCid || liveCid === normCid);
       const parsed = (liveMatches ? extractFromBridgePayload(live) : null) || fromLatest;
       if (parsed) {
         return attachTelemetry({

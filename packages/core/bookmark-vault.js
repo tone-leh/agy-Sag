@@ -260,8 +260,35 @@
   function createBookmarkVaultController(options = {}) {
     const win = options.win || globalRoot;
     const doc = options.doc || win?.document || null;
-    const storage = options.storage !== undefined ? options.storage : win?.localStorage || null;
     const coexist = options.coexist || resolveDep('__agSgCoexist', './coexist.js');
+    const uiEl = (tag, cls, txt, attrs, ch) => {
+      if (coexist?.el) return coexist.el(doc, tag, cls, txt, attrs, ch);
+      const n = doc.createElement(tag || 'div');
+      if (cls) n.className = cls;
+      if (txt != null && txt !== '') n.textContent = String(txt);
+      for (const k in attrs) {
+        const v = attrs[k];
+        if (v == null || v === false) continue;
+        if (k === 'disabled' || k === 'hidden') n[k] = true;
+        else if (k === 'title' || k === 'value' || k === 'type' || k === 'placeholder') n[k] = String(v);
+        n.setAttribute?.(k, v === true ? '' : String(v));
+      }
+      if (Array.isArray(ch)) for (let i = 0; i < ch.length; i += 1) if (ch[i]) n.appendChild(ch[i]);
+      return n;
+    };
+    const uiBtn = (cls, txt, attrs, fn, stop, ch) => {
+      if (coexist?.btn) return coexist.btn(doc, cls, txt, attrs, fn, stop, ch);
+      const n = uiEl('button', cls, txt, attrs, ch);
+      if (!attrs || attrs.type === undefined) n.type = 'button';
+      if (typeof fn === 'function') n.addEventListener?.('click', (e) => { if (stop) { e?.preventDefault?.(); e?.stopPropagation?.(); } return fn(e); });
+      return n;
+    };
+    const storage =
+      typeof coexist?.getSafeStorage === 'function'
+        ? coexist.getSafeStorage(options, win)
+        : options.storage !== undefined
+          ? options.storage
+          : (() => { try { return win?.localStorage || null; } catch { return null; } })();
     const exporter = options.exporter || resolveDep('__agSgPrecompactExport', './precompact-export.js');
     const handoff = options.handoff || resolveDep('__agSgRecoveryHandoff', './recovery-handoff.js');
     const i18n = options.i18n || resolveDep('__agSgI18n', './i18n.js');
@@ -273,6 +300,7 @@
     let sessionSearchState = { loading: false, offline: false, query: '', results: [], scanned: 0 };
     let searchTimer = null;
     let searchSeq = 0;
+    let searchAbortCtl = null;
     let destroyed = false;
     let overlayEl = null;
     let searchEl = null;
@@ -296,9 +324,21 @@
       tabSessBtn.setAttribute('aria-pressed', String(scope === 'sessions'));
     }
 
+    function abortPendingSearch() {
+      searchSeq += 1;
+      if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
+      if (searchAbortCtl) {
+        try { searchAbortCtl.abort(); } catch {}
+        searchAbortCtl = null;
+      }
+      if (sessionSearchState.loading) {
+        sessionSearchState = { ...sessionSearchState, loading: false };
+      }
+    }
+
     async function runSessionSearch(immediate = false) {
       if (!hasSessionSearch || destroyed || scope !== 'sessions') return;
-      if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
+      abortPendingSearch();
       const q = String(query || '').trim();
       if (q.length < 2) {
         sessionSearchState = { loading: false, offline: false, query: q, results: [], scanned: 0 };
@@ -307,11 +347,15 @@
       }
       const exec = async () => {
         const seq = ++searchSeq;
+        if (searchAbortCtl) { try { searchAbortCtl.abort(); } catch {} }
+        const AbortCtor = win?.AbortController || globalRoot?.AbortController || globalThis.AbortController;
+        const ctl = typeof AbortCtor === 'function' ? new AbortCtor() : null;
+        searchAbortCtl = ctl;
         sessionSearchState = { loading: true, offline: false, query: q, results: [], scanned: 0 };
         renderBody();
         try {
-          const res = await options.onSearchSessions(q);
-          if (destroyed || seq !== searchSeq || scope !== 'sessions') return;
+          const res = await options.onSearchSessions(q, ctl ? { signal: ctl.signal } : undefined);
+          if (destroyed || !isOpen || seq !== searchSeq || scope !== 'sessions' || ctl?.signal?.aborted) return;
           if (!res || res.offline || !res.ok) {
             sessionSearchState = { loading: false, offline: true, query: q, results: [], scanned: 0 };
           } else {
@@ -324,7 +368,7 @@
             };
           }
         } catch {
-          if (destroyed || seq !== searchSeq || scope !== 'sessions') return;
+          if (destroyed || !isOpen || seq !== searchSeq || scope !== 'sessions' || ctl?.signal?.aborted) return;
           sessionSearchState = { loading: false, offline: true, query: q, results: [], scanned: 0 };
         }
         renderBody();
@@ -347,37 +391,23 @@
               : `${st.results.length} session(s) · ${st.scanned} scanned`;
       }
       if (!st.query || st.query.length < 2) {
-        const empty = doc.createElement('div');
-        empty.className = 'ag-sg-vault-empty';
-        empty.textContent = i18n.getSagStrings(getLang()).vaultQueryHint;
-        bodyEl.appendChild(empty);
+        bodyEl.appendChild(uiEl('div', 'ag-sg-vault-empty', i18n.getSagStrings(getLang()).vaultQueryHint));
         return;
       }
       if (st.loading) {
-        const el = doc.createElement('div');
-        el.className = 'ag-sg-vault-empty';
-        el.textContent = zh ? '正在只读检索本地历史会话…' : 'Searching sanitized transcripts…';
-        bodyEl.appendChild(el);
+        bodyEl.appendChild(uiEl('div', 'ag-sg-vault-empty', zh ? '正在只读检索本地历史会话…' : 'Searching sanitized transcripts…'));
         return;
       }
       if (st.offline) {
-        const el = doc.createElement('div');
-        el.className = 'ag-sg-vault-empty';
-        el.textContent = i18n.getSagStrings(getLang()).vaultOffline;
-        bodyEl.appendChild(el);
+        bodyEl.appendChild(uiEl('div', 'ag-sg-vault-empty', i18n.getSagStrings(getLang()).vaultOffline));
         return;
       }
       if (!st.results.length) {
-        const el = doc.createElement('div');
-        el.className = 'ag-sg-vault-empty';
-        el.textContent = S().vaultNoMatch;
-        bodyEl.appendChild(el);
+        bodyEl.appendChild(uiEl('div', 'ag-sg-vault-empty', S().vaultNoMatch));
         return;
       }
       for (const s of st.results) {
-        const card = doc.createElement('div');
-        card.className = 'ag-sg-vault-card';
-        card.setAttribute('data-ag-sg-session-hit', s.sessionId);
+        const card = uiEl('div', 'ag-sg-vault-card', '', { 'data-ag-sg-session-hit': s.sessionId });
         const chead = doc.createElement('div');
         chead.className = 'ag-sg-vault-card-head';
         const left = doc.createElement('div');
@@ -428,7 +458,10 @@
       const totalItems = matched.reduce((acc, s) => acc + s.items.length, 0);
 
       if (statsEl) {
-        statsEl.textContent = i18n.formatTemplate(strings.vaultStats, { sessions: matched.length, items: totalItems });
+        const baseStats = i18n.formatTemplate(strings.vaultStats, { sessions: matched.length, items: totalItems });
+        statsEl.textContent = String(query || '').trim()
+          ? `${baseStats}${isZh() ? '（仅匹配项）' : ' (filtered)'}`
+          : baseStats;
       }
 
       if (matched.length === 0) {
@@ -490,44 +523,24 @@
           headActs.appendChild(handoffBtn);
         }
 
-        const clearBtn = doc.createElement('button');
-        clearBtn.type = 'button';
-        clearBtn.className = 'ag-sg-btn';
-        clearBtn.setAttribute('data-ag-sg-vault-clear', s.cascadeId);
-        clearBtn.textContent = strings.vaultClearSession;
-        clearBtn.addEventListener('click', (ev) => {
-          ev?.preventDefault?.();
-          ev?.stopPropagation?.();
-          clearSessionFromVault(storage, s.cascadeId);
-          if (typeof options.onVaultMutated === 'function') options.onVaultMutated({ cascadeId: s.cascadeId });
-          renderBody();
-        });
-        headActs.appendChild(clearBtn);
-
+        headActs.appendChild(
+          uiBtn('ag-sg-btn', strings.vaultClearSession, { 'data-ag-sg-vault-clear': s.cascadeId }, () => {
+            clearSessionFromVault(storage, s.cascadeId);
+            if (typeof options.onVaultMutated === 'function') options.onVaultMutated({ cascadeId: s.cascadeId });
+            renderBody();
+          }, 1)
+        );
         chead.appendChild(left);
         chead.appendChild(headActs);
         card.appendChild(chead);
 
         for (const it of s.items) {
-          const row = doc.createElement('div');
-          row.className = 'ag-sg-vault-turn';
-
-          const txt = doc.createElement('div');
-          txt.className = 'ag-sg-vault-turn-text';
-          const numBadge = doc.createElement('span');
-          numBadge.className = 'ag-sg-bm-num';
-          numBadge.textContent = `★ ${i18n.formatTemplate(strings.bmTurnPrefix, { n: it.turnNum })} `;
-          txt.appendChild(numBadge);
-          const qSpan = doc.createElement('span');
-          qSpan.textContent = it.snippet;
-          txt.appendChild(qSpan);
-
-          if (it.replySnippet) {
-            const rep = doc.createElement('div');
-            rep.className = 'ag-sg-vault-reply';
-            rep.textContent = `→ ${it.replySnippet}`;
-            txt.appendChild(rep);
-          }
+          const row = uiEl('div', 'ag-sg-vault-turn');
+          const txt = uiEl('div', 'ag-sg-vault-turn-text', '', null, [
+            uiEl('span', 'ag-sg-bm-num', `★ ${i18n.formatTemplate(strings.bmTurnPrefix, { n: it.turnNum })} `),
+            uiEl('span', '', it.snippet),
+            it.replySnippet ? uiEl('div', 'ag-sg-vault-reply', `→ ${it.replySnippet}`) : null,
+          ]);
 
           const rm = doc.createElement('button');
           rm.type = 'button';
@@ -556,46 +569,27 @@
       if (overlayEl && overlayEl.isConnected !== false) return overlayEl;
       const strings = S();
 
-      overlayEl = coexist.markOwnedNoTranslate(doc.createElement('div'));
-      overlayEl.className = 'ag-sg-vault-overlay';
-      overlayEl.setAttribute('data-testid', 'ag-sg-vault-overlay');
-      overlayEl.hidden = true;
+      overlayEl = uiEl('div', 'ag-sg-vault-overlay', '', { 'data-testid': 'ag-sg-vault-overlay', hidden: true });
       overlayEl.addEventListener('click', (ev) => {
         if (ev?.target === overlayEl) close();
       });
 
-      const modal = doc.createElement('div');
-      modal.className = 'ag-sg-vault-modal';
-      modal.setAttribute('role', 'dialog');
-      modal.setAttribute('data-testid', 'ag-sg-vault-modal');
+      const modal = uiEl('div', 'ag-sg-vault-modal', '', { role: 'dialog', 'data-testid': 'ag-sg-vault-modal' });
+      statsEl = uiEl('div', 'ag-sg-vault-stats');
+      const head = uiEl('div', 'ag-sg-vault-head', '', null, [
+        uiEl('div', '', '', null, [
+          uiEl('div', 'ag-sg-vault-title', strings.vaultTitle),
+          statsEl,
+        ]),
+        uiBtn('ag-sg-btn', strings.vaultClose, { 'data-ag-sg-act': 'vault-close' }, () => close()),
+      ]);
 
-      const head = doc.createElement('div');
-      head.className = 'ag-sg-vault-head';
-      const titleWrap = doc.createElement('div');
-      const titleEl = doc.createElement('div');
-      titleEl.className = 'ag-sg-vault-title';
-      titleEl.textContent = strings.vaultTitle;
-      statsEl = doc.createElement('div');
-      statsEl.className = 'ag-sg-vault-stats';
-      titleWrap.appendChild(titleEl);
-      titleWrap.appendChild(statsEl);
-
-      const closeBtn = doc.createElement('button');
-      closeBtn.type = 'button';
-      closeBtn.className = 'ag-sg-btn';
-      closeBtn.setAttribute('data-ag-sg-act', 'vault-close');
-      closeBtn.textContent = strings.vaultClose;
-      closeBtn.addEventListener('click', () => close());
-
-      head.appendChild(titleWrap);
-      head.appendChild(closeBtn);
-
-      searchEl = doc.createElement('input');
-      searchEl.type = 'search';
-      searchEl.className = 'ag-sg-vault-search';
-      searchEl.setAttribute('data-testid', 'ag-sg-vault-search');
-      searchEl.placeholder = strings.vaultSearchPlaceholder;
-      searchEl.value = query;
+      searchEl = uiEl('input', 'ag-sg-vault-search', '', {
+        type: 'search',
+        'data-testid': 'ag-sg-vault-search',
+        placeholder: strings.vaultSearchPlaceholder,
+        value: query,
+      });
       searchEl.addEventListener('input', () => {
         query = searchEl.value || '';
         if (scope === 'sessions' && hasSessionSearch) void runSessionSearch(false);
@@ -604,49 +598,25 @@
 
       let scopeBar = null;
       if (hasSessionSearch) {
-        scopeBar = doc.createElement('div');
-        scopeBar.className = 'ag-sg-actions';
-        scopeBar.className += ' ag-sg-vault-scope';
         const zh = isZh();
-        tabBmBtn = doc.createElement('button');
-        tabBmBtn.type = 'button';
-        tabBmBtn.className = 'ag-sg-btn ag-sg-btn-primary';
-        tabBmBtn.setAttribute('data-ag-sg-vault-tab', 'bookmarks');
-        tabBmBtn.textContent = zh ? '★ 书签' : '★ Bookmarks';
-        tabBmBtn.addEventListener('click', () => {
+        tabBmBtn = uiBtn('ag-sg-btn ag-sg-btn-primary', zh ? '★ 书签' : '★ Bookmarks', { 'data-ag-sg-vault-tab': 'bookmarks' }, () => {
+          abortPendingSearch();
           scope = 'bookmarks';
           renderBody();
         });
-        tabSessBtn = doc.createElement('button');
-        tabSessBtn.type = 'button';
-        tabSessBtn.className = 'ag-sg-btn';
-        tabSessBtn.setAttribute('data-ag-sg-vault-tab', 'sessions');
-        tabSessBtn.textContent = i18n.getSagStrings(getLang()).vaultAll;
-        tabSessBtn.addEventListener('click', () => {
+        tabSessBtn = uiBtn('ag-sg-btn', i18n.getSagStrings(getLang()).vaultAll, { 'data-ag-sg-vault-tab': 'sessions' }, () => {
           scope = 'sessions';
           void runSessionSearch(true);
         });
-        scopeBar.appendChild(tabBmBtn);
-        scopeBar.appendChild(tabSessBtn);
+        scopeBar = uiEl('div', 'ag-sg-actions ag-sg-vault-scope', '', null, [tabBmBtn, tabSessBtn]);
       }
 
-      bodyEl = doc.createElement('div');
-      bodyEl.className = 'ag-sg-vault-body';
+      bodyEl = uiEl('div', 'ag-sg-vault-body');
+      const foot = uiEl('div', 'ag-sg-vault-foot');
+      statusEl = uiEl('span', 'ag-sg-vault-stats');
+      const footBtns = uiEl('div', 'ag-sg-actions');
 
-      const foot = doc.createElement('div');
-      foot.className = 'ag-sg-vault-foot';
-      statusEl = doc.createElement('span');
-      statusEl.className = 'ag-sg-vault-stats';
-
-      const footBtns = doc.createElement('div');
-      footBtns.className = 'ag-sg-actions';
-
-      const copyAllBtn = doc.createElement('button');
-      copyAllBtn.type = 'button';
-      copyAllBtn.className = 'ag-sg-btn';
-      copyAllBtn.setAttribute('data-ag-sg-act', 'vault-copy-all');
-      copyAllBtn.textContent = strings.vaultCopyAll;
-      copyAllBtn.addEventListener('click', async () => {
+      const copyAllBtn = uiBtn('ag-sg-btn', strings.vaultCopyAll, { 'data-ag-sg-act': 'vault-copy-all' }, async () => {
         const res = buildVaultMarkdown(searchVault(storage, query), { strings: S() });
         if (!res.ok) return;
         await exporter?.copyRecapToClipboard?.(res.markdown, win);
@@ -654,12 +624,7 @@
         statusEl.textContent = i18n.formatTemplate(S().vaultCopiedToast, { sessions: res.sessions });
       });
 
-      const dlAllBtn = doc.createElement('button');
-      dlAllBtn.type = 'button';
-      dlAllBtn.className = 'ag-sg-btn ag-sg-btn-primary';
-      dlAllBtn.setAttribute('data-ag-sg-act', 'vault-download-all');
-      dlAllBtn.textContent = strings.vaultDownloadAll;
-      dlAllBtn.addEventListener('click', () => {
+      const dlAllBtn = uiBtn('ag-sg-btn ag-sg-btn-primary', strings.vaultDownloadAll, { 'data-ag-sg-act': 'vault-download-all' }, () => {
         const res = buildVaultMarkdown(searchVault(storage, query), { strings: S() });
         if (!res.ok) return;
         const filename = exporter
@@ -699,11 +664,15 @@
       if (searchEl) searchEl.value = query;
       if (statusEl) statusEl.textContent = '';
       renderBody();
+      if (hasSessionSearch && scope === 'sessions' && String(query || '').trim().length >= 2) {
+        void runSessionSearch(true);
+      }
       searchEl?.focus?.();
     }
 
     function close() {
       isOpen = false;
+      abortPendingSearch();
       if (overlayEl) overlayEl.hidden = true;
       if (returnFocus?.isConnected && overlayEl?.contains?.(doc.activeElement)) returnFocus.focus?.();
       returnFocus = null;
@@ -733,7 +702,7 @@
       if (destroyed) return;
       destroyed = true;
       isOpen = false;
-      if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
+      abortPendingSearch();
       while (listeners.length) {
         try { listeners.pop()(); } catch {}
       }
@@ -750,6 +719,7 @@
           scope = 'sessions';
           return runSessionSearch(true);
         }
+        abortPendingSearch();
         scope = 'bookmarks';
         renderBody();
         return Promise.resolve();

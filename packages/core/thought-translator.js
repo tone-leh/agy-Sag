@@ -113,7 +113,8 @@
     if (btn.getAttribute?.('data-op-thought-state') === 'streaming' || btn.getAttribute?.('data-ag-cs-spark-streaming') === '1') return true;
     try { if (btn.querySelector?.('.animate-spin, .animate-pulse, .animate-shimmer-text, [class*="animate-shimmer"]')) return true; } catch {}
     const txt = String(btn.textContent || '').trim();
-    return /thinking|正在思考|思考中|推演中/i.test(txt) && !/\d+\s*(s|sec|秒|m|min|分)/i.test(txt);
+    return /thinking|正在思考|思考中|推演中|考え中|생각\s*중|사고\s*중|pensando|réflexion|en\s+train\s+de\s+réfléchir|denkt\s+nach|überlegt|думает|размышляет|refletindo/i.test(txt) &&
+      !/\d+\s*(s|sec|secs?|seconds?|秒鐘?|秒钟|m|mins?|minutes?|分|분|мин|ч|h)\b/i.test(txt);
   }
 
   function findThoughtPanel(btn) {
@@ -195,18 +196,9 @@
     const titleQueuedSet = new WeakSet();
     let titleInFlight = 0;
 
-    const safeAppend = (p, n) =>
-      typeof coexist?.safeAppendChild === 'function' ? coexist.safeAppendChild(p, n) : (p?.appendChild?.(n), true);
-    const safeInsert = (p, n, ref) => {
-      if (typeof coexist?.safeInsertBefore === 'function') return coexist.safeInsertBefore(p, n, ref);
-      try {
-        if (ref && ref.parentElement === p && typeof p.insertBefore === 'function') p.insertBefore(n, ref);
-        else p?.appendChild?.(n);
-        return true;
-      } catch { return false; }
-    };
-    const safeRemove = (n) =>
-      typeof coexist?.safeRemoveNode === 'function' ? coexist.safeRemoveNode(n) : (n?.remove?.(), true);
+    const safeAppend = (p, n) => coexist.safeAppendChild(p, n);
+    const safeInsert = (p, n, ref) => coexist.safeInsertBefore(p, n, ref);
+    const safeRemove = (n) => coexist.safeRemoveNode(n);
 
     const callWithTimeout = (fn, req) =>
       new Promise((resolve, reject) => {
@@ -317,73 +309,109 @@
         if (!safeAppend(panel, box)) return;
       }
       st.boxEl = box;
-      while (box.firstChild) box.removeChild(box.firstChild);
 
-      const head = doc.createElement('div');
-      head.className = 'ag-sag-thought-box-head';
-      const tag = doc.createElement('span');
-      tag.className = 'ag-sag-thought-tag';
       const diag = meta.error ? classifyTranslateError(meta.error, meta.lang || getEffectiveTargetLang()) : null;
-      tag.setAttribute('role', 'status');
-      tag.textContent = meta.stopped ? T().translationStopped : diag ? T().translationFailed
-        : meta.loading || meta.streaming ? T().translationWorking : T().translationReady;
-      head.appendChild(tag);
-
-      const acts = doc.createElement('div');
-      acts.className = 'ag-sag-thought-actions';
-      const toggleBtn = doc.createElement('button');
-      toggleBtn.type = 'button';
-      toggleBtn.className = 'ag-sag-thought-btn';
-      toggleBtn.setAttribute('data-testid', 'ag-sag-thought-toggle');
-      const syncToggleLabel = () => {
-        toggleBtn.textContent = st.showOriginal ? T().translationReady
+      const syncToggleLabel = (btnEl) => {
+        if (!btnEl) return;
+        btnEl.textContent = st.showOriginal ? T().translationReady
           : viewMode === 'translated' ? T().translationOriginal : T().translationHide;
       };
-      syncToggleLabel();
-      toggleBtn.addEventListener('click', (ev) => {
-        ev?.preventDefault?.(); ev?.stopPropagation?.();
-        st.showOriginal = !st.showOriginal;
-        applyViewModeToPanel(panel, st);
-        syncToggleLabel();
-      });
-      acts.appendChild(toggleBtn);
 
-      const retryBtn = doc.createElement('button');
-      retryBtn.type = 'button';
-      retryBtn.className = 'ag-sag-thought-btn';
-      retryBtn.setAttribute('data-testid', 'ag-sag-thought-retry');
-      retryBtn.textContent = T().translationRetry;
-      retryBtn.addEventListener('click', (ev) => {
-        ev?.preventDefault?.(); ev?.stopPropagation?.();
-        void translatePanel(panel, { force: true });
-      });
-      acts.appendChild(retryBtn);
-      if (meta.loading && meta.request) {
-        const stop = doc.createElement('button');
-        stop.type = 'button';
-        stop.className = 'ag-sag-thought-btn';
-        stop.textContent = T().translationStop;
-        stop.addEventListener('click', () => {
-          if (!validThought(meta.request)) return;
-          meta.request.stopped = true;
-          renderTranslatedBox(panel, '', { sourceText: meta.sourceText, stopped: true });
+      let head = box.querySelector?.('.ag-sag-thought-box-head') || null;
+      let tag = head?.querySelector?.('.ag-sag-thought-tag') || null;
+      let acts = head?.querySelector?.('.ag-sag-thought-actions') || null;
+      let toggleBtn = acts?.querySelector?.('[data-testid="ag-sag-thought-toggle"]') || null;
+      let retryBtn = acts?.querySelector?.('[data-testid="ag-sag-thought-retry"]') || null;
+      let body = box.querySelector?.('.ag-sag-thought-body') || null;
+
+      if (!head || !tag || !acts || !toggleBtn || !retryBtn || !body) {
+        while (box.firstChild) box.removeChild(box.firstChild);
+        head = doc.createElement('div');
+        head.className = 'ag-sag-thought-box-head';
+        tag = doc.createElement('span');
+        tag.className = 'ag-sag-thought-tag';
+        tag.setAttribute('role', 'status');
+        head.appendChild(tag);
+
+        acts = doc.createElement('div');
+        acts.className = 'ag-sag-thought-actions';
+        toggleBtn = doc.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 'ag-sag-thought-btn';
+        toggleBtn.setAttribute('data-testid', 'ag-sag-thought-toggle');
+        toggleBtn.addEventListener('click', (ev) => {
+          ev?.preventDefault?.(); ev?.stopPropagation?.();
+          st.showOriginal = !st.showOriginal;
+          applyViewModeToPanel(panel, st);
+          syncToggleLabel(toggleBtn);
         });
-        acts.appendChild(stop);
-      }
-      head.appendChild(acts);
-      box.appendChild(head);
+        acts.appendChild(toggleBtn);
 
-      const body = doc.createElement('div');
-      body.className = 'ag-sag-thought-body';
-      body.setAttribute('data-testid', 'ag-sag-thought-body');
+        retryBtn = doc.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.className = 'ag-sag-thought-btn';
+        retryBtn.setAttribute('data-testid', 'ag-sag-thought-retry');
+        retryBtn.addEventListener('click', (ev) => {
+          ev?.preventDefault?.(); ev?.stopPropagation?.();
+          void translatePanel(panel, { force: true });
+        });
+        acts.appendChild(retryBtn);
+        head.appendChild(acts);
+
+        body = doc.createElement('div');
+        body.className = 'ag-sag-thought-body';
+        body.setAttribute('data-testid', 'ag-sag-thought-body');
+        box.appendChild(head);
+        box.appendChild(body);
+      }
+
+      tag.textContent = meta.stopped ? T().translationStopped : diag ? T().translationFailed
+        : meta.loading || meta.streaming ? T().translationWorking : T().translationReady;
+      syncToggleLabel(toggleBtn);
+      retryBtn.textContent = T().translationRetry;
+
+      const stCur = panelState.get(panel);
+      if (stCur && meta.loading && meta.request) {
+        stCur.currentRequest = meta.request;
+      } else if (stCur && !meta.loading && !meta.streaming) {
+        stCur.currentRequest = null;
+      }
+
+      const oldStop = acts.querySelector?.('[data-testid="ag-sag-thought-stop"]') || null;
+      if (meta.loading && meta.request) {
+        if (!oldStop) {
+          const stop = doc.createElement('button');
+          stop.type = 'button';
+          stop.className = 'ag-sag-thought-btn';
+          stop.setAttribute('data-testid', 'ag-sag-thought-stop');
+          stop.textContent = T().translationStop;
+          stop.addEventListener('click', () => {
+            const activeReq = panelState.get(panel)?.currentRequest;
+            if (!validThought(activeReq)) return;
+            activeReq.stopped = true;
+            if (panelState.get(panel)) panelState.get(panel).currentRequest = null;
+            renderTranslatedBox(panel, '', { sourceText: activeReq.sourceText, stopped: true });
+          });
+          acts.appendChild(stop);
+        } else {
+          oldStop.textContent = T().translationStop;
+        }
+      } else if (oldStop) {
+        safeRemove(oldStop);
+      }
+
       if (diag) {
         body.setAttribute('data-tone', 'error');
         body.setAttribute('data-error-kind', diag.kind);
+        body.removeAttribute?.('data-streaming');
+        fillBodyParagraphs(body, diag.message);
       } else {
+        body.removeAttribute?.('data-tone');
+        body.removeAttribute?.('data-error-kind');
         if (meta.streaming) body.setAttribute('data-streaming', '1');
+        else body.removeAttribute?.('data-streaming');
         fillBodyParagraphs(body, translatedText);
       }
-      box.appendChild(body);
       applyViewModeToPanel(panel, st);
     };
 
@@ -538,6 +566,7 @@
 
     const dispatchTitleBatch = (tasks) => {
       if (!tasks.length) return;
+      const batchEpoch = runEpoch;
       for (const t of tasks) inFlightKeys.add(t.key);
       const first = tasks[0];
       void callWithTimeout(options.onRequestBatchTitles, {
@@ -547,9 +576,11 @@
         items: tasks.map((t, idx) => ({ id: String(idx), text: t.origText })),
       })
         .then((res) => {
+          if (batchEpoch !== runEpoch || destroyed || !enabled || !translateTitles) return;
           if (!res?.ok || !res.data) return;
           const list = Array.isArray(res.data.results) ? res.data.results : Array.isArray(res.data.translations) ? res.data.translations : [];
           for (let i = 0; i < list.length; i += 1) {
+            if (batchEpoch !== runEpoch || destroyed || !enabled || !translateTitles) break;
             const item = list[i];
             if (typeof item === 'string') { if (tasks[i]) applyTranslatedTitle(tasks[i], item); continue; }
             const idx = Number.isInteger(item?.index) ? item.index : Number(item?.id);

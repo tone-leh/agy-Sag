@@ -574,3 +574,194 @@ test('Regression [Critical #1 / Medium #2 / Medium #3 / Low #4]: zero MutationOb
     api.destroy();
   }
 });
+
+test('PromptLibrary keyboard accessibility: listbox ARIA, in-place Arrow/Home/End, Enter safety on buttons, IME guard, Tab trap & focus restoration', () => {
+  const { win, doc, storage, editor } = createPromptDom({ lexical: false, initialDraft: '' });
+  const pl = promptLib.createPromptLibraryController({
+    win,
+    doc,
+    storage,
+    enabled: true,
+    autoObserve: false,
+  });
+
+  try {
+    pl.saveSnippet({ id: 'snip-1', title: 'Custom Review', body: 'Review this carefully' });
+    editor.focus();
+    assert.equal(doc.activeElement, editor);
+
+    pl.open();
+    const modal = doc.querySelector(`[data-testid="${promptLib.MODAL_TESTID}"]`);
+    const searchInp = modal.querySelector('[data-testid="ag-sag-pl-search"]');
+    const listEl = modal.querySelector('[data-testid="ag-sag-pl-list"]');
+    assert.equal(modal.getAttribute('role'), 'dialog');
+    assert.equal(modal.getAttribute('aria-modal'), 'true');
+    assert.equal(modal.getAttribute('aria-labelledby'), 'ag-sag-pl-title');
+    assert.equal(searchInp.getAttribute('role'), 'combobox');
+    assert.equal(listEl.getAttribute('role'), 'listbox');
+    assert.equal(doc.activeElement, searchInp);
+
+    const firstRowRef = listEl.children[0];
+    assert.equal(firstRowRef.querySelector('.ag-sag-pl-item-main').getAttribute('role'), 'option');
+    assert.equal(searchInp.getAttribute('aria-activedescendant'), 'ag-sag-pl-opt-0');
+
+    // ArrowDown updates selection in-place (preserving DOM node references!)
+    doc.dispatchEvent({ type: 'keydown', key: 'ArrowDown', target: searchInp, preventDefault() {}, stopPropagation() {} });
+    assert.equal(listEl.children[0], firstRowRef, 'ArrowDown must update highlight in-place without rebuilding DOM nodes');
+    assert.equal(listEl.children[1].getAttribute('data-selected'), '1');
+    assert.equal(searchInp.getAttribute('aria-activedescendant'), 'ag-sag-pl-opt-1');
+
+    // IME composing Enter must be ignored
+    let imeInserted = false;
+    doc.dispatchEvent({ type: 'keydown', key: 'Enter', isComposing: true, target: searchInp, preventDefault() { imeInserted = true; }, stopPropagation() {} });
+    assert.equal(imeInserted, false);
+    assert.equal(pl.getDebugState().modalOpen, true);
+
+    // Home/End inside search input stays in search cursor unless focus leaves input
+    let searchHomeHandled = false;
+    doc.dispatchEvent({ type: 'keydown', key: 'Home', target: searchInp, preventDefault() { searchHomeHandled = true; }, stopPropagation() {} });
+    assert.equal(searchHomeHandled, false, 'Plain Home/End in search box keeps native text cursor movement');
+
+    // Focus on Delete button and press Enter must NOT insert the highlighted item via document Enter handler
+    modal.querySelector('[data-ag-sag-pl-tab="user"]').click();
+    const delBtn = modal.querySelector('[data-ag-sag-pl-del="snip-1"]');
+    assert.ok(delBtn);
+    delBtn.focus();
+    const beforeEnterDraft = editor.value;
+    doc.dispatchEvent({ type: 'keydown', key: 'Enter', target: delBtn, preventDefault() {}, stopPropagation() {} });
+    assert.equal(editor.value, beforeEnterDraft, 'Enter on row Delete button must not insert highlighted prompt');
+    assert.equal(pl.getDebugState().modalOpen, true);
+
+    // Escape closes modal and returns focus back to editor
+    doc.dispatchEvent({ type: 'keydown', key: 'Escape', target: doc.activeElement, preventDefault() {}, stopPropagation() {} });
+    assert.equal(pl.getDebugState().modalOpen, false);
+    assert.equal(doc.activeElement, editor, 'Closing palette must restore focus to triggering editor');
+  } finally {
+    pl.destroy();
+  }
+});
+
+test('delayed requestNovTemplates updates list and tab count in-place without replacing active searchInputEl', async () => {
+  const { win, doc, storage, editor } = createPromptDom({ lexical: false, initialDraft: '' });
+  let resolveReq;
+  const pl = promptLib.createPromptLibraryController({
+    win,
+    doc,
+    storage,
+    enabled: true,
+    isNovConnected: () => true,
+    requestNovTemplates: () =>
+      new Promise((resolve) => {
+        resolveReq = resolve;
+      }),
+    autoObserve: false,
+  });
+
+  try {
+    editor.focus();
+    pl.open();
+    const modal = doc.querySelector('[data-testid="ag-sag-pl-modal"]');
+    const inpBefore = modal.querySelector('[data-testid="ag-sag-pl-search"]');
+    inpBefore.focus();
+    inpBefore.value = 'nov-query';
+    doc.dispatchEvent({ type: 'compositionstart', target: inpBefore });
+
+    resolveReq([{ id: 'nov-late-1', title: 'Late NOV Review', body: '/nov-review late', tags: ['nov'] }]);
+    await new Promise((r) => setTimeout(r, 10));
+
+    const inpAfter = modal.querySelector('[data-testid="ag-sag-pl-search"]');
+    assert.equal(inpAfter, inpBefore, 'Delayed NOV template refresh must preserve exact searchInputEl instance');
+    assert.equal(inpAfter.value, 'nov-query');
+    assert.equal(doc.activeElement, inpBefore);
+    assert.ok(modal.querySelector('[data-ag-sag-pl-tab="nov"]').textContent.includes('(6)'));
+  } finally {
+    pl.destroy();
+  }
+});
+
+test('Batch 2: promptLibrary enforces post-IME // cooldown, renders multiline <textarea> vars + Ctrl+Enter submit, surfaces persist failure, and offsets selection pill around omni pill', async () => {
+  const dom = createPromptDom({ lexical: false, initialDraft: '//' });
+  let failStorage = false;
+  const wrappedStorage = {
+    getItem: (k) => dom.storage.getItem(k),
+    setItem: (k, v) => {
+      if (failStorage) throw new Error('QuotaExceededError');
+      return dom.storage.setItem(k, v);
+    },
+    removeItem: (k) => dom.storage.removeItem(k),
+  };
+  let convView = dom.doc.querySelector('[data-testid="conversation-view"]');
+  if (!convView) {
+    convView = dom.doc.createElement('div');
+    convView.setAttribute('data-testid', 'conversation-view');
+    dom.doc.body.appendChild(convView);
+  }
+  const convBubble = dom.doc.createElement('div');
+  convBubble.setAttribute('data-testid', 'agent-response');
+  convBubble.textContent = 'TypeError: cannot read properties of undefined';
+  convView.appendChild(convBubble);
+  let selectedText = 'TypeError: cannot read properties of undefined';
+  dom.win.innerWidth = 320;
+  dom.win.innerHeight = 200;
+  dom.win.getSelection = () => ({
+    isCollapsed: false,
+    anchorNode: convBubble,
+    toString: () => selectedText,
+    rangeCount: 1,
+    getRangeAt: () => ({ getBoundingClientRect: () => ({ left: 290, bottom: 185, top: 170 }) }),
+  });
+
+  const omni = dom.doc.createElement('div');
+  omni.setAttribute('data-testid', 'ag-sag-omni-pill');
+  dom.doc.body.appendChild(omni);
+
+  const pl = promptLib.createPromptLibraryController({
+    win: dom.win,
+    doc: dom.doc,
+    storage: wrappedStorage,
+    enabled: true,
+    autoObserve: false,
+  });
+  try {
+    // 1. IME compositionend 180ms cooldown suppresses immediate // trigger
+    dom.editor.focus();
+    dom.doc.dispatchEvent({ type: 'compositionstart', target: dom.editor });
+    dom.doc.dispatchEvent({ type: 'compositionend', target: dom.editor });
+    dom.doc.dispatchEvent({ type: 'input', target: dom.editor });
+    assert.equal(pl.getDebugState().modalOpen, false, 'Must suppress // open during 180ms post-IME cooldown');
+
+    // 2. Persist failure rolls back state cleanly instead of claiming saved
+    failStorage = true;
+    const badSave = pl.saveSnippet({ title: 'Should Fail', body: 'Hello {{code}}' });
+    assert.equal(badSave.ok, false);
+    assert.equal(pl.getDebugState().userSnippetCount, 0, 'Failed persistence must roll back userSnippets');
+    failStorage = false;
+
+    // 3. Multiline variable field {{code}} renders <textarea rows="3"> and supports Ctrl+Enter submit
+    const okSave = pl.saveSnippet({ title: 'Code Var', body: 'Inspect:\n{{code=line1}}' });
+    assert.equal(okSave.ok, true);
+    pl.open();
+    const rowBtn = dom.doc.querySelector('[data-ag-sag-pl-item] .ag-sag-pl-item-main');
+    rowBtn.click();
+    const varTa = dom.doc.querySelector('textarea[data-ag-sag-pl-var="code"]');
+    assert.ok(varTa, 'Code variable must render a <textarea>');
+    varTa.value = 'line1\nline2';
+    varTa.dispatchEvent({ type: 'input' });
+    dom.editor.value = '';
+    varTa.dispatchEvent({ type: 'keydown', key: 'Enter', ctrlKey: true, preventDefault() {}, stopPropagation() {} });
+    assert.equal(dom.editor.value, 'Inspect:\nline1\nline2');
+    assert.equal(pl.getDebugState().modalOpen, false);
+
+    // 4. Selection pill clamps within viewport and shifts away when omni pill is present
+    dom.doc.dispatchEvent({ type: 'mouseup', target: convBubble, clientX: 290, clientY: 185 });
+    await new Promise((r) => setTimeout(r, 30));
+    const pill = dom.doc.querySelector('[data-testid="ag-sag-sel-pill"]');
+    assert.ok(pill, 'Selection pill must render for valid text selection');
+    const topPx = parseInt(String(pill.style.top || '999'), 10);
+    const leftPx = parseInt(String(pill.style.left || '999'), 10);
+    assert.ok(topPx <= 116, `Expected top <= 116 avoiding bottom/omni overlap, got ${pill.style.top}`);
+    assert.ok(leftPx <= 128, `Expected left clamped within narrow 320px viewport, got ${pill.style.left}`);
+  } finally {
+    pl.destroy();
+  }
+});

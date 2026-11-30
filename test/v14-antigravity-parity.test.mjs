@@ -328,9 +328,10 @@ test('1. agy-NOV v1.2 feed parity: unwraps snap.summary, supports verify=blocked
 });
 
 test('2. Marketplace compliance check passes on repo and flags bad description/unknown field', () => {
+  const pkgVersion = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).version;
   const realRes = inspectMarketplaceCompliance(REPO_ROOT);
   assert.equal(realRes.ok, true, `Expected repo plugin.json compliance pass, got: ${realRes.issues.join('; ')}`);
-  assert.equal(realRes.version, '1.7.1');
+  assert.equal(realRes.version, pkgVersion);
 
   withTempDir((tmp) => {
     fs.writeFileSync(

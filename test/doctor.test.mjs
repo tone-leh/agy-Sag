@@ -115,6 +115,59 @@ test('Plugin installer: copies plugin.json, sidecar manifest, core modules & CLI
     assert.equal(fs.existsSync(path.join(target, 'sidecars', 'daemon', 'sidecar.json')), true);
     assert.equal(fs.existsSync(path.join(target, 'sidecars', 'daemon', 'main.mjs')), true);
     assert.equal(fs.existsSync(path.join(target, 'packages', 'core', 'prism-bridge.js')), true);
+
+    // Re-installing over an existing agy-sag directory cleans obsolete manifest files while preserving unrecognized local files (even inside managed subdirs)
+    const mfPath = path.join(target, '.agy-sag-install-manifest.json');
+    const prevMf = JSON.parse(fs.readFileSync(mfPath, 'utf8'));
+    prevMf.files.push('packages/core/stale-obsolete.js');
+    fs.writeFileSync(mfPath, JSON.stringify(prevMf, null, 2));
+    fs.writeFileSync(path.join(target, 'packages', 'core', 'stale-obsolete.js'), 'old');
+    fs.writeFileSync(path.join(target, 'packages', 'core', 'user-local-addon.json'), '{"custom":true}');
+    fs.writeFileSync(path.join(target, 'user-custom-notes.txt'), 'keep me');
+    const res2 = installLocalPlugin({ targetDir: target });
+    assert.equal(res2.ok, true);
+    assert.equal(fs.existsSync(path.join(target, 'packages', 'core', 'stale-obsolete.js')), false, 'Re-install cleans obsolete files tracked by prior install manifest');
+    assert.equal(fs.readFileSync(path.join(target, 'packages', 'core', 'user-local-addon.json'), 'utf8'), '{"custom":true}', 'Re-install preserves unrecognized local files inside subdirs');
+    assert.equal(fs.readFileSync(path.join(target, 'user-custom-notes.txt'), 'utf8'), 'keep me', 'Re-install preserves unmanaged user files');
+    const parentEntries = fs.readdirSync(tmp);
+    assert.equal(parentEntries.some((n) => n.includes('.staging.') || n.includes('.bak.')), false);
+
+    // Conflict when a planned file path is occupied by an existing directory aborts cleanly before swap
+    const conflictTarget = path.join(tmp, 'conflict-dir-target');
+    installLocalPlugin({ targetDir: conflictTarget });
+    const blockedPath = path.join(conflictTarget, 'packages', 'core', 'prism-bridge.js');
+    fs.rmSync(blockedPath);
+    fs.mkdirSync(blockedPath, { recursive: true });
+    fs.writeFileSync(path.join(blockedPath, 'inner.txt'), 'user dir');
+    assert.throws(() => installLocalPlugin({ targetDir: conflictTarget }), /refusing to overwrite directory|Upgrade conflict/i);
+    assert.equal(fs.readFileSync(path.join(blockedPath, 'inner.txt'), 'utf8'), 'user dir');
+
+    // Refuses overwriting non-empty directory that does not belong to agy-sag
+    const nonOwnedDir = path.join(tmp, 'random-user-dir');
+    fs.mkdirSync(nonOwnedDir, { recursive: true });
+    fs.writeFileSync(path.join(nonOwnedDir, 'important.txt'), 'user data');
+    assert.throws(() => installLocalPlugin({ targetDir: nonOwnedDir }), /unmanaged directory|manifest/i);
+    assert.equal(fs.readFileSync(path.join(nonOwnedDir, 'important.txt'), 'utf8'), 'user data');
+
+    // Fault-injected rename rollback restores previous plugin dir without masking original error
+    const failErr = new Error('Simulated commit rename failure');
+    let renCalls = 0;
+    assert.throws(
+      () =>
+        installLocalPlugin({
+          targetDir: target,
+          _ops: {
+            renameSync: (from, to) => {
+              renCalls += 1;
+              if (renCalls === 2) throw failErr;
+              return fs.renameSync(from, to);
+            },
+          },
+        }),
+      (err) => err === failErr
+    );
+    assert.equal(fs.readFileSync(path.join(target, 'user-custom-notes.txt'), 'utf8'), 'keep me', 'Rollback restores original dir intact');
+    assert.equal(fs.readdirSync(tmp).some((n) => n.includes('.staging.') || n.includes('.bak.')), false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

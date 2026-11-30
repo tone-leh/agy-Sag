@@ -1247,8 +1247,6 @@
   const SAG_UI_PACKS = {
     'zh-CN': {
       foldBrand: 'agy-Sag',
-      foldExpand: '展开设置',
-      foldCollapse: '收起设置',
       tabOverview: '概览',
       tabUi: '界面',
       tabConversation: '对话',
@@ -1272,7 +1270,6 @@
       groupGuard: "提醒与自动确认",
       goToSettings: '设置 →',
       hostI18nLabel: "界面语言",
-      hostI18nDesc: "保留对话、代码和命令原文。",
       hostI18nAuto: '自动检测',
       hostI18nOrig: '英语（原版）',
       customPackLabel: "自定义译词",
@@ -1305,25 +1302,10 @@
       modDescPromptQueue: 'AI 回复时可将下一条消息先排入队列，结束后自动发送',
       modDescPromptLibrary: '按 Ctrl/Cmd+Alt+P 快速插入常用指令或自定义提示词模板',
       modDescReadingNav: '长代码块自动折叠并带复制按钮，支持 Alt+↑/↓ 跳转上下轮次',
-      rnavLinesBadge: '{n} 行代码',
-      rnavExpandBtn: '展开代码',
-      rnavCollapseBtn: '折叠',
-      rnavCopyBtn: '复制',
-      rnavCopiedBtn: '已复制 ✓',
-      rnavRailLabel: '轮次快速导航',
-      rnavPrevTip: '上一轮 (Alt+↑)',
-      rnavNextTip: '下一轮 (Alt+↓)',
       uiReadingCollapseLabel: '长代码块自动折叠阈值',
       uiReadingCollapseDesc: '超过指定行数的对话代码块自动折叠并显示吸顶操作条',
       plTriggerBtn: '⌘ 模板',
       plTriggerTitle: '打开提示词库命令面板 (Ctrl/Cmd+Alt+P)',
-      plPaletteTitle: '提示词库与命令面板',
-      plSearchPlaceholder: '搜索斜杠指令、工程模板、自定义片段或 agy-NOV 模板…',
-      plTabAll: '全部',
-      plTabSlash: '斜杠',
-      plTabBuiltin: '内置模板',
-      plTabUser: '我的片段',
-      plNewBtn: '+ 新建片段',
       plBackBtn: '← 返回',
       plInsertBtn: '填入输入框',
       plModeAppend: '模式：追加到草稿后',
@@ -1340,8 +1322,6 @@
       plBadgeSlash: '斜杠',
       plBadgeBuiltin: '模板',
       plBadgeUser: '自定义',
-      plEmptyText: '未找到匹配的提示词模板',
-      plFooterHint: '↑↓ 选择 · Enter 仅填入不自动发送 · Esc 关闭',
       convPlAdvSummary: "提示词库",
       convPlOpenBtn: "打开提示词库",
       convPlExportBtn: '导出片段 JSON',
@@ -1356,7 +1336,6 @@
       modDescQuotaPulse: '在状态栏与弹窗中显示 5 小时及每周剩余配额，并提示限流重置时间',
       modDescCompactGuard: '上下文接近上限时自动执行 /compact 压缩，并保留恢复提示',
       modDescPrecompactExport: '将当前对话导出为隐藏敏感信息的 Markdown 文件',
-      themeAdvSummary: '调整外观',
       themeCompactSidebarLabel: '紧凑侧栏',
       themeCompactSidebarDesc: '收窄会话列表行距，展示更多近期对话',
       themeWideReadableLabel: '宽屏阅读排版',
@@ -1444,15 +1423,6 @@
       convExportChatLabel: '导出当前对话',
       convExportChatDesc: '下载脱敏后的当前会话 Markdown 存档。',
       cardChipQueue: '排队 {n}',
-      rnavWrapBtn: '换行',
-      rnavOutlineBtn: '大纲搜索 (Alt+F)',
-      rnavFoldAllBtn: '一键折叠/展开全部代码块与步骤',
-      rnavOutlinePlaceholder: '搜索本会话提问（回车跳转）…',
-      rnavOutlineStarOnly: '仅星标',
-      rnavOutlineEmpty: '无匹配轮次',
-      rnavMermaidZoom: '放大 Mermaid 图表',
-      rnavMermaidExportSvg: '下载 SVG',
-      rnavClose: '关闭',
       plSelQuoteBtn: '引用追问',
       plSelTplBtn: '套用模板',
       plCtxCopySel: '复制选区',
@@ -1465,15 +1435,12 @@
       plCtxDraftBusy: '输入框已有草稿，请先发送或清空',
       plCtxCopyPath: '复制文件路径',
       plCtxInsertAt: '插入 @路径引用',
-      rnavBottomTip: '平滑滚到底部',
       rewindBtnTitle: '轮次恢复选项（压缩 / 交接 / 回滚）',
       rewindNovFiles: '回滚文件到此轮前（agy-NOV）',
       rewindCompactFocus: '填充 /compact 聚焦此轮',
       rewindCopyHandoff: '复制截至此轮的新会话交接稿',
-      scSheetTitle: '快捷键',
       scSettingsDrawer: '打开/关闭全局设置抽屉',
       scShortcutSheet: '打开/关闭快捷键速查浮层',
-      scBtnTitle: '快捷键 (Ctrl/Cmd+Shift+Alt+/)',
       scPromptPalette: '打开提示词库与命令面板',
       scSlashSlash: '空输入框输入 // 速唤提示词库',
       scSlashSlashKey: '// (空输入框)',
@@ -1491,12 +1458,8 @@
       themeDesc: '选择深色、浅色或风格皮肤，切换后立即生效',
       themeLookLabel: "外观方案",
       themeLookDesc: '一键切换整套配色、气泡质感、圆角与动效',
-      themeAutoPairLabel: "跟随窗口明暗",
       themePairActiveHint: '已自动配对：{name}',
       themeNativeRestore: "恢复应用默认主题",
-      themeGroupDark: '深色皮肤',
-      themeGroupLight: '浅色皮肤',
-      themeGroupStyle: '特色风格',
       lookPrismObsidian: '黑曜光学',
       lookClaudeWarm: '暖炭书房',
       lookDaylightStudio: '白昼晶透',
@@ -1574,7 +1537,6 @@
       quotaLabel: "额度显示与提醒",
       quotaDesc: '统计 5 小时与每周剩余额度，限流时给出提醒',
       quotaOffHint: '当前已关闭',
-      novHeaderTitle: "agy-NOV 设置",
       novConnectedMeta: 'v{ver} · 预设 {preset}',
       novRefreshBtn: '刷新',
       novPresetLabel: 'agy-NOV 场景预设',
@@ -1586,7 +1548,6 @@
       novToolsBadge: '{n} 工具',
       novSynergyTitle: '联动建议',
       novSynergyEmpty: '当前搭配协调，暂无补充建议',
-      novBridgeWaiting: "已安装，尚未连接。",
       novPromoTitle: '推荐搭配 agy-NOV',
       novPromoDesc: "安装 agy-NOV 后，可使用改动审阅、文件快照和工作区用量。",
       novPromoCopyBtn: '复制命令',
@@ -1626,8 +1587,6 @@
     },
     'zh-TW': {
       foldBrand: 'agy-Sag',
-      foldExpand: '展開設定',
-      foldCollapse: '收合設定',
       tabOverview: '概覽',
       tabUi: '介面',
       tabConversation: '對話',
@@ -1651,7 +1610,6 @@
       groupGuard: "提醒與自動確認",
       goToSettings: '設定 →',
       hostI18nLabel: "介面語言",
-      hostI18nDesc: "保留對話、程式碼與命令原文。",
       hostI18nAuto: '自動偵測',
       hostI18nOrig: '英語（原版）',
       customPackLabel: "自訂譯詞",
@@ -1684,25 +1642,10 @@
       modDescPromptQueue: 'AI 回覆時可將下一條訊息排入佇列，結束後自動送出',
       modDescPromptLibrary: '按 Ctrl/Cmd+Alt+P 快速插入常用指令或自訂提示詞範本',
       modDescReadingNav: '長程式碼區塊自動摺疊並附複製按鈕，支援 Alt+↑/↓ 切換輪次',
-      rnavLinesBadge: '{n} 行程式碼',
-      rnavExpandBtn: '展開程式碼',
-      rnavCollapseBtn: '摺疊',
-      rnavCopyBtn: '複製',
-      rnavCopiedBtn: '已複製 ✓',
-      rnavRailLabel: '輪次快速導覽',
-      rnavPrevTip: '上一輪 (Alt+↑)',
-      rnavNextTip: '下一輪 (Alt+↓)',
       uiReadingCollapseLabel: '長程式碼自動摺疊閾值',
       uiReadingCollapseDesc: '超過指定行數的對話程式碼區塊自動摺疊並顯示吸頂操作列',
       plTriggerBtn: '⌘ 範本',
       plTriggerTitle: '開啟提示詞庫命令面板 (Ctrl/Cmd+Alt+P)',
-      plPaletteTitle: '提示詞庫與命令面板',
-      plSearchPlaceholder: '搜尋斜線指令、工程範本、自訂片段或 agy-NOV 範本…',
-      plTabAll: '全部',
-      plTabSlash: '斜線',
-      plTabBuiltin: '內建範本',
-      plTabUser: '我的片段',
-      plNewBtn: '+ 新增片段',
       plBackBtn: '← 返回',
       plInsertBtn: '填入輸入框',
       plModeAppend: '模式：附加到草稿後',
@@ -1719,8 +1662,6 @@
       plBadgeSlash: '斜線',
       plBadgeBuiltin: '範本',
       plBadgeUser: '自訂',
-      plEmptyText: '找不到符合條件的提示詞範本',
-      plFooterHint: '↑↓ 選擇 · Enter 僅填入不自動送出 · Esc 關閉',
       convPlAdvSummary: "提示詞庫",
       convPlOpenBtn: "開啟提示詞庫",
       convPlExportBtn: '匯出片段 JSON',
@@ -1735,7 +1676,6 @@
       modDescQuotaPulse: '在狀態列與彈窗中顯示 5 小時及每週剩餘配額，並提示限流重置時間',
       modDescCompactGuard: '上下文接近上限時自動執行 /compact 壓縮，並保留恢復提示',
       modDescPrecompactExport: '將目前對話匯出為隱藏敏感資訊的 Markdown 檔案',
-      themeAdvSummary: '調整外觀',
       themeCompactSidebarLabel: '緊湊側欄',
       themeCompactSidebarDesc: '收窄對話列表行距，顯示更多近期對話',
       themeWideReadableLabel: '寬螢幕閱讀排版',
@@ -1823,15 +1763,6 @@
       convExportChatLabel: '匯出目前對話',
       convExportChatDesc: '下載脫敏後的目前會話 Markdown 存檔。',
       cardChipQueue: '排隊 {n}',
-      rnavWrapBtn: '換行',
-      rnavOutlineBtn: '大綱搜尋 (Alt+F)',
-      rnavFoldAllBtn: '一鍵折疊/展開全部程式碼與步驟',
-      rnavOutlinePlaceholder: '搜尋本會話提問（Enter 跳轉）…',
-      rnavOutlineStarOnly: '僅星標',
-      rnavOutlineEmpty: '無符合輪次',
-      rnavMermaidZoom: '放大 Mermaid 圖表',
-      rnavMermaidExportSvg: '下載 SVG',
-      rnavClose: '關閉',
       plSelQuoteBtn: '引用追問',
       plSelTplBtn: '套用範本',
       plCtxCopySel: '複製選取文字',
@@ -1844,15 +1775,12 @@
       plCtxDraftBusy: '輸入框已有草稿，請先送出或清空',
       plCtxCopyPath: '複製檔案路徑',
       plCtxInsertAt: '插入 @路徑引用',
-      rnavBottomTip: '平滑捲到底部',
       rewindBtnTitle: '輪次恢復選項（壓縮 / 交接 / 回滾）',
       rewindNovFiles: '回滾檔案至此輪前（agy-NOV）',
       rewindCompactFocus: '填入 /compact 聚焦此輪',
       rewindCopyHandoff: '複製截至此輪的新會話交接稿',
-      scSheetTitle: '快速鍵',
       scSettingsDrawer: '開啟/關閉全域設定抽屜',
       scShortcutSheet: '開啟/關閉快速鍵速查浮層',
-      scBtnTitle: '快速鍵 (Ctrl/Cmd+Shift+Alt+/)',
       scPromptPalette: '開啟提示詞庫與指令面板',
       scSlashSlash: '空輸入框輸入 // 速喚提示詞庫',
       scSlashSlashKey: '// (空輸入框)',
@@ -1870,12 +1798,8 @@
       themeDesc: '選擇深色、淺色或風格皮膚，切換後立即生效',
       themeLookLabel: "外觀方案",
       themeLookDesc: '一鍵切換整套配色、氣泡質感、圓角與動效',
-      themeAutoPairLabel: "跟隨視窗明暗",
       themePairActiveHint: '已自動配對：{name}',
       themeNativeRestore: "恢復應用程式預設主題",
-      themeGroupDark: '深色皮膚',
-      themeGroupLight: '淺色皮膚',
-      themeGroupStyle: '特色風格',
       lookPrismObsidian: '黑曜光學',
       lookClaudeWarm: '暖炭書房',
       lookDaylightStudio: '白晝晶透',
@@ -1953,7 +1877,6 @@
       quotaLabel: "額度顯示與提醒",
       quotaDesc: '統計 5 小時與每週剩餘額度，限流時給出提醒',
       quotaOffHint: '目前已關閉',
-      novHeaderTitle: "agy-NOV 設定",
       novConnectedMeta: 'v{ver} · 預設 {preset}',
       novRefreshBtn: '重新整理',
       novPresetLabel: 'agy-NOV 場景預設',
@@ -1965,7 +1888,6 @@
       novToolsBadge: '{n} 工具',
       novSynergyTitle: '聯動建議',
       novSynergyEmpty: '目前搭配協調，暫無補充建議',
-      novBridgeWaiting: "已安裝，尚未連線。",
       novPromoTitle: '推薦搭配 agy-NOV',
       novPromoDesc: "安裝 agy-NOV 後，可使用變更審查、檔案快照和工作區用量。",
       novPromoCopyBtn: '複製指令',
@@ -2005,8 +1927,6 @@
     },
     en: {
       foldBrand: 'agy-Sag',
-      foldExpand: 'Expand settings',
-      foldCollapse: 'Collapse settings',
       tabOverview: 'Overview',
       tabUi: 'UI',
       tabConversation: 'Chat',
@@ -2030,7 +1950,6 @@
       groupGuard: "Alerts and approvals",
       goToSettings: 'Settings →',
       hostI18nLabel: "Interface language",
-      hostI18nDesc: "Chat, code, and commands stay in their original language.",
       hostI18nAuto: 'Auto Detect',
       hostI18nOrig: 'English (Original)',
       customPackLabel: "Custom translations",
@@ -2063,25 +1982,10 @@
       modDescPromptQueue: 'Queue follow-up prompts while streaming and dispatch smoothly when idle',
       modDescPromptLibrary: 'Ctrl/Cmd+Alt+P command palette for slash shortcuts, {{var}} snippets & read-only agy-NOV templates',
       modDescReadingNav: 'Auto-fold long code blocks with sticky copy bar, Alt+↑/↓ turn jumps & mini turn rail',
-      rnavLinesBadge: '{n} lines',
-      rnavExpandBtn: 'Expand',
-      rnavCollapseBtn: 'Collapse',
-      rnavCopyBtn: 'Copy',
-      rnavCopiedBtn: 'Copied ✓',
-      rnavRailLabel: 'Turn Navigation',
-      rnavPrevTip: 'Previous turn (Alt+↑)',
-      rnavNextTip: 'Next turn (Alt+↓)',
       uiReadingCollapseLabel: 'Code Fold Threshold',
       uiReadingCollapseDesc: 'Automatically fold conversation code blocks longer than this many lines',
       plTriggerBtn: '⌘ Prompts',
       plTriggerTitle: 'Open Prompt Library (Ctrl/Cmd+Alt+P)',
-      plPaletteTitle: 'Prompt Library & Command Palette',
-      plSearchPlaceholder: 'Search slash commands, templates, snippets, or agy-NOV prompts…',
-      plTabAll: 'All',
-      plTabSlash: 'Slash',
-      plTabBuiltin: 'Templates',
-      plTabUser: 'Mine',
-      plNewBtn: '+ New',
       plBackBtn: '← Back',
       plInsertBtn: 'Insert into Composer',
       plModeAppend: 'Mode: Append to Draft',
@@ -2098,8 +2002,6 @@
       plBadgeSlash: 'Slash',
       plBadgeBuiltin: 'Template',
       plBadgeUser: 'Custom',
-      plEmptyText: 'No matching prompts found',
-      plFooterHint: '↑↓ Navigate · Enter inserts only (never auto-sends) · Esc Close',
       convPlAdvSummary: "Prompt library",
       convPlOpenBtn: "Open prompt library",
       convPlExportBtn: 'Export Snippets JSON',
@@ -2114,7 +2016,6 @@
       modDescQuotaPulse: 'Show remaining 5h & weekly quota and rate-limit countdowns',
       modDescCompactGuard: 'Automatically run /compact before hitting context limits with recovery bar',
       modDescPrecompactExport: 'Export the conversation as a redacted Markdown file',
-      themeAdvSummary: 'Customize appearance',
       themeCompactSidebarLabel: 'Compact Sidebar',
       themeCompactSidebarDesc: 'Tighter sidebar rows to show more conversations',
       themeWideReadableLabel: 'Wide Readable Layout',
@@ -2137,7 +2038,7 @@
       guardWatchdogDesc: 'Alerts when AI response stalls for too long',
       guardRadarDesc: 'Choose which chat states send a notification.',
       guardAudioLabel: 'Chime and spoken alerts',
-      guardAudioDesc: 'Fires only when window is blurred; 100% offline WebAudio & browser speech',
+      guardAudioDesc: 'Plays locally only when the window is in the background, with zero network calls',
       guardAudioOff: 'Off',
       guardAudioChime: 'Chime',
       guardAudioTts: 'Local TTS',
@@ -2202,15 +2103,6 @@
       convExportChatLabel: 'Export Current Chat',
       convExportChatDesc: 'Download a redacted Markdown copy of this conversation.',
       cardChipQueue: '{n} queued',
-      rnavWrapBtn: 'Wrap',
-      rnavOutlineBtn: 'Search Outline (Alt+F)',
-      rnavFoldAllBtn: 'Toggle fold all code blocks & steps',
-      rnavOutlinePlaceholder: 'Filter turns in this chat (Enter to jump)…',
-      rnavOutlineStarOnly: 'Starred',
-      rnavOutlineEmpty: 'No matching turns',
-      rnavMermaidZoom: 'Zoom Mermaid Diagram',
-      rnavMermaidExportSvg: 'Download SVG',
-      rnavClose: 'Close',
       plSelQuoteBtn: 'Quote',
       plSelTplBtn: 'Use Template',
       plCtxCopySel: 'Copy selection',
@@ -2223,15 +2115,12 @@
       plCtxDraftBusy: 'Composer has an unsent draft; send or clear it first',
       plCtxCopyPath: 'Copy file path',
       plCtxInsertAt: 'Insert @file reference',
-      rnavBottomTip: 'Smooth scroll to bottom',
       rewindBtnTitle: 'Turn recovery options (Compact / Handoff / Rollback)',
       rewindNovFiles: 'Rollback files before this turn (agy-NOV)',
       rewindCompactFocus: 'Fill /compact focusing on this turn',
       rewindCopyHandoff: 'Copy handoff brief up to this turn',
-      scSheetTitle: 'Keyboard shortcuts',
       scSettingsDrawer: 'Toggle Settings Drawer',
       scShortcutSheet: 'Toggle Keyboard Shortcuts Sheet',
-      scBtnTitle: 'Shortcuts (Ctrl/Cmd+Shift+Alt+/)',
       scPromptPalette: 'Open Prompt Library & Command Palette',
       scSlashSlash: 'Quick-open Prompt Library from empty composer',
       scSlashSlashKey: '// (empty composer)',
@@ -2249,12 +2138,8 @@
       themeDesc: 'Choose a dark, light, or stylized skin — applies immediately',
       themeLookLabel: "Appearance presets",
       themeLookDesc: 'Apply matching skin, surface, corners, accent & motion together',
-      themeAutoPairLabel: "Follow window appearance",
       themePairActiveHint: 'Auto-paired: {name}',
       themeNativeRestore: "Restore the app theme",
-      themeGroupDark: 'Dark',
-      themeGroupLight: 'Light',
-      themeGroupStyle: 'Stylized',
       lookPrismObsidian: 'Obsidian Optics',
       lookClaudeWarm: 'Warm Study',
       lookDaylightStudio: 'Daylight Crystal',
@@ -2332,7 +2217,6 @@
       quotaLabel: "Quota and alerts",
       quotaDesc: 'Show 5h/weekly remaining quota and rate-limit warnings',
       quotaOffHint: 'Currently OFF',
-      novHeaderTitle: "agy-NOV settings",
       novConnectedMeta: 'v{ver} · preset {preset}',
       novRefreshBtn: 'Refresh',
       novPresetLabel: 'agy-NOV Presets',
@@ -2344,7 +2228,6 @@
       novToolsBadge: '{n} tools',
       novSynergyTitle: 'Synergy Suggestions',
       novSynergyEmpty: 'Active features are well paired with no extra suggestions',
-      novBridgeWaiting: "Installed, awaiting connection.",
       novPromoTitle: 'Pair with agy-NOV',
       novPromoDesc: "Install agy-NOV for change review, file snapshots, and workspace usage.",
       novPromoCopyBtn: 'Copy Command',
@@ -2384,18 +2267,18 @@
     },
   };
 
-  const STATUS_KEYS = 'title five week remain reset unknown limited waiting context auto details compact restart keep append cancel draft attachments failed follow estimate user reply tools updated observed local activity elapsed settings contextName saved bookmarks'.split(' ');
+  const STATUS_KEYS = 'title five week remain reset unknown limited waiting context auto details compact restart keep append cancel draft attachments failed follow estimate user reply tools updated observed local activity elapsed settings contextName saved bookmarks stale'.split(' ');
   const STATUS_COPY = {
-    "zh-CN": "额度与上下文|5 小时额度|每周额度|剩余 {pct}%|{time}后重置|暂无数据|已达限额|等待更新|上下文已用 {pct}%|达到 {pct}% 时压缩|用量详情|压缩对话|带摘要开启新对话|保留草稿|附上草稿文字|取消|当前输入框有草稿。|请先处理输入框中的附件。|操作未完成，请检查当前对话。|跟随当前模型|预计还能进行约 {n} 轮|提问|回复|代码与工具|更新于 {time}|来自界面提示|本机用量估算|{sessions} 个对话，{steps} 步|上次回复耗时 {time}|设置|上下文|已保存草稿|书签",
-    "zh-TW": "額度與上下文|5 小時額度|每週額度|剩餘 {pct}%|{time}後重設|暫無資料|已達上限|等待更新|上下文已用 {pct}%|達到 {pct}% 時壓縮|用量詳情|壓縮對話|帶摘要開啟新對話|保留草稿|附上草稿文字|取消|目前輸入框有草稿。|請先處理輸入框中的附件。|操作未完成，請檢查目前的對話。|跟隨目前模型|預計還能進行約 {n} 輪|提問|回覆|程式碼與工具|更新於 {time}|來自介面提示|本機用量估算|{sessions} 個對話，{steps} 步|上次回覆耗時 {time}|設定|上下文|已儲存草稿|書籤",
-    "en": "Quota and context|5-hour quota|Weekly quota|{pct}% remaining|Resets in {time}|No data|Limit reached|Waiting for update|Context {pct}% used|Compact at {pct}%|Usage details|Compact chat|New chat with summary|Keep draft|Carry draft text|Cancel|There’s a draft in this chat.|Handle the attachments in the input box first.|Couldn’t complete the action. Check this chat.|Follow current model|About {n} turns left|Prompts|Replies|Code and tools|Updated {time}|From an app notice|Local usage estimate|{sessions} chats, {steps} steps|Last reply took {time}|Settings|Context|Draft saved|Bookmarks",
-    "ja": "利用枠とコンテキスト|5 時間の利用枠|週間利用枠|残り {pct}%|{time}後にリセット|データなし|上限に達しました|更新待ち|コンテキスト使用率 {pct}%|{pct}% で圧縮|使用状況の詳細|会話を圧縮|要約付きで新しい会話|下書きを残す|下書きを引き継ぐ|キャンセル|入力欄に下書きがあります。|入力欄の添付ファイルを先に確認してください。|操作を完了できませんでした。会話を確認してください。|現在のモデルに従う|残り約 {n} ターン|質問|回答|コードとツール|更新 {time}|アプリの通知から|端末での使用量の推定|{sessions} 件の会話、{steps} ステップ|前回の応答時間 {time}|設定|コンテキスト|下書きを保存済み|ブックマーク",
-    "ko": "할당량 및 컨텍스트|5시간 할당량|주간 할당량|{pct}% 남음|{time} 후 초기화|데이터 없음|한도에 도달함|업데이트 대기 중|컨텍스트 {pct}% 사용|{pct}%에서 압축|사용량 상세 정보|대화 압축|요약과 함께 새 대화|초안 유지|초안 텍스트 가져가기|취소|입력란에 초안이 있습니다.|입력란의 첨부 파일을 먼저 확인하세요.|작업을 완료하지 못했습니다. 대화를 확인하세요.|현재 모델 따르기|약 {n}회 남음|질문|응답|코드 및 도구|{time}에 업데이트됨|앱 알림 기준|기기 내 사용량 추정|대화 {sessions}개, {steps}단계|마지막 응답에 {time} 소요|설정|컨텍스트|초안 저장됨|북마크",
-    "es": "Cuota y contexto|Cuota de 5 horas|Cuota semanal|Queda el {pct}%|Se restablece en {time}|Sin datos|Límite alcanzado|Esperando actualización|Contexto usado: {pct}%|Compactar al {pct}%|Detalles de uso|Compactar conversación|Nueva conversación con resumen|Conservar borrador|Llevar el texto del borrador|Cancelar|Hay un borrador en esta conversación.|Revisa primero los archivos adjuntos.|No se pudo completar la acción. Revisa la conversación.|Seguir el modelo actual|Quedan unos {n} turnos|Preguntas|Respuestas|Código y herramientas|Actualizado a las {time}|Según un aviso de la aplicación|Estimación de uso local|{sessions} chats, {steps} pasos|La última respuesta tardó {time}|Ajustes|Contexto|Borrador guardado|Marcadores",
-    "fr": "Quota et contexte|Quota de 5 heures|Quota hebdomadaire|{pct}% restant|Réinitialisation dans {time}|Aucune donnée|Limite atteinte|En attente de mise à jour|Contexte utilisé à {pct}%|Compacter à {pct}%|Détails d’utilisation|Compacter la conversation|Nouvelle conversation avec résumé|Conserver le brouillon|Emporter le texte du brouillon|Annuler|Cette conversation contient un brouillon.|Vérifiez d’abord les pièces jointes.|Action impossible. Vérifiez la conversation.|Suivre le modèle actuel|Environ {n} tours restants|Questions|Réponses|Code et outils|Mis à jour à {time}|D’après un avis de l’application|Estimation d’utilisation locale|{sessions} échanges, {steps} étapes|Dernière réponse en {time}|Paramètres|Contexte|Brouillon enregistré|Favoris",
-    "de": "Kontingent und Kontext|5-Stunden-Kontingent|Wochenkontingent|{pct}% verbleibend|Zurücksetzung in {time}|Keine Daten|Limit erreicht|Warten auf Aktualisierung|Kontext zu {pct}% belegt|Bei {pct}% komprimieren|Nutzungsdetails|Chat komprimieren|Neuer Chat mit Zusammenfassung|Entwurf behalten|Entwurfstext übernehmen|Abbrechen|In diesem Chat gibt es einen Entwurf.|Prüfe zuerst die Anhänge.|Aktion fehlgeschlagen. Prüfe den Chat.|Aktuelles Modell verwenden|Noch etwa {n} Runden|Fragen|Antworten|Code und Werkzeuge|Aktualisiert um {time}|Aus einem App-Hinweis|Lokale Nutzungsschätzung|{sessions} Chats, {steps} Schritte|Letzte Antwort dauerte {time}|Einstellungen|Kontext|Entwurf gespeichert|Lesezeichen",
-    "ru": "Квота и контекст|Квота на 5 часов|Недельная квота|Осталось {pct}%|Сброс через {time}|Нет данных|Лимит достигнут|Ожидание обновления|Использовано {pct}% контекста|Сжимать при {pct}%|Сведения об использовании|Сжать чат|Новый чат с кратким итогом|Сохранить черновик|Перенести текст черновика|Отмена|В этом чате есть черновик.|Сначала проверьте вложения.|Действие не выполнено. Проверьте чат.|Текущая модель|Осталось около {n} ходов|Вопросы|Ответы|Код и инструменты|Обновлено в {time}|Из уведомления приложения|Локальная оценка использования|Чатов: {sessions}, шагов: {steps}|Последний ответ занял {time}|Настройки|Контекст|Черновик сохранён|Закладки",
-    "pt-BR": "Cota e contexto|Cota de 5 horas|Cota semanal|Restam {pct}%|Reinicia em {time}|Sem dados|Limite atingido|Aguardando atualização|Contexto: {pct}% usado|Compactar em {pct}%|Detalhes de uso|Compactar conversa|Nova conversa com resumo|Manter rascunho|Levar o texto do rascunho|Cancelar|Há um rascunho nesta conversa.|Verifique primeiro os anexos.|Não foi possível concluir a ação. Verifique a conversa.|Seguir o modelo atual|Restam cerca de {n} turnos|Perguntas|Respostas|Código e ferramentas|Atualizado às {time}|De um aviso do aplicativo|Estimativa de uso local|{sessions} conversas, {steps} etapas|A última resposta levou {time}|Configurações|Contexto|Rascunho salvo|Favoritos",
+    "zh-CN": "额度与上下文|5 小时额度|每周额度|剩余 {pct}%|{time}后重置|暂无数据|已达限额|等待更新|上下文已用 {pct}%|达到 {pct}% 时压缩|用量详情|压缩对话|带摘要开启新对话|保留草稿|附上草稿文字|取消|当前输入框有草稿。|请先处理输入框中的附件。|操作未完成，请检查当前对话。|跟随当前模型|预计还能进行约 {n} 轮|提问|回复|代码与工具|更新于 {time}|来自界面提示|本机用量估算|{sessions} 个对话，{steps} 步|上次回复耗时 {time}|设置|上下文|已保存草稿|书签|已过期",
+    "zh-TW": "額度與上下文|5 小時額度|每週額度|剩餘 {pct}%|{time}後重設|暫無資料|已達上限|等待更新|上下文已用 {pct}%|達到 {pct}% 時壓縮|用量詳情|壓縮對話|帶摘要開啟新對話|保留草稿|附上草稿文字|取消|目前輸入框有草稿。|請先處理輸入框中的附件。|操作未完成，請檢查目前的對話。|跟隨目前模型|預計還能進行約 {n} 輪|提問|回覆|程式碼與工具|更新於 {time}|來自介面提示|本機用量估算|{sessions} 個對話，{steps} 步|上次回覆耗時 {time}|設定|上下文|已儲存草稿|書籤|已過期",
+    "en": "Quota and context|5-hour quota|Weekly quota|{pct}% remaining|Resets in {time}|No data|Limit reached|Waiting for update|Context {pct}% used|Compact at {pct}%|Usage details|Compact chat|New chat with summary|Keep draft|Carry draft text|Cancel|There’s a draft in this chat.|Handle the attachments in the input box first.|Couldn’t complete the action. Check this chat.|Follow current model|About {n} turns left|Prompts|Replies|Code and tools|Updated {time}|From an app notice|Local usage estimate|{sessions} chats, {steps} steps|Last reply took {time}|Settings|Context|Draft saved|Bookmarks|Stale",
+    "ja": "利用枠とコンテキスト|5 時間の利用枠|週間利用枠|残り {pct}%|{time}後にリセット|データなし|上限に達しました|更新待ち|コンテキスト使用率 {pct}%|{pct}% で圧縮|使用状況の詳細|会話を圧縮|要約付きで新しい会話|下書きを残す|下書きを引き継ぐ|キャンセル|入力欄に下書きがあります。|入力欄の添付ファイルを先に確認してください。|操作を完了できませんでした。会話を確認してください。|現在のモデルに従う|残り約 {n} ターン|質問|回答|コードとツール|更新 {time}|アプリの通知から|端末での使用量の推定|{sessions} 件の会話、{steps} ステップ|前回の応答時間 {time}|設定|コンテキスト|下書きを保存済み|ブックマーク|古いデータ",
+    "ko": "할당량 및 컨텍스트|5시간 할당량|주간 할당량|{pct}% 남음|{time} 후 초기화|데이터 없음|한도에 도달함|업데이트 대기 중|컨텍스트 {pct}% 사용|{pct}%에서 압축|사용량 상세 정보|대화 압축|요약과 함께 새 대화|초안 유지|초안 텍스트 가져가기|취소|입력란에 초안이 있습니다.|입력란의 첨부 파일을 먼저 확인하세요.|작업을 완료하지 못했습니다. 대화를 확인하세요.|현재 모델 따르기|약 {n}회 남음|질문|응답|코드 및 도구|{time}에 업데이트됨|앱 알림 기준|기기 내 사용량 추정|대화 {sessions}개, {steps}단계|마지막 응답에 {time} 소요|설정|컨텍스트|초안 저장됨|북마크|오래됨",
+    "es": "Cuota y contexto|Cuota de 5 horas|Cuota semanal|Queda el {pct}%|Se restablece en {time}|Sin datos|Límite alcanzado|Esperando actualización|Contexto usado: {pct}%|Compactar al {pct}%|Detalles de uso|Compactar conversación|Nueva conversación con resumen|Conservar borrador|Llevar el texto del borrador|Cancelar|Hay un borrador en esta conversación.|Revisa primero los archivos adjuntos.|No se pudo completar la acción. Revisa la conversación.|Seguir el modelo actual|Quedan unos {n} turnos|Preguntas|Respuestas|Código y herramientas|Actualizado a las {time}|Según un aviso de la aplicación|Estimación de uso local|{sessions} chats, {steps} pasos|La última respuesta tardó {time}|Ajustes|Contexto|Borrador guardado|Marcadores|Desactualizado",
+    "fr": "Quota et contexte|Quota de 5 heures|Quota hebdomadaire|{pct}% restant|Réinitialisation dans {time}|Aucune donnée|Limite atteinte|En attente de mise à jour|Contexte utilisé à {pct}%|Compacter à {pct}%|Détails d’utilisation|Compacter la conversation|Nouvelle conversation avec résumé|Conserver le brouillon|Emporter le texte du brouillon|Annuler|Cette conversation contient un brouillon.|Vérifiez d’abord les pièces jointes.|Action impossible. Vérifiez la conversation.|Suivre le modèle actuel|Environ {n} tours restants|Questions|Réponses|Code et outils|Mis à jour à {time}|D’après un avis de l’application|Estimation d’utilisation locale|{sessions} échanges, {steps} étapes|Dernière réponse en {time}|Paramètres|Contexte|Brouillon enregistré|Favoris|Obsolète",
+    "de": "Kontingent und Kontext|5-Stunden-Kontingent|Wochenkontingent|{pct}% verbleibend|Zurücksetzung in {time}|Keine Daten|Limit erreicht|Warten auf Aktualisierung|Kontext zu {pct}% belegt|Bei {pct}% komprimieren|Nutzungsdetails|Chat komprimieren|Neuer Chat mit Zusammenfassung|Entwurf behalten|Entwurfstext übernehmen|Abbrechen|In diesem Chat gibt es einen Entwurf.|Prüfe zuerst die Anhänge.|Aktion fehlgeschlagen. Prüfe den Chat.|Aktuelles Modell verwenden|Noch etwa {n} Runden|Fragen|Antworten|Code und Werkzeuge|Aktualisiert um {time}|Aus einem App-Hinweis|Lokale Nutzungsschätzung|{sessions} Chats, {steps} Schritte|Letzte Antwort dauerte {time}|Einstellungen|Kontext|Entwurf gespeichert|Lesezeichen|Veraltet",
+    "ru": "Квота и контекст|Квота на 5 часов|Недельная квота|Осталось {pct}%|Сброс через {time}|Нет данных|Лимит достигнут|Ожидание обновления|Использовано {pct}% контекста|Сжимать при {pct}%|Сведения об использовании|Сжать чат|Новый чат с кратким итогом|Сохранить черновик|Перенести текст черновика|Отмена|В этом чате есть черновик.|Сначала проверьте вложения.|Действие не выполнено. Проверьте чат.|Текущая модель|Осталось около {n} ходов|Вопросы|Ответы|Код и инструменты|Обновлено в {time}|Из уведомления приложения|Локальная оценка использования|Чатов: {sessions}, шагов: {steps}|Последний ответ занял {time}|Настройки|Контекст|Черновик сохранён|Закладки|Устарело",
+    "pt-BR": "Cota e contexto|Cota de 5 horas|Cota semanal|Restam {pct}%|Reinicia em {time}|Sem dados|Limite atingido|Aguardando atualização|Contexto: {pct}% usado|Compactar em {pct}%|Detalhes de uso|Compactar conversa|Nova conversa com resumo|Manter rascunho|Levar o texto do rascunho|Cancelar|Há um rascunho nesta conversa.|Verifique primeiro os anexos.|Não foi possível concluir a ação. Verifique a conversa.|Seguir o modelo atual|Restam cerca de {n} turnos|Perguntas|Respostas|Código e ferramentas|Atualizado às {time}|De um aviso do aplicativo|Estimativa de uso local|{sessions} conversas, {steps} etapas|A última resposta levou {time}|Configurações|Contexto|Rascunho salvo|Favoritos|Desatualizado",
   };
   const STATUS_STRINGS = Object.fromEntries(Object.entries(STATUS_COPY).map(([lang, copy]) => [
     lang, Object.fromEntries(copy.split('|').map((value, index) => [STATUS_KEYS[index], value])),
@@ -2406,18 +2289,18 @@
     return STATUS_STRINGS[norm === 'yue' ? 'zh-TW' : norm] || STATUS_STRINGS.en;
   }
 
-  const SETTINGS_KEYS = 'tabOverview tabUi tabConversation tabGuard tabAdvanced companionPlugin themeUsing themeManagedPrism themeManagedSag thoughtSendHint thoughtLocalHint thoughtBaseUrlPh thoughtModelPh thoughtApiKeyPh thoughtPrivacyHint approvalHistory approvalPause approvalResume approvalEmpty translationLanguage themeReduceMotion'.split(' ');
+  const SETTINGS_KEYS = 'tabOverview tabUi tabConversation tabGuard tabAdvanced companionPlugin themeUsing themeManagedPrism themeManagedSag thoughtSendHint thoughtLocalHint thoughtBaseUrlPh thoughtModelPh thoughtApiKeyPh thoughtPrivacyHint approvalHistory approvalPause approvalResume approvalEmpty translationLanguage themeReduceMotion advCopyErr approvalPausedHint approvalDryRunHint setModeHintSilent setModeHintConfirm setModeHintFill setModeHintCountdown themeCustomCssRejected themeCustomCssTrimmed drawerTitle drawerClose searchPlaceholder searchEmpty searchClear presetLabel presetEssential presetI18nOnly presetPower presetFullAuto presetCustomTag groupUi groupConversation groupGuard goToSettings hostI18nLabel hostI18nAuto hostI18nOrig modHostI18n modPromptQueue modPromptLibrary modSafeAutoAccept modThemeStudio modReadingNav modQuotaPulse modCompactGuard modPrecompactExport themeLabel themeLookLabel themeNativeRestore autoAcceptLabel autoAcceptReadonly autoAcceptDevFlow autoAcceptDryRun autoAcceptOffHint quotaLabel quotaOffHint cardQuotaHealthy cardQuotaTight cardQuotaLow advExportLabel advExportBtn advImportLabel advImportApplyBtn advResetLabel advResetBtn advDiagLabel advStorageLabel advStorageAuditBtn'.split(' ');
   const SETTINGS_COPY = {
-    "en": "Common|Appearance and language|Chat|Alerts and approvals|More|Companion plugin|Using {name}|Managed by Prism|Managed by agy-Sag|Text is sent to the selected service.|Text is sent to your Ollama service.|Service URL|Model|API key|Keys stay on this device and are excluded from exports. Leave blank to keep the saved key.|Approval history|Pause|Resume|No approvals recorded|Translation language|Reduce motion",
-    "zh-CN": "常用|外观与语言|对话|提醒与自动确认|更多|配套插件|当前使用 {name}|由 Prism 应用|由 agy-Sag 应用|待译文字会发送到所选服务。|待译文字会发送到配置的 Ollama 服务。|服务地址|模型|API 密钥|密钥保存在本机，导出设置时会省略。留空可保留已保存的密钥。|查看确认记录|暂停|恢复|暂无确认记录|译文语言|减少动态效果",
-    "zh-TW": "常用|外觀與語言|對話|提醒與自動確認|更多|搭配的外掛|目前使用 {name}|由 Prism 套用|由 agy-Sag 套用|待譯文字會傳送到選定的服務。|待譯文字會傳送到設定的 Ollama 服務。|服務網址|模型|API 金鑰|金鑰儲存在本機，匯出設定時會省略。留空可保留已儲存的金鑰。|查看確認記錄|暫停|繼續|沒有確認記錄|譯文語言|減少動態效果",
-    "ja": "よく使う設定|外観と言語|チャット|通知と自動承認|その他|連携プラグイン|{name} を使用中|Prism が適用|agy-Sag が適用|翻訳するテキストは選択したサービスに送信されます。|翻訳するテキストは設定した Ollama に送信されます。|サービス URL|モデル|API キー|キーは端末に保存され、エクスポートには含まれません。空欄にすると保存済みのキーを使います。|承認履歴|一時停止|再開|承認記録はありません|翻訳先の言語|動きを減らす",
-    "ko": "자주 쓰는 설정|모양 및 언어|대화|알림 및 자동 승인|더 보기|연동 플러그인|{name} 사용 중|Prism에서 적용|agy-Sag에서 적용|번역할 텍스트는 선택한 서비스로 전송됩니다.|번역할 텍스트는 설정한 Ollama로 전송됩니다.|서비스 URL|모델|API 키|키는 이 기기에 저장되며 내보내기에 포함되지 않습니다. 비워 두면 저장된 키를 사용합니다.|승인 기록|일시 중지|다시 시작|승인 기록이 없습니다|번역 언어|움직임 줄이기",
-    "es": "General|Apariencia e idioma|Conversación|Avisos y aprobaciones|Más|Complemento asociado|En uso: {name}|Gestionado por Prism|Gestionado por agy-Sag|El texto se envía al servicio elegido.|El texto se envía al servicio Ollama configurado.|URL del servicio|Modelo|Clave API|La clave se guarda en este dispositivo y se excluye al exportar. Deja el campo vacío para conservarla.|Historial de aprobaciones|Pausar|Reanudar|No hay aprobaciones registradas|Idioma de traducción|Reducir el movimiento",
-    "fr": "Général|Apparence et langue|Discussion|Alertes et approbations|Plus|Extension associée|Thème utilisé : {name}|Géré par Prism|Géré par agy-Sag|Le texte est envoyé au service sélectionné.|Le texte est envoyé au service Ollama configuré.|URL du service|Modèle|Clé API|La clé reste sur cet appareil et est exclue des exports. Laissez le champ vide pour conserver la clé enregistrée.|Historique des approbations|Suspendre|Reprendre|Aucune approbation enregistrée|Langue de traduction|Réduire les animations",
-    "de": "Allgemein|Darstellung und Sprache|Chat|Hinweise und Freigaben|Mehr|Zugehöriges Plugin|Aktiv: {name}|Verwaltet von Prism|Verwaltet von agy-Sag|Der Text wird an den ausgewählten Dienst gesendet.|Der Text wird an den eingerichteten Ollama-Dienst gesendet.|Dienst-URL|Modell|API-Schlüssel|Der Schlüssel bleibt auf diesem Gerät und wird beim Export ausgelassen. Leer lassen, um den gespeicherten Schlüssel zu behalten.|Freigabeverlauf|Pausieren|Fortsetzen|Keine Freigaben erfasst|Zielsprache|Bewegung reduzieren",
-    "ru": "Основные|Оформление и язык|Чат|Уведомления и подтверждения|Ещё|Плагин для совместной работы|Текущая тема: {name}|Тему применяет Prism|Тему применяет agy-Sag|Текст отправляется в выбранный сервис.|Текст отправляется в настроенный сервис Ollama.|Адрес сервиса|Модель|Ключ API|Ключ хранится на устройстве и не включается в экспорт. Оставьте поле пустым, чтобы сохранить текущий ключ.|История подтверждений|Приостановить|Продолжить|Подтверждений пока нет|Язык перевода|Уменьшить анимацию",
-    "pt-BR": "Geral|Aparência e idioma|Conversa|Alertas e aprovações|Mais|Plugin associado|Em uso: {name}|Gerenciado pelo Prism|Gerenciado pelo agy-Sag|O texto é enviado ao serviço escolhido.|O texto é enviado ao serviço Ollama configurado.|URL do serviço|Modelo|Chave de API|A chave fica neste dispositivo e não entra na exportação. Deixe em branco para manter a chave salva.|Histórico de aprovações|Pausar|Retomar|Nenhuma aprovação registrada|Idioma da tradução|Reduzir movimentos"
+    "en": "Common|Appearance and language|Chat|Alerts and approvals|More|Companion plugin|Using {name}|Managed by Prism|Managed by agy-Sag|Text is sent to the selected service.|Text is sent to your Ollama service.|Service URL|Model|API key|Keys stay on this device and are excluded from exports. Leave blank to keep the saved key.|Approval history|Pause|Resume|No approvals recorded|Translation language|Reduce motion|Clipboard unavailable — expand details to copy manually|Auto-approval paused; saved rule stays ready until you resume|Test mode active; matching steps are logged without clicking|Silent auto: sends /compact without prompting once idle|Confirm bar: shows a 1-line bar above composer to click when ready|Insert only: writes /compact into composer without sending|Auto countdown: waits 3 seconds so you can cancel before sending|Not applied: contains a disallowed CSS rule such as @import|Filtered unsupported CSS rules and applied the safe remainder",
+    "zh-CN": "常用|外观与语言|对话|提醒与自动确认|更多|配套插件|当前使用 {name}|由 Prism 应用|由 agy-Sag 应用|待译文字会发送到所选服务。|待译文字会发送到配置的 Ollama 服务。|服务地址|模型|API 密钥|密钥保存在本机，导出设置时会省略。留空可保留已保存的密钥。|查看确认记录|暂停|恢复|暂无确认记录|译文语言|减少动态效果|无法写入剪贴板，请展开下方内容手动复制|自动确认已暂停；恢复后将继续按当前规则运行|试运行中：仅记录匹配的确认请求，不实际点击按钮|静默自动：生成结束且输入框为空时自动压缩，不弹窗|浮条确认：在输入框上方显示单行提示条，由你点击触发|仅填入：只将压缩指令填入输入框，留给你确认并发送|倒计时自动：等待 3 秒再发送，期间随时可点击取消|未应用：包含被拦截的样式写法（如 @import）|已自动过滤不支持的写法，仅应用安全部分样式",
+    "zh-TW": "常用|外觀與語言|對話|提醒與自動確認|更多|搭配的外掛|目前使用 {name}|由 Prism 套用|由 agy-Sag 套用|待譯文字會傳送到選定的服務。|待譯文字會傳送到設定的 Ollama 服務。|服務網址|模型|API 金鑰|金鑰儲存在本機，匯出設定時會省略。留空可保留已儲存的金鑰。|查看確認記錄|暫停|繼續|沒有確認記錄|譯文語言|減少動態效果|無法寫入剪貼簿，請展開下方內容手動複製|自動確認已暫停；恢復後將繼續依目前規則執行|試執行中：僅記錄符合的確認請求，不實際點擊按鈕|靜默自動：產生結束且輸入框為空時自動壓縮，不彈窗|浮條確認：在輸入框上方顯示單行提示條，由你點擊觸發|僅填入：只將壓縮指令填入輸入框，留給你確認並送出|倒數自動：等待 3 秒再送出，期間隨時可點擊取消|未套用：包含被攔截的樣式寫法（如 @import）|已自動過濾不支援的寫法，僅套用安全部分樣式",
+    "ja": "よく使う設定|外観と言語|チャット|通知と自動承認|その他|連携プラグイン|{name} を使用中|Prism が適用|agy-Sag が適用|翻訳するテキストは選択したサービスに送信されます。|翻訳するテキストは設定した Ollama に送信されます。|サービス URL|モデル|API キー|キーは端末に保存され、エクスポートには含まれません。空欄にすると保存済みのキーを使います。|承認履歴|一時停止|再開|承認記録はありません|翻訳先の言語|動きを減らす|コピーできません。下の詳細を開いて手動でコピーしてください|自動承認を一時停止中です。再開すると現在のルールで動作します|テスト実行中：一致する操作を記録するだけでクリックしません|自動サイレント：待機状態になると確認なしで圧縮します|確認バー：入力欄の上部に 1 行のバーを表示して手動で実行します|入力のみ：/compact を入力欄に入れるだけで自動送信しません|カウントダウン：3 秒後に自動送信します（途中でキャンセル可能）|未適用：@import など許可されない CSS 記述があります|未対応の記述を除いてスタイルを適用しました|agy-Sag 設定|閉じる|設定を検索…|一致する設定はありません|消去|プリセット|おすすめ|UI 翻訳のみ|拡張セット|すべて有効（自動承認含む）|カスタム|外観と言語|チャット|通知と自動承認|設定 →|画面の言語|自動検出|英語（原文）|画面翻訳|送信キュー|プロンプト集|安全自動承認|テーマ設定|長文ナビ|利用枠表示|自動圧縮|圧縮前に書き出す|テーマ|雰囲気プリセット|標準に戻す|自動承認|読み取り専用のみ|開発操作|テストモード|オフ|利用枠通知|オフ|余裕あり|残りわずか|残り少ない|設定を書き出す|書き出し|設定を読み込む|検証して反映|初期設定に戻す|リセット|状態概要|ローカルデータ診断|診断開始",
+    "ko": "자주 쓰는 설정|모양 및 언어|대화|알림 및 자동 승인|더 보기|연동 플러그인|{name} 사용 중|Prism에서 적용|agy-Sag에서 적용|번역할 텍스트는 선택한 서비스로 전송됩니다.|번역할 텍스트는 설정한 Ollama로 전송됩니다.|서비스 URL|모델|API 키|키는 이 기기에 저장되며 내보내기에 포함되지 않습니다. 비워 두면 저장된 키를 사용합니다.|승인 기록|일시 중지|다시 시작|승인 기록이 없습니다|번역 언어|움직임 줄이기|복사할 수 없습니다. 아래 상세 내용을 열어 직접 복사하세요|자동 승인이 일시 중지되었습니다. 재개하면 저장된 규칙으로 동작합니다|테스트 모드 실행 중: 일치하는 요청만 기록하고 클릭하지 않습니다|자동 무음: 대기 상태가 되면 알림 없이 바로 압축합니다|확인 바: 입력창 위에 한 줄 알림을 띄워 클릭해 실행합니다|입력만: /compact를 채워 두고 직접 전송하도록 둡니다|카운트다운 자동: 3초 대기 후 전송하며 취소할 수 있습니다|적용되지 않음: @import 등 차단된 CSS 규칙이 포함되어 있습니다|지원되지 않는 규칙을 제외하고 스타일을 적용했습니다|agy-Sag 설정|닫기|설정 검색…|일치하는 설정이 없습니다|지우기|프리셋|추천 설정|번역만 사용|확장 구성|전체 기능(자동 승인 포함)|사용자 지정|모양 및 언어|대화|알림 및 자동 승인|설정 →|화면 언어|자동 감지|영어(원문)|화면 번역|프롬프트 대기열|프롬프트 라이브러리|안전 자동 승인|테마 및 글꼴|읽기 탐색|할당량 알림|자동 압축|압축 전 내보내기|테마|분위기 프리셋|기본값 복원|자동 승인|읽기 전용 안전|개발 흐름|테스트 모드|꺼짐|할당량 알림|꺼짐|여유 있음|부족 주의|매우 부족|설정 내보내기|내보내기|설정 가져오기|검증 후 적용|기본값으로 초기화|초기화|상태 요약|로컬 데이터 점검|점검 시작",
+    "es": "General|Apariencia e idioma|Conversación|Avisos y aprobaciones|Más|Complemento asociado|En uso: {name}|Gestionado por Prism|Gestionado por agy-Sag|El texto se envía al servicio elegido.|El texto se envía al servicio Ollama configurado.|URL del servicio|Modelo|Clave API|La clave se guarda en este dispositivo y se excluye al exportar. Deja el campo vacío para conservarla.|Historial de aprobaciones|Pausar|Reanudar|No hay aprobaciones registradas|Idioma de traducción|Reducir el movimiento|No se pudo copiar; abre los detalles abajo para copiarlo manualmente|Aprobación automática en pausa; se reanudará con la regla elegida|Modo de prueba: registra coincidencias sin pulsar botones|Automático silencioso: compacta sin avisos al quedar inactivo|Barra de confirmación: muestra una barra sobre el campo de texto|Solo insertar: escribe /compact sin enviarlo automáticamente|Cuenta atrás: espera 3 s antes de enviar y permite cancelar|No aplicado: contiene reglas CSS bloqueadas (como @import)|Se filtraron reglas no admitidas y se aplicó el resto|Ajustes de agy-Sag|Cerrar|Buscar ajustes…|Sin ajustes coincidentes|Limpiar|Preajustes|Recomendado|Solo traducción de UI|Más funciones|Todo (incluye autoaprobación)|Personalizado|Apariencia e idioma|Conversación|Avisos y aprobaciones|Ajustes →|Idioma de interfaz|Detección automática|Inglés (original)|Traducción de UI|Cola de envíos|Biblioteca de prompts|Autoaprobación segura|Tema y tipografía|Navegación de lectura|Monitor de cuota|Compresión auto|Exportar antes de comprimir|Tema|Estilos visuales|Restaurar original|Autoaprobación|Solo lectura segura|Flujo de desarrollo|Modo de prueba|Desactivado|Monitor de cuota|Desactivado|Suficiente|Bajando|Cuota baja|Exportar ajustes|Exportar|Importar ajustes|Validar e importar|Restablecer ajustes|Restablecer|Resumen de estado|Revisión de datos locales|Revisar almacenamiento",
+    "fr": "Général|Apparence et langue|Discussion|Alertes et approbations|Plus|Extension associée|Thème utilisé : {name}|Géré par Prism|Géré par agy-Sag|Le texte est envoyé au service sélectionné.|Le texte est envoyé au service Ollama configuré.|URL du service|Modèle|Clé API|La clé reste sur cet appareil et est exclue des exports. Laissez le champ vide pour conserver la clé enregistrée.|Historique des approbations|Suspendre|Reprendre|Aucune approbation enregistrée|Langue de traduction|Réduire les animations|Copie impossible ; ouvrez les détails ci-dessous pour copier manuellement|Approbation automatique en pause ; reprendra avec la règle choisie|Mode test actif : journalise les correspondances sans cliquer|Auto silencieux : compacte sans fenêtre dès l’inactivité|Barre de confirmation : affiche une barre au-dessus de la saisie|Insérer uniquement : saisit /compact sans l’envoyer|Compte à rebours : attend 3 s avant envoi (annulable)|Non appliqué : contient des règles CSS bloquées (ex. @import)|Règles non prises en charge filtrées avant application|Paramètres agy-Sag|Fermer|Rechercher un réglage…|Aucun réglage trouvé|Effacer|Préréglages|Recommandé|Traduction UI seule|Plus d’outils|Tout (avec approbation auto)|Personnalisé|Apparence et langue|Discussion|Alertes et approbations|Paramètres →|Langue de l’interface|Détection auto|Anglais (original)|Traduction UI|File d’attente|Bibliothèque de prompts|Approbation sûre|Thème et typographie|Navigation de lecture|Suivi du quota|Compactage auto|Exporter avant compactage|Thème|Styles prédéfinis|Rétablir d’origine|Approbation auto|Lecture seule sûre|Flux de dev|Mode test|Désactivé|Suivi du quota|Désactivé|Confortable|En baisse|Quota bas|Exporter les réglages|Exporter|Importer des réglages|Valider et importer|Réinitialiser|Réinitialiser|Résumé d’état|Contrôle des données locales|Analyser le stockage",
+    "de": "Allgemein|Darstellung und Sprache|Chat|Hinweise und Freigaben|Mehr|Zugehöriges Plugin|Aktiv: {name}|Verwaltet von Prism|Verwaltet von agy-Sag|Der Text wird an den ausgewählten Dienst gesendet.|Der Text wird an den eingerichteten Ollama-Dienst gesendet.|Dienst-URL|Modell|API-Schlüssel|Der Schlüssel bleibt auf diesem Gerät und wird beim Export ausgelassen. Leer lassen, um den gespeicherten Schlüssel zu behalten.|Freigabeverlauf|Pausieren|Fortsetzen|Keine Freigaben erfasst|Zielsprache|Bewegung reduzieren|Kopieren fehlgeschlagen – Details unten öffnen und manuell kopieren|Auto-Freigabe pausiert; läuft nach Fortsetzen mit der gewählten Regel weiter|Testmodus aktiv: erfasst Treffer ohne Klick|Lautlos auto: komprimiert im Leerlauf ohne Rückfrage|Bestätigungsleiste: zeigt eine einzeilige Leiste über dem Eingabefeld|Nur einfügen: schreibt /compact ohne Senden ins Eingabefeld|Countdown: wartet 3 Sekunden vor dem Senden (abbrechbar)|Nicht angewendet: enthält blockierte CSS-Regeln (z. B. @import)|Nicht unterstützte Regeln wurden herausgefiltert und der Rest angewendet|agy-Sag Einstellungen|Schließen|Einstellungen suchen…|Keine passenden Einstellungen|Leeren|Vorlagen|Empfohlen|Nur UI-Übersetzung|Erweitert|Alles inkl. Auto-Freigabe|Benutzerdefiniert|Darstellung und Sprache|Chat|Hinweise und Freigaben|Einstellungen →|Sprache der Oberfläche|Auto-Erkennung|Englisch (Original)|UI-Übersetzung|Warteschlange|Prompt-Bibliothek|Sichere Auto-Freigabe|Design & Schrift|Lese-Navigation|Kontingent-Monitor|Auto-Komprimieren|Vorher exportieren|Farbschema|Design-Vorlagen|Systemstandard|Auto-Freigabe|Nur sicher lesen|Entwickler-Ablauf|Testmodus|Aus|Kontingent-Monitor|Aus|Ausreichend|Wird knapp|Niedriges Kontingent|Konfiguration exportieren|Exportieren|Konfiguration importieren|Prüfen & importieren|Zurücksetzen|Standard laden|Statusübersicht|Lokale Datenprüfung|Speicher prüfen",
+    "ru": "Основные|Оформление и язык|Чат|Уведомления и подтверждения|Ещё|Плагин для совместной работы|Текущая тема: {name}|Тему применяет Prism|Тему применяет agy-Sag|Текст отправляется в выбранный сервис.|Текст отправляется в настроенный сервис Ollama.|Адрес сервиса|Модель|Ключ API|Ключ хранится на устройстве и не включается в экспорт. Оставьте поле пустым, чтобы сохранить текущий ключ.|История подтверждений|Приостановить|Продолжить|Подтверждений пока нет|Язык перевода|Уменьшить анимацию|Не удалось скопировать — раскройте детали ниже и скопируйте вручную|Автоподтверждение на паузе; при возобновлении сработает выбранное правило|Тестовый режим: совпадения пишутся в журнал без нажатий|Тихий режим: сжимает без всплывающих окон в простое|Панель подтверждения: показывает строку над полем ввода|Только вставка: подставляет /compact без автоотправки|Обратный отсчёт: ждёт 3 с перед отправкой, можно отменить|Не применено: обнаружены запрещённые правила CSS (напр. @import)|Неподдерживаемые правила удалены; безопасный CSS применён|Настройки agy-Sag|Закрыть|Поиск настроек…|Ничего не найдено|Очистить|Наборы|Рекомендуемый|Только перевод UI|Расширенный|Все функции с автоподтверждением|Свой набор|Оформление и язык|Чат|Уведомления и подтверждения|Настройки →|Язык интерфейса|Автоопределение|Английский (оригинал)|Перевод интерфейса|Очередь запросов|Библиотека промптов|Безопасное автоподтверждение|Оформление и шрифты|Навигация чтения|Монитор квот|Автосжатие контекста|Экспорт до сжатия|Тема оформления|Стили оформления|Системная тема|Автоподтверждение|Только безопасное чтение|Режим разработки|Тестовый режим|Выкл.|Монитор квот|Выкл.|Достаточно|Мало|Почти исчерпано|Экспорт настроек|Экспортировать|Импорт настроек|Проверить и импортировать|Сброс настроек|Сбросить|Сводка состояния|Проверка локальных данных|Проверить диск",
+    "pt-BR": "Geral|Aparência e idioma|Conversa|Alertas e aprovações|Mais|Plugin associado|Em uso: {name}|Gerenciado pelo Prism|Gerenciado pelo agy-Sag|O texto é enviado ao serviço escolhido.|O texto é enviado ao serviço Ollama configurado.|URL do serviço|Modelo|Chave de API|A chave fica neste dispositivo e não entra na exportação. Deixe em branco para manter a chave salva.|Histórico de aprovações|Pausar|Retomar|Nenhuma aprovação registrada|Idioma da tradução|Reduzir movimentos|Não foi possível copiar; abra os detalhes abaixo para copiar manualmente|Aprovação automática pausada; voltará com a regra escolhida ao retomar|Modo de teste: apenas registra correspondências sem clicar|Automático silencioso: compacta sem avisos quando livre|Barra de confirmação: exibe uma linha acima do campo de texto|Apenas inserir: coloca /compact no campo sem enviar|Contagem regressiva: aguarda 3 s antes de enviar (cancelável)|Não aplicado: contém regras CSS bloqueadas (como @import)|Regras não suportadas foram removidas; o restante foi aplicado|Configurações agy-Sag|Fechar|Buscar configurações…|Nenhum ajuste encontrado|Limpar|Predefinições|Recomendado|Apenas tradução de UI|Mais recursos|Tudo (inclui autoaprovação)|Personalizado|Aparência e idioma|Conversa|Alertas e aprovações|Ajustes →|Idioma da interface|Detecção automática|Inglês (original)|Tradução da interface|Fila de prompts|Biblioteca de prompts|Autoaprovação segura|Tema e tipografia|Navegação de leitura|Monitor de cota|Compactação auto|Exportar antes de compactar|Tema|Estilos visuais|Restaurar nativo|Autoaprovação|Somente leitura segura|Fluxo dev|Modo de teste|Desligado|Monitor de cota|Desligado|Saudável|Ficando baixa|Cota baixa|Exportar ajustes|Exportar|Importar ajustes|Validar e importar|Restaurar padrões|Restaurar|Resumo de status|Auditoria de dados locais|Verificar dados"
   };
   const SETTINGS_ACTIONS = {
     en: 'Enable|Quiet hours|Prefer Prism|Prefer agy-Sag|Accepted|Blocked|Skipped by rule',
@@ -2458,6 +2341,32 @@
     "pt-BR": "+ Fila|Fila de mensagens|Pausar|Retomar|Limpar|Recolher|Adicionar|Digite e pressione Enter|Subir|Descer|Para o topo|Editar|Salvar|Cancelar|Remover|Em pausa|Aguardando resposta|Há um rascunho|Aguardando aprovação|Aguardando desbloqueio|Aguardando a fila do aplicativo|Aguardando confirmação de envio|Envia quando livre",
   };
   const QUEUE_KEYS = 'addTrigger title pause resume clear collapse add placeholder moveUp moveDown moveTop edit save cancel remove statusPaused statusStreaming statusDraft statusApproval statusSpecLock statusNativeQueue statusSubmitUnconfirmed statusReady'.split(' ');
+  const RNAV_KEYS = 'rnavLinesBadge rnavExpandBtn rnavCollapseBtn rnavCopyBtn rnavCopiedBtn rnavRailLabel rnavPrevTip rnavNextTip rnavWrapBtn rnavOutlineBtn rnavFoldAllBtn rnavOutlinePlaceholder rnavOutlineStarOnly rnavOutlineEmpty rnavMermaidZoom rnavMermaidExportSvg rnavClose rnavBottomTip'.split(' ');
+  const RNAV_COPY = {
+    en: '{n} lines|Expand|Collapse|Copy|Copied ✓|Turn Navigation|Previous turn (Alt+↑)|Next turn (Alt+↓)|Wrap|Search Outline (Alt+F)|Toggle fold all code blocks & steps|Filter turns in this chat (Enter to jump)…|Starred|No matching turns|Zoom Mermaid Diagram|Download SVG|Close|Smooth scroll to bottom',
+    'zh-CN': '{n} 行代码|展开代码|折叠|复制|已复制 ✓|轮次快速导航|上一轮 (Alt+↑)|下一轮 (Alt+↓)|换行|大纲搜索 (Alt+F)|一键折叠/展开全部代码块与步骤|搜索本会话提问（回车跳转）…|仅星标|无匹配轮次|放大 Mermaid 图表|下载 SVG|关闭|平滑滚到底部',
+    'zh-TW': '{n} 行程式碼|展開程式碼|摺疊|複製|已複製 ✓|輪次快速導覽|上一輪 (Alt+↑)|下一輪 (Alt+↓)|換行|大綱搜尋 (Alt+F)|一鍵折疊/展開全部程式碼與步驟|搜尋本會話提問（Enter 跳轉）…|僅星標|無符合輪次|放大 Mermaid 圖表|下載 SVG|關閉|平滑捲到底部',
+    "ja": "{n} 行|展開|折りたたむ|コピー|コピー済み ✓|ターンナビゲーション|前のターン (Alt+↑)|次のターン (Alt+↓)|折り返し|アウトライン検索 (Alt+F)|コードと手順を一括折りたたみ|このチャットのターンを絞り込む（Enter で移動）…|スター付き|一致するターンはありません|Mermaid 図を拡大|SVG をダウンロード|閉じる|最下部へスムーズに移動",
+    "ko": "{n}줄|펼치기|접기|복사|복사됨 ✓|턴 탐색|이전 턴 (Alt+↑)|다음 턴 (Alt+↓)|줄 바꿈|개요 검색 (Alt+F)|코드 블록 및 단계 일괄 접기|이 대화의 턴 필터링 (Enter로 이동)…|별표 표시|일치하는 턴이 없습니다|Mermaid 다이어그램 확대|SVG 다운로드|닫기|맨 아래로 부드럽게 이동",
+    "es": "{n} líneas|Expandir|Contraer|Copiar|Copiado ✓|Navegación por turnos|Turno anterior (Alt+↑)|Turno siguiente (Alt+↓)|Ajustar línea|Buscar esquema (Alt+F)|Alternar plegado de código y pasos|Filtrar turnos en este chat (Intro para ir)…|Destacados|Sin turnos coincidentes|Ampliar diagrama Mermaid|Descargar SVG|Cerrar|Desplazar al final suavemente",
+    "fr": "{n} lignes|Déplier|Replier|Copier|Copié ✓|Navigation des tours|Tour précédent (Alt+↑)|Tour suivant (Alt+↓)|Retour à la ligne|Rechercher dans le plan (Alt+F)|Tout replier/déplier (code et étapes)|Filtrer les tours de ce chat (Entrée pour aller)…|Favoris|Aucun tour correspondant|Agrandir le diagramme Mermaid|Télécharger SVG|Fermer|Défiler doucement vers le bas",
+    "de": "{n} Zeilen|Ausklappen|Einklappen|Kopieren|Kopiert ✓|Runden-Navigation|Vorherige Runde (Alt+↑)|Nächste Runde (Alt+↓)|Zeilenumbruch|Gliederung durchsuchen (Alt+F)|Alle Codeblöcke & Schritte umschalten|Runden in diesem Chat filtern (Enter zum Springen)…|Markiert|Keine passenden Runden|Mermaid-Diagramm vergrößern|SVG herunterladen|Schließen|Sanft nach unten scrollen",
+    "ru": "{n} строк|Развернуть|Свернуть|Копировать|Скопировано ✓|Навигация по ходам|Предыдущий ход (Alt+↑)|Следующий ход (Alt+↓)|Перенос строк|Поиск по структуре (Alt+F)|Свернуть/развернуть все блоки кода и шаги|Фильтр ходов в чате (Enter для перехода)…|Избранные|Подходящие ходы не найдены|Увеличить диаграмму Mermaid|Скачать SVG|Закрыть|Плавно прокрутить вниз",
+    "pt-BR": "{n} linhas|Expandir|Recolher|Copiar|Copiado ✓|Navegação de turnos|Turno anterior (Alt+↑)|Próximo turno (Alt+↓)|Quebrar linha|Buscar no esboço (Alt+F)|Alternar dobra de código e etapas|Filtrar turnos neste chat (Enter para ir)…|Com estrela|Nenhum turno correspondente|Ampliar diagrama Mermaid|Baixar SVG|Fechar|Rolar suavemente até o fim",
+  };
+  const PL_UI_KEYS = 'scSheetTitle scBtnTitle novHeaderTitle hostI18nDesc themeGroupDark themeGroupLight themeGroupStyle foldExpand foldCollapse themeAutoPairLabel themeAdvSummary novBridgeWaiting plPaletteTitle plSearchPlaceholder plTabAll plTabSlash plTabBuiltin plTabUser plNewBtn plEmptyText plFooterHint'.split(' ');
+  const PL_UI_COPY = {
+    en: 'Keyboard shortcuts|Shortcuts (Ctrl/Cmd+Shift+Alt+/)|agy-NOV settings|Chat, code, and commands stay in their original language.|Dark|Light|Stylized|Expand settings|Collapse settings|Follow window appearance|Customize appearance|Installed, awaiting connection.|Prompt Library & Command Palette|Search slash commands, templates, snippets, or agy-NOV prompts…|All|Slash|Templates|Mine|+ New|No matching prompts found|↑↓ Navigate · Enter inserts only (never auto-sends) · Esc Close',
+    'zh-CN': '快捷键|快捷键 (Ctrl/Cmd+Shift+Alt+/)|agy-NOV 设置|保留对话、代码和命令原文。|深色皮肤|浅色皮肤|特色风格|展开设置|收起设置|跟随窗口明暗|调整外观|已安装，等待连接|提示词库与命令面板|搜索斜杠指令、工程模板、自定义片段或 agy-NOV 模板…|全部|斜杠|内置模板|我的片段|+ 新建片段|未找到匹配的提示词模板|↑↓ 选择 · Enter 仅填入不自动发送 · Esc 关闭',
+    'zh-TW': '快速鍵|快速鍵 (Ctrl/Cmd+Shift+Alt+/)|agy-NOV 設定|保留對話、程式碼與命令原文。|深色皮膚|淺色皮膚|特色風格|展開設定|收合設定|跟隨視窗明暗|調整外觀|已安裝，等待連線|提示詞庫與命令面板|搜尋斜線指令、工程範本、自訂片段或 agy-NOV 範本…|全部|斜線|內建範本|我的片段|+ 新增片段|找不到符合條件的提示詞範本|↑↓ 選擇 · Enter 僅填入不自動送出 · Esc 關閉',
+    ja: 'キーボードショートカット|一覧 (Ctrl/Cmd+Shift+Alt+/)|agy-NOV 設定|チャットやコード、コマンドは原文のままにします。|ダーク|ライト|スタイル|設定を開く|設定を閉じる|ウィンドウの明暗に合わせる|外観の調整|インストール済み・接続待機中|プロンプト集とコマンドパレット|スラッシュコマンド、定型文、スニペットを検索…|すべて|スラッシュ|定型文|マイ定型|+ 新規|一致する項目はありません|↑↓ 移動 · Enter で挿入（自動送信なし）· Esc 閉じる',
+    ko: '단축키|단축키 (Ctrl/Cmd+Shift+Alt+/)|agy-NOV 설정|대화, 코드, 명령어는 원문을 유지합니다.|어두운 테마|밝은 테마|스타일 테마|설정 펼치기|설정 접기|창 밝기 자동 맞춤|모양 조정|설치됨 · 연결 대기 중|프롬프트 라이브러리 및 명령 팔레트|슬래시 명령, 템플릿, 스니펫 검색…|전체|슬래시|템플릿|내 스니펫|+ 새로 만들기|일치하는 항목이 없습니다|↑↓ 이동 · Enter로 삽입(자동 전송 안 함) · Esc 닫기',
+    es: 'Atajos de teclado|Atajos (Ctrl/Cmd+Shift+Alt+/)|Ajustes de agy-NOV|Las conversaciones, el código y los comandos se mantienen en su idioma original.|Oscuros|Claros|Estilizados|Expandir ajustes|Contraer ajustes|Seguir el tema de la ventana|Personalizar apariencia|Instalado, esperando conexión.|Biblioteca de prompts y paleta|Buscar comandos /, plantillas o fragmentos…|Todo|Barra /|Plantillas|Míos|+ Nuevo|Sin resultados coincidentes|↑↓ Navegar · Intro solo inserta (no envía) · Esc Cerrar',
+    fr: 'Raccourcis clavier|Raccourcis (Ctrl/Cmd+Shift+Alt+/)|Paramètres agy-NOV|Les discussions, le code et les commandes restent dans leur langue d’origine.|Sombres|Clairs|Stylisés|Déplier les réglages|Replier les réglages|Suivre l’apparence de la fenêtre|Personnaliser l’apparence|Installé, en attente de connexion.|Bibliothèque de prompts et palette|Rechercher commandes /, modèles ou extraits…|Tout|Slash|Modèles|Mes extraits|+ Nouveau|Aucun prompt correspondant|↑↓ Naviguer · Entrée insère sans envoyer · Échap Fermer',
+    de: 'Tastenkürzel|Tastenkürzel (Ctrl/Cmd+Shift+Alt+/)|agy-NOV Einstellungen|Chats, Code und Befehle bleiben in der Originalsprache.|Dunkel|Hell|Stilisiert|Einstellungen öffnen|Einstellungen schließen|Fensterdarstellung folgen|Darstellung anpassen|Installiert, warte auf Verbindung.|Prompt-Bibliothek & Befehlspalette|Slash-Befehle, Vorlagen oder Snippets suchen…|Alle|Slash|Vorlagen|Eigene|+ Neu|Keine passenden Einträge|↑↓ Wählen · Enter fügt nur ein · Esc Schließen',
+    ru: 'Горячие клавиши|Клавиши (Ctrl/Cmd+Shift+Alt+/)|Настройки agy-NOV|Переписка, код и команды остаются на исходном языке.|Тёмные|Светлые|Особые стили|Развернуть настройки|Свернуть настройки|Подстраиваться под тему окна|Настройка вида|Установлено, ожидание подключения.|Библиотека промптов и команды|Поиск /-команд, шаблонов и фрагментов…|Все|Команды /|Шаблоны|Мои|+ Создать|Подходящие шаблоны не найдены|↑↓ Выбор · Enter только вставляет · Esc Закрыть',
+    'pt-BR': 'Atalhos de teclado|Atalhos (Ctrl/Cmd+Shift+Alt+/)|Ajustes agy-NOV|Conversas, código e comandos permanecem no idioma original.|Escuros|Claros|Estilizados|Expandir ajustes|Recolher ajustes|Seguir aparência da janela|Personalizar aparência|Instalado, aguardando conexão.|Biblioteca de prompts e paleta|Buscar comandos /, modelos ou trechos…|Tudo|Barra /|Modelos|Meus|+ Novo|Nenhum prompt encontrado|↑↓ Navegar · Enter apenas insere (não envia) · Esc Fechar',
+  };
   function getQueueStrings(lang) {
     const loc = normalizeLang(lang);
     const copy = QUEUE_COPY[loc === 'yue' ? 'zh-TW' : loc] || QUEUE_COPY.en;
@@ -2466,7 +2375,9 @@
   const SETTINGS_STRINGS = Object.fromEntries(Object.entries(SETTINGS_COPY).map(([lang, copy]) => [
     lang, Object.freeze({
       ...(SAG_UI_PACKS[lang] || SAG_UI_PACKS.en),
-      ...Object.fromEntries(copy.split('|').map((value, i) => [SETTINGS_KEYS[i], value])),
+      ...(RNAV_COPY[lang] ? Object.fromEntries(RNAV_COPY[lang].split('|').map((value, i) => [RNAV_KEYS[i], value])) : {}),
+      ...(PL_UI_COPY[lang] ? Object.fromEntries(PL_UI_COPY[lang].split('|').map((value, i) => [PL_UI_KEYS[i], value])) : {}),
+      ...Object.fromEntries(copy.split('|').map((value, i) => [SETTINGS_KEYS[i], value]).filter(([k, v]) => k && v)),
       ...Object.fromEntries(SETTINGS_ACTIONS[lang].split('|').map((value, i) => [ACTION_KEYS[i], value])),
       ...Object.fromEntries(INTERACTION_COPY[lang].split('|').map((value, i) => [INTERACTION_KEYS[i], value])),
     }),
@@ -2504,8 +2415,29 @@
     return normalizeLang(raw);
   }
 
+  const PACKS_EXTRA = {
+    ru: "agy-Sag|Контекст {pct}%|Контекст превышен: {pct}%|Контекст {pct}%|Контекст {pct}% · автосжатие через {sec} с|Ответ завис на {min} мин {sec} с|Сжать|Вставить /compact|Экспорт MD|↓ .md|Скачать обезличенный Markdown (.md)|Отмена|Скрыть|Настройки сжатия|Отправлено: {cmd}|Команда {cmd} вставлена в поле ввода|Сводка Markdown скопирована ({turns} ходов)|Файл сохранён: {file} ({turns} ходов)|Нет ходов для экспорта|В поле есть черновик; автовставка пропущена|Дождитесь завершения ответа перед сжатием|Настройки agy-Sag|Автосжатие|Выкл.|При достижении|Подтвердить|Только вставка|Тихий режим|Авто (3с)|Сохранять при сжатии|По умолчанию|Код и ошибки|★ Закладки|Своё|Например: сохранить изменённые файлы и ограничения|сохранить изменённые файлы, нерешённые ошибки, ключевые команды и задачи|сохранить отмеченные решения и ограничения: |сохранить ключевые решения, ограничения и незавершённые задачи|Контроль зависания|Выкл.|Не прерывает генерацию и не затирает черновик; сбрасывается после сжатия.|Сжатие завершено · локально сохранено якорей: {n}|Вставить продолжение|Копировать якоря|Скрыть|[Якоря после сжатия] Продолжите работу с учётом сохранённых решений и ограничений:|Якоря вставлены в поле ввода; проверьте и нажмите Enter|Подсказка продолжения скопирована|Экспорт диалога Antigravity|Время экспорта|Контекст|ID чата|Ход {n}|Пользователь|Ассистент|★ В закладках|Добавить ход в закладки|Убрать из закладок|Только закладки|Показать закладки в этом чате|Закладки чата ({n})|Нажмите ☆ у сообщения, чтобы сохранить важный ход|Ход {n}|Копировать ★ MD|Скачать ★ .md|Весь архив|Экспорт ★ ({n})|Архив закладок по всем чатам|Поиск по заголовкам, вопросам и ответам…|Локальных закладок пока нет|Подходящих закладок не найдено|Чатов: {sessions} · закладок: {items}|Копировать весь MD|Скачать .md|Очистить чат|Закрыть|Обезличенный архив скопирован ({sessions} чатов)|Архив сохранён: {file}|Архив закладок Antigravity|Все|Активные|Ожидают|Сессия Antigravity ждёт вашего подтверждения|Сессия Antigravity завершена|Похоже, ответ Antigravity завис|Модули|Хранилище черновиков|Закладки ходов|Радар чатов|Контроль зависания|Фоновые уведомления|Выкл.|Только ожидание|Ожидание и готово|· прошло {min} мин {sec} с|+5 мин|Отложить проверку зависания на 5 минут|Предупреждение отложено на {min} мин|Передача задачи|Скопировать обезличенный промпт для нового чата|Скопирован промпт передачи ({n} якорей)|[Передача сессии] Продолжите прошлую сессию Antigravity по этим фактам:|Цель чата|Ключевые решения и закладки|Последний статус|Подтвердите контекст и продолжайте с последнего шага без повторения сделанного.|Найден черновик ({chars} симв.): «{preview}»|Восстановить|Удалить|agy-Sag|agy-Sag · статус и быстрые настройки|Контекст|Закладки|Автосжатие срабатывает при простое; /clear запускает новый чат 0% с краткой сводкой|Тихий режим: сжимает без окон; Подтвердить: показывает строку над вводом|Включайте и отключайте каждый помощник независимо|Сохраняет черновики на 7 дней при обновлении страницы и переключении чатов|Добавляет звёздочку у сообщений для быстрых переходов и поиска (Ctrl/Cmd+Shift+B)|Тихо напоминает, если ответ завис (по умолчанию 3 мин), с паузой +5 мин|Фильтр Активные/Ожидающие в списке чатов и фоновые уведомления|Начать новый чат 0% в этом проекте с краткой сводкой (или введите /clear)|Быстрые действия|Очистить|Чистый перезапуск|Автосжатие|[Чистый перезапуск] Новый чат только с кратким текстом (без старых фото и логов):|Цель|Ключевой контекст|Следующий шаг|Все настройки →|Завис {time}|Очередь {n}|Авто-ОК|Тест|agy-NOV подключён",
+    'pt-BR': "agy-Sag|Contexto em {pct}%|Contexto excedeu {pct}%|Contexto em {pct}%|Contexto {pct}% · compactando em {sec}s|Turno travado há {min}m {sec}s|Compactar|Inserir /compact|Exportar MD|↓ .md|Baixar resumo Markdown sem dados sensíveis (.md)|Cancelar|Dispensar|Ajustes do Compact Guard|Enviado {cmd}|{cmd} inserido no campo|Resumo Markdown copiado ({turns} turnos)|Resumo baixado: {file} ({turns} turnos)|Nenhum turno encontrado para exportar|Há um rascunho no campo; autopreenchimento ignorado|Aguarde o fim da resposta antes de compactar|Ajustes agy-Sag|Compactação automática|Desligado|Ao atingir|Barra de confirmação|Só inserir|Automático silencioso|Auto (3s)|Priorizar ao compactar|Padrão|Código e erros|★ Favoritos|Personalizado|Ex.: preservar arquivos alterados e restrições|preservar arquivos alterados, erros abertos, comandos e pendências|preservar estas decisões e restrições favoritas: |preservar decisões arquiteturais, restrições e tarefas restantes|Monitor de travamento|Desligado|Nunca interrompe respostas em curso nem apaga rascunhos; reinicia após compactar.|Compactação concluída · {n} âncoras preservadas localmente|Inserir retomada|Copiar âncoras|Dispensar|[Âncoras pós-compactação] Continue a partir destas decisões e restrições:|Âncoras inseridas no campo; revise e pressione Enter|Prompt de retomada copiado|Resumo da sessão Antigravity|Exportado em|Uso de contexto|ID da conversa|Turno {n}|Usuário|Assistente|★ Favorito|Marcar turno para acesso rápido|Remover favorito|Mostrar só turnos favoritos|Ver e ir para os turnos favoritos desta conversa|Favoritos da sessão ({n})|Clique em ☆ ao lado de qualquer pergunta para marcar turnos|Turno {n}|Copiar ★ MD|Baixar ★ .md|Todo o cofre|Exportar ★ ({n})|Cofre de favoritos entre conversas|Buscar títulos, perguntas ou respostas…|Nenhum favorito salvo localmente|Nenhum favorito corresponde à busca|{sessions} sessões · {items} favoritos|Copiar MD combinado|Baixar .md|Limpar sessão|Fechar|Cofre copiado sem dados sensíveis ({sessions} sessões)|Cofre baixado: {file}|Cofre de favoritos Antigravity|Todas|Ativas|Aguardando|Sessão do Antigravity aguarda sua aprovação|Sessão do Antigravity concluída|A resposta do Antigravity parece travada|Módulos|Cofre de rascunhos|Favoritos de turnos|Radar de sessões|Travamento e consumo|Alertas em segundo plano|Desligado|Só aguardando|Aguardando e concluídas|· decorrido {min}m {sec}s|+5m Adiar|Adiar checagem de travamento por 5 minutos|Alerta de travamento adiado por {min}m|Prompt de passagem|Copiar resumo seguro para colar em uma nova conversa|Prompt de passagem copiado ({n} âncoras)|[Passagem de sessão] Continue a sessão anterior do Antigravity com estes fatos:|Objetivo da sessão|Decisões e favoritos principais|Último progresso|Confirme o contexto e continue do último passo sem repetir trabalho já feito.|Rascunho recuperado ({chars} caracteres): \"{preview}\"|Restaurar|Descartar|agy-Sag|agy-Sag · Status e ajustes rápidos|Contexto|Favoritos|Compacta automaticamente quando livre; digite /clear para reiniciar em 0% com resumo|Automático silencioso: sem pop-up; Confirmar: mostra barra discreta|Ative ou desative cada recurso de forma independente|Salva rascunhos não enviados por 7 dias ao recarregar ou trocar de aba|Adiciona estrela nas mensagens para pular rápido e buscar via Ctrl/Cmd+Shift+B|Avisa com discrição se a IA travar (padrão 3 min), com adiamento de +5m|Adiciona filtros Ativas/Aguardando na lista lateral e alertas em segundo plano|Iniciar conversa limpa em 0% no mesmo projeto com resumo em texto (ou digite /clear)|Ferramentas rápidas|Limpar|Reinício limpo|Compactação auto|[Continuação limpa] Nova conversa apenas com texto mínimo (sem imagens nem logs):|Objetivo|Contexto principal|Próximo passo|Ajustes completos →|Travado {time}|Fila {n}|Auto-OK|Teste|agy-NOV conectado",
+  };
+  let packExtraCache = null;
   function getStrings(lang) {
-    return PACKS[normalizeLang(lang)] || PACKS.en;
+    const norm = normalizeLang(lang);
+    if (PACKS[norm]) return PACKS[norm];
+    if (norm === 'ru' || norm === 'pt-BR') {
+      if (!packExtraCache) {
+        const keys = Object.keys(PACKS.en);
+        packExtraCache = {};
+        for (const l of ['ru', 'pt-BR']) {
+          const vals = String(PACKS_EXTRA[l] || '').split('|');
+          packExtraCache[l] = Object.freeze({
+            ...PACKS.en,
+            ...Object.fromEntries(keys.map((k, i) => [k, vals[i] || PACKS.en[k]])),
+          });
+        }
+      }
+      return packExtraCache[norm];
+    }
+    return PACKS.en;
   }
 
   function formatTemplate(tpl, vars) {
@@ -2514,5 +2446,5 @@
     );
   }
 
-  return { PACKS, SAG_UI_PACKS, STATUS_COPY, SETTINGS_COPY, INTERACTION_COPY, QUEUE_COPY, getQueueStrings, normalizeLang, detectLang, getStrings, getSagStrings, getStatusStrings, formatTemplate };
+  return { PACKS, PACKS_EXTRA, SAG_UI_PACKS, STATUS_COPY, SETTINGS_COPY, SETTINGS_ACTIONS, INTERACTION_COPY, QUEUE_COPY, RNAV_COPY, PL_UI_COPY, getQueueStrings, normalizeLang, detectLang, getStrings, getSagStrings, getStatusStrings, formatTemplate };
 });

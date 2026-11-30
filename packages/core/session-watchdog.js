@@ -15,6 +15,8 @@
   function computeConversationFingerprint(doc, snap, scopeEl = null) {
     let textLen = 0;
     let nodeCount = 0;
+    let userCount = 0;
+    let extraActivityLen = 0;
     if (doc && typeof doc.querySelector === 'function') {
       const scopedConv =
         scopeEl && scopeEl.isConnected !== false
@@ -30,10 +32,23 @@
         nodeCount = nodes.length;
         const last = nodes[nodes.length - 1];
         if (last) textLen = String(last.textContent || '').length;
+        for (let i = 0; i < nodes.length; i += 1) {
+          if (nodes[i]?.getAttribute?.('data-testid') === 'user-message-bubble') userCount += 1;
+        }
+        const activityNodes = conv.querySelectorAll(
+          '[data-testid="thinking-collapsible-trigger"], [data-testid="tool-call-card"], [data-testid="changed-files-card"]'
+        );
+        if (activityNodes && activityNodes.length > 0) {
+          const tail = activityNodes[activityNodes.length - 1];
+          extraActivityLen = activityNodes.length * 31 + String(tail?.textContent || '').length;
+        }
       }
     }
-    const tok = Number(snap?.usedTokens) || 0;
-    return `${nodeCount}:${textLen}:${tok}`;
+    const tok = Math.max(0, Number(snap?.usedTokens) || 0);
+    return {
+      domFp: `${nodeCount}:${textLen}:${userCount}:${extraActivityLen}`,
+      tok,
+    };
   }
 
   function createSessionWatchdog(options = {}) {
@@ -58,6 +73,7 @@
           streamingSince: null,
           lastProgressAt: null,
           lastFingerprint: '',
+          lastProgressTok: 0,
           elapsedSec: 0,
           stalled: false,
           stalledForSec: 0,
@@ -83,6 +99,7 @@
       s.streamingSince = null;
       s.lastProgressAt = null;
       s.lastFingerprint = '';
+      s.lastProgressTok = 0;
       s.elapsedSec = 0;
       s.stalled = false;
       s.stalledForSec = 0;
@@ -161,18 +178,24 @@
         }
         resetStall(s);
       } else {
-        const fp = computeConversationFingerprint(doc, snap, scopeEl);
+        const { domFp, tok } = computeConversationFingerprint(doc, snap, scopeEl);
+        const isCurrentlySnoozed = s.snoozedUntilTs !== null && ts < s.snoozedUntilTs;
+        const hasReliableProgress =
+          domFp !== s.lastFingerprint ||
+          (!s.stalled && !isCurrentlySnoozed ? tok > s.lastProgressTok : tok - s.lastProgressTok >= 1000);
         if (s.streamingSince === null) {
           s.streamingSince = ts;
           s.lastProgressAt = ts;
-          s.lastFingerprint = fp;
+          s.lastFingerprint = domFp;
+          s.lastProgressTok = tok;
           s.elapsedSec = 0;
           s.stalled = false;
           s.stalledForSec = 0;
           s.snoozedUntilTs = null;
           s.snoozeCount = 0;
-        } else if (fp !== s.lastFingerprint) {
-          s.lastFingerprint = fp;
+        } else if (hasReliableProgress) {
+          s.lastFingerprint = domFp;
+          s.lastProgressTok = Math.max(s.lastProgressTok, tok);
           s.lastProgressAt = ts;
           s.elapsedSec = Math.max(0, Math.floor((ts - s.streamingSince) / 1000));
           s.stalled = false;

@@ -1322,3 +1322,61 @@ test('Regression [Low #11]: disabled init and setEnabled(false) maintain zero ac
   assert.equal(envNoObs.observerInstances.length, 0);
   ctlNoObs.destroy();
 });
+
+test('Batch 3: hostI18n skips config-diff no-ops, restores & re-translates dynamic translate="no" toggles, and adopts late shadowRoot hosts', async () => {
+  const env = createMockDomEnv();
+  const box = env.makeEl('div');
+  const inner = env.makeEl('span', 'Settings');
+  inner.setAttribute('title', 'Cancel');
+  box.appendChild(inner);
+  const lateHost = env.makeEl('div');
+  env.doc.body.appendChild(box);
+  env.doc.body.appendChild(lateHost);
+
+  let stateChanges = 0;
+  const ctl = hostI18n.createHostI18nController({
+    win: env.win,
+    doc: env.doc,
+    coexist,
+    locale: 'zh-CN',
+    enabled: true,
+    autoObserve: true,
+    onStateChange: () => { stateChanges += 1; },
+  });
+
+  try {
+    assert.equal(inner.textContent, '设置');
+    assert.equal(inner.getAttribute('title'), '取消');
+
+    // 1. Idempotent config calls are complete no-ops
+    const sweepsBefore = ctl.getDebugState().sweepCount;
+    const changesBefore = stateChanges;
+    ctl.setLocale('zh-CN');
+    ctl.setEnabled(true);
+    ctl.setConflictPolicy('yield');
+    assert.equal(ctl.getDebugState().sweepCount, sweepsBefore);
+    assert.equal(stateChanges, changesBefore);
+
+    // 2. Dynamic translate="no" restores subtree cleanly; removing it re-translates
+    box.setAttribute('translate', 'no');
+    env.emitMutationsForTarget(env.doc.body, [{ type: 'attributes', target: box, attributeName: 'translate' }]);
+    assert.equal(inner.textContent, 'Settings', 'Adding translate="no" must restore translated descendants immediately');
+    assert.equal(inner.getAttribute('title'), 'Cancel');
+
+    box.removeAttribute('translate');
+    env.emitMutationsForTarget(env.doc.body, [{ type: 'attributes', target: box, attributeName: 'translate' }]);
+    await Promise.resolve();
+    assert.equal(inner.textContent, '设置', 'Removing translate="no" must re-translate subtree');
+
+    // 3. Late-attached shadowRoot on an existing DOM host is adopted and translated
+    const lateSr = lateHost.attachShadow({ mode: 'open' });
+    const lateBtn = env.makeEl('button', 'Appearance');
+    lateSr.appendChild(lateBtn);
+    env.emitMutationsForTarget(env.doc.body, [{ type: 'childList', target: lateHost, addedNodes: [] }]);
+    await Promise.resolve();
+    assert.equal(ctl.getDebugState().shadowObserverCount, 1);
+    assert.equal(lateBtn.textContent, '外观');
+  } finally {
+    ctl.destroy();
+  }
+});

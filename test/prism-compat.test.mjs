@@ -245,7 +245,14 @@ test('Obsidian Prism Latest Beta Checkout Compatibility Contract (auto-runs when
   assert.ok(settingsSrc.includes('data-ag-localization-skip'), 'Prism localization skip contract must match');
 
   // 2) Outline popover & metrics bridge contracts still exist in latest Prism beta
-  assert.ok(uiRuntimeSrc.includes('ag-cs-nav-outline-popover'), 'Prism outline popover hook must exist');
+  const enhancerPath = path.join(prismDir, 'host-workbench-enhancer.js');
+  const enhancerSrc = fs.existsSync(enhancerPath) ? fs.readFileSync(enhancerPath, 'utf8') : '';
+  assert.ok(
+    uiRuntimeSrc.includes('ag-cs-nav-outline-popover') ||
+      uiRuntimeSrc.includes('nav-outline-popover') ||
+      enhancerSrc.includes('ag-cs-nav-outline-popover'),
+    'Prism outline popover hook must exist'
+  );
   assert.ok(pulseSrc.includes('agPulseHost') || pulseSrc.includes('Metrics'), 'Prism pulse/metrics bridge hook must exist');
 
   // 3) All 8 official Obsidian Prism locales have 100% key parity in agy-Sag

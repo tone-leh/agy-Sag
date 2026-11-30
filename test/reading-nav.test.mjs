@@ -132,6 +132,7 @@ function createReadingDom({ longLines = 50, shortLines = 10, turnCount = 3, with
         return true;
       },
       click() { el.dispatchEvent({ type: 'click', target: el, preventDefault() {}, stopPropagation() {} }); },
+      focus() { doc.activeElement = el; },
       scrollIntoView(opts) { scrolled.push({ el, opts }); },
       closest(sel) {
         let p = el;
@@ -140,6 +141,14 @@ function createReadingDom({ longLines = 50, shortLines = 10, turnCount = 3, with
           p = p.parentElement;
         }
         return null;
+      },
+      contains(target) {
+        let cur = target;
+        while (cur) {
+          if (cur === el) return true;
+          cur = cur.parentElement;
+        }
+        return false;
       },
       querySelectorAll(sel) {
         const out = [];
@@ -159,6 +168,7 @@ function createReadingDom({ longLines = 50, shortLines = 10, turnCount = 3, with
 
   const docLs = new Map();
   const doc = {
+    activeElement: null,
     documentElement: makeEl('html'),
     head: makeEl('head'),
     body: makeEl('body'),
@@ -313,7 +323,7 @@ test('ReadingNav folds >= 40 line code blocks, preserves user expand state, copi
   assert.equal(doc.listenerCount('keydown'), 0);
 });
 
-test('ReadingNav yields floating rail cleanly when Obsidian Prism outline nav is present, while keeping code folding active', () => {
+test('ReadingNav yields floating rail, Alt+Arrows & Alt+F when Obsidian Prism nav is present, restores after Prism unmount, and keeps code folding active', () => {
   const { win, doc } = createReadingDom({ longLines: 45, turnCount: 3, withPrismNav: true });
   const rn = readingNav.createReadingNavController({
     win,
@@ -326,6 +336,34 @@ test('ReadingNav yields floating rail cleanly when Obsidian Prism outline nav is
     assert.equal(rn.getDebugState().railYielded, true);
     assert.equal(doc.querySelector(`[data-testid="${readingNav.RAIL_TESTID}"]`), null);
     assert.equal(rn.getDebugState().foldedCodeBlocks, 1);
+
+    // Alt+F and Alt+ArrowDown must yield cleanly to Prism (neither prevented nor modifying Sag state)
+    let fPrevented = false;
+    doc.dispatchEvent({ type: 'keydown', key: 'f', code: 'KeyF', altKey: true, target: doc.body, preventDefault() { fPrevented = true; }, stopPropagation() {} });
+    assert.equal(fPrevented, false);
+    assert.equal(rn.getDebugState().outlineOpen, false);
+
+    let downPrevented = false;
+    doc.dispatchEvent({ type: 'keydown', key: 'ArrowDown', altKey: true, target: doc.body, preventDefault() { downPrevented = true; }, stopPropagation() {} });
+    assert.equal(downPrevented, false);
+    assert.equal(rn.getDebugState().currentTurnIndex, -1);
+
+    // Unmount Prism nav -> Sag restores rail & shortcuts on sync()
+    doc.querySelector('.ag-cs-nav-outline-trigger').remove();
+    const hiddenPop = doc.createElement('div');
+    hiddenPop.className = 'ag-cs-nav-outline-popover';
+    hiddenPop.hidden = true;
+    doc.body.appendChild(hiddenPop);
+
+    rn.sync();
+    assert.equal(rn.getDebugState().railYielded, false);
+    assert.ok(doc.querySelector(`[data-testid="${readingNav.RAIL_TESTID}"]`));
+
+    // Visible Prism outline popover also causes yield
+    hiddenPop.hidden = false;
+    doc.dispatchEvent({ type: 'keydown', key: 'f', code: 'KeyF', altKey: true, target: doc.body, preventDefault() { fPrevented = true; }, stopPropagation() {} });
+    assert.equal(fPrevented, false);
+    assert.equal(rn.getDebugState().railYielded, true);
   } finally {
     rn.destroy();
   }
@@ -355,4 +393,101 @@ test('mountSag integrates readingNav (default OFF, power preset ON) and zero-res
     api.destroy();
   }
   assert.equal(doc.querySelectorAll('[data-ag-sg-owned="1"], [data-ag-sag-owned="1"]').length, 0);
+});
+
+test('ReadingNav accessibility: outline dialog arrow selection & Esc focus return, rail aria-current & focus preservation, and Mermaid +/-/0 zoom shortcuts', () => {
+  const { win, doc, conv } = createReadingDom({ longLines: 45, turnCount: 3 });
+  const mWrap = doc.createElement('div');
+  mWrap.className = 'mermaid';
+  const svg = doc.createElement('svg');
+  svg.setAttribute('id', 'mermaid-1');
+  mWrap.appendChild(svg);
+  conv.querySelector('[data-testid="agent-response"]').appendChild(mWrap);
+
+  const rn = readingNav.createReadingNavController({
+    win,
+    doc,
+    enabled: true,
+    autoObserve: false,
+  });
+
+  try {
+    // 1. Rail preserves button focus across turn updates and sets aria-current="true" on active dot
+    const nextStep = doc.querySelector('[data-ag-sag-rnav-step="next"]');
+    nextStep.focus();
+    assert.equal(doc.activeElement, nextStep);
+    rn.jumpToTurn(1);
+    const activeDot = doc.querySelector('[data-ag-sag-rnav-turn="2"]');
+    assert.equal(activeDot?.getAttribute('aria-current'), 'true');
+    assert.equal(doc.activeElement?.getAttribute?.('data-ag-sag-rnav-step'), 'next', 'Rail re-render must preserve active button focus');
+
+    // 2. Outline dialog keyboard navigation (ArrowDown selects turn #2 instead of always #1; Esc restores focus)
+    const outlineTrigger = doc.querySelector('[data-ag-sag-rnav-act="outline"]');
+    outlineTrigger.focus();
+    rn.openOutlineSearch();
+    const outline = doc.querySelector('[data-testid="ag-sag-rnav-outline"]');
+    assert.equal(outline.getAttribute('role'), 'dialog');
+    const outInp = outline.querySelector('[data-testid="ag-sag-rnav-outline-input"]');
+    assert.equal(doc.activeElement, outInp);
+
+    outInp.dispatchEvent({ type: 'keydown', key: 'ArrowDown', target: outInp, preventDefault() {}, stopPropagation() {} });
+    outInp.dispatchEvent({ type: 'keydown', key: 'Enter', target: outInp, preventDefault() {}, stopPropagation() {} });
+    assert.equal(rn.getDebugState().outlineOpen, false);
+    assert.equal(rn.getDebugState().currentTurnIndex, 1, 'ArrowDown + Enter in outline must jump to the 2nd turn');
+
+    outlineTrigger.focus();
+    rn.openOutlineSearch();
+    doc.dispatchEvent({ type: 'keydown', key: 'Escape', target: doc.activeElement, preventDefault() {}, stopPropagation() {} });
+    assert.equal(rn.getDebugState().outlineOpen, false);
+    assert.equal(doc.activeElement, outlineTrigger, 'Closing outline via Esc must restore focus');
+
+    // 3. Mermaid modal ARIA & +/-/0 zoom shortcuts + focus restore
+    rn.sync();
+    const mBtn = doc.querySelector('[data-ag-sag-mermaid-zoom="1"]');
+    mBtn.focus();
+    mBtn.click();
+    const modal = doc.querySelector('[data-testid="ag-sag-mermaid-modal"]');
+    assert.equal(modal.getAttribute('role'), 'dialog');
+    assert.equal(modal.getAttribute('aria-modal'), 'true');
+    doc.dispatchEvent({ type: 'keydown', key: '+', target: doc.activeElement, preventDefault() {}, stopPropagation() {} });
+    assert.ok(modal.textContent.includes('125%'));
+    doc.dispatchEvent({ type: 'keydown', key: '0', target: doc.activeElement, preventDefault() {}, stopPropagation() {} });
+    assert.ok(modal.textContent.includes('100%'));
+    doc.dispatchEvent({ type: 'keydown', key: 'Escape', target: doc.activeElement, preventDefault() {}, stopPropagation() {} });
+    assert.equal(rn.getDebugState().mermaidModalOpen, false);
+    assert.equal(doc.activeElement, mBtn);
+
+    // 4. Rail outline button click records & restores focus cleanly via unified path
+    const railBtn = doc.querySelector('[data-ag-sag-rnav-act="outline"]');
+    railBtn.focus();
+    railBtn.click();
+    assert.equal(rn.getDebugState().outlineOpen, true);
+    doc.dispatchEvent({ type: 'keydown', key: 'Escape', target: doc.activeElement, preventDefault() {}, stopPropagation() {} });
+    assert.equal(rn.getDebugState().outlineOpen, false);
+    assert.equal(doc.activeElement, railBtn, 'Rail outline trigger click + Esc must restore focus to trigger button');
+
+    // 5. Mermaid modal Tab focus trap & outside zoom isolation
+    const hostOutsideBtn = doc.createElement('button');
+    doc.body.appendChild(hostOutsideBtn);
+    mBtn.click();
+    const modal2 = doc.querySelector('[data-testid="ag-sag-mermaid-modal"]');
+    const mBtns = Array.from(modal2.querySelectorAll('button'));
+    mBtns[mBtns.length - 1].focus();
+    doc.dispatchEvent({ type: 'keydown', key: 'Tab', target: mBtns[mBtns.length - 1], preventDefault() {}, stopPropagation() {} });
+    assert.equal(doc.activeElement, mBtns[0], 'Tab inside Mermaid modal must wrap to first focusable button');
+    hostOutsideBtn.focus();
+    doc.dispatchEvent({ type: 'keydown', key: '+', target: hostOutsideBtn, preventDefault() {}, stopPropagation() {} });
+    assert.ok(modal2.textContent.includes('100%'), 'Unrelated external element must not trigger modal zoom shortcut');
+
+    // 6. All 10 locales provide localized rnav accessibility labels without English fallback
+    const i18n = require('../packages/core/i18n.js');
+    const enRnav = i18n.getSagStrings('en');
+    for (const loc of ['zh-CN', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de', 'ru', 'pt-BR']) {
+      const s = i18n.getSagStrings(loc);
+      assert.notEqual(s.rnavRailLabel, enRnav.rnavRailLabel, `rnavRailLabel missing localization in ${loc}`);
+      assert.notEqual(s.rnavOutlineBtn, enRnav.rnavOutlineBtn, `rnavOutlineBtn missing localization in ${loc}`);
+    }
+  } finally {
+    rn.destroy();
+  }
 });

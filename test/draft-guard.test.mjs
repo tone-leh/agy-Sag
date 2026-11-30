@@ -238,3 +238,49 @@ test('DraftGuard controller: auto-saves unsent draft, recovers after reload with
   guard2.destroy();
   assert.equal(dom2.doc.querySelectorAll('[data-ag-sg-owned="1"]').length, 0);
 });
+
+test('Batch 2: draftGuard isolates Ctrl+ArrowUp/Down sent history cursor per session and restores pre-browse draft on -1', () => {
+  const cidA = 'aaaaaaaa-3333-4333-8333-333333333333';
+  const cidB = 'bbbbbbbb-4444-4444-8444-444444444444';
+  const { doc, conv, ta } = createDraftDom(cidA);
+  const storage = createMockStorage();
+  const win = {
+    document: doc,
+    Event: class { constructor(t) { this.type = t; } },
+    addEventListener: (ev, fn) => doc.addEventListener(ev, fn),
+    removeEventListener: (ev, fn) => doc.removeEventListener(ev, fn),
+  };
+  const guard = draftMod.createDraftGuardController({ win, doc, storage, enabled: true, debounceMs: 0, hydrationGraceMs: 0 });
+  try {
+    guard.markCurrentSent(null, 'Sent A1');
+    guard.markCurrentSent(null, 'Sent A2');
+
+    // Session A: cycle up from empty composer -> moves cursor A to 0
+    ta.focus();
+    ta.value = '';
+    assert.equal(guard.cycleSentHistory(-1).ok, true);
+    assert.equal(guard.getDebugState().historyCursor, 0);
+    assert.equal(ta.value, 'Sent A2');
+
+    // Switch to Session B -> record B's sent history in B, verify independent cursor (-1)
+    conv.setAttribute('data-cascade-id', cidB);
+    ta.value = '';
+    guard.sync();
+    guard.markCurrentSent(null, 'Sent B1');
+    assert.equal(guard.getDebugState().historyCursor, -1);
+    assert.equal(guard.cycleSentHistory(-1).ok, true);
+    assert.equal(ta.value, 'Sent B1');
+    assert.equal(guard.getDebugState().historyCursor, 0);
+
+    // Switch back to Session A -> restores cursor A = 0, then cycle forward back to -1 restores pre-browse draft ''
+    conv.setAttribute('data-cascade-id', cidA);
+    ta.value = 'Sent A2';
+    guard.sync();
+    assert.equal(guard.getDebugState().historyCursor, 0);
+    assert.equal(guard.cycleSentHistory(1).ok, true);
+    assert.equal(guard.getDebugState().historyCursor, -1);
+    assert.equal(ta.value, '');
+  } finally {
+    guard.destroy();
+  }
+});

@@ -52,14 +52,18 @@
   display:flex;
   align-items:center;
   justify-content:space-between;
-  gap:8px;
+  flex-wrap:wrap;
+  gap:4px 8px;
+  min-width:0;
   margin-bottom:6px;
 }
 .ag-sag-queue-title{
   display:flex;
   align-items:center;
-  gap:6px;
+  flex-wrap:wrap;
+  gap:4px 6px;
   font-weight:600;
+  flex:1 1 150px;
   min-width:0;
 }
 .ag-sag-queue-status{
@@ -67,14 +71,18 @@
   font-weight:500;
   color:var(--muted-foreground,#64748b);
   white-space:nowrap;
+  max-width:100%;
   overflow:hidden;
   text-overflow:ellipsis;
 }
 .ag-sag-queue-actions{
   display:flex;
   align-items:center;
+  flex-wrap:wrap;
   gap:4px;
-  flex:0 0 auto;
+  max-width:100%;
+  min-width:0;
+  flex:0 1 auto;
 }
 .ag-sag-queue-btn{
   appearance:none;
@@ -84,6 +92,8 @@
   border-radius:var(--sag-radius-btn,8px);
   padding:2px 7px;
   font:500 12px/16px var(--sag-font-sans,system-ui,sans-serif);
+  white-space:nowrap;
+  flex:0 0 auto;
   cursor:pointer;
 }
 .ag-sag-queue-btn:disabled{opacity:.45;cursor:not-allowed;}
@@ -101,7 +111,9 @@
 .ag-sag-queue-item{
   display:flex;
   align-items:center;
-  gap:6px;
+  flex-wrap:wrap;
+  gap:4px 6px;
+  min-width:0;
   padding:4px 6px;
   border-radius:var(--sag-radius-btn,8px);
   background:color-mix(in srgb,var(--secondary,rgba(148,163,184,.12)) 65%,transparent);
@@ -113,7 +125,7 @@
   color:var(--muted-foreground,#64748b);
 }
 .ag-sag-queue-preview{
-  flex:1 1 auto;
+  flex:1 1 130px;
   min-width:0;
   white-space:nowrap;
   overflow:hidden;
@@ -122,8 +134,12 @@
 .ag-sag-queue-item-acts{
   display:flex;
   align-items:center;
+  flex-wrap:wrap;
   gap:3px;
-  flex:0 0 auto;
+  margin-left:auto;
+  max-width:100%;
+  min-width:0;
+  flex:0 1 auto;
 }
 .ag-sag-queue-composer{
   display:flex;
@@ -224,21 +240,6 @@
     return items.map((it) => ({ id: it.id, text: it.text, createdAt: it.createdAt }));
   }
 
-  function isOwnedNode(el) {
-    let cur = el;
-    while (cur) {
-      if (
-        cur.getAttribute?.('data-ag-sag-owned') === '1' ||
-        cur.getAttribute?.('data-ag-sg-owned') === '1' ||
-        cur.getAttribute?.('data-testid') === 'ag-sag-queue-bar'
-      ) {
-        return true;
-      }
-      cur = cur.parentElement;
-    }
-    return false;
-  }
-
   function isElementVisible(el, win) {
     if (!el || el.isConnected === false) return false;
     let cur = el;
@@ -286,8 +287,35 @@
   function createPromptQueueController(options = {}) {
     const win = options.win || globalRoot;
     const doc = options.doc || win?.document || null;
-    const storage = options.storage !== undefined ? options.storage : win?.localStorage || null;
     const coexist = options.coexist || resolveDep('__agSgCoexist', './coexist.js');
+    const uiEl = (tag, cls, txt, attrs, ch) => {
+      if (coexist?.el) return coexist.el(doc, tag, cls, txt, attrs, ch);
+      const n = doc.createElement(tag || 'div');
+      if (cls) n.className = cls;
+      if (txt != null && txt !== '') n.textContent = String(txt);
+      for (const k in attrs) {
+        const v = attrs[k];
+        if (v == null || v === false) continue;
+        if (k === 'disabled' || k === 'hidden') n[k] = true;
+        else if (k === 'title' || k === 'value' || k === 'type' || k === 'placeholder') n[k] = String(v);
+        n.setAttribute?.(k, v === true ? '' : String(v));
+      }
+      if (Array.isArray(ch)) for (let i = 0; i < ch.length; i += 1) if (ch[i]) n.appendChild(ch[i]);
+      return n;
+    };
+    const uiBtn = (cls, txt, attrs, fn, stop, ch) => {
+      if (coexist?.btn) return coexist.btn(doc, cls, txt, attrs, fn, stop, ch);
+      const n = uiEl('button', cls, txt, attrs, ch);
+      if (!attrs || attrs.type === undefined) n.type = 'button';
+      if (typeof fn === 'function') n.addEventListener?.('click', (e) => { if (stop) { e?.preventDefault?.(); e?.stopPropagation?.(); } return fn(e); });
+      return n;
+    };
+    const storage =
+      typeof coexist?.getSafeStorage === 'function'
+        ? coexist.getSafeStorage(options, win)
+        : options.storage !== undefined
+          ? options.storage
+          : (() => { try { return win?.localStorage || null; } catch { return null; } })();
     const ctxSrc = options.contextSource || resolveDep('__agSgContextSource', './context-source.js');
     const exporter = options.exporter || resolveDep('__agSgPrecompactExport', './precompact-export.js');
     const nowFn = typeof options.now === 'function' ? options.now : () => Date.now();
@@ -295,18 +323,9 @@
     const observeThrottleMs = Math.max(0, Number(options.observeThrottleMs ?? (dispatchDelayMs === 0 ? 40 : 150)));
     const autoObserve = options.autoObserve !== undefined ? Boolean(options.autoObserve) : true;
     const SEND_NOW_TEXT_RE = /^\s*(?:send\s+now|立即发送|立即傳送|今すぐ送信|지금\s*보내기|enviar\s+ahora|envoyer\s+maintenant|jetzt\s+senden|отправить\s+сейчас|enviar\s+agora)\s*$/i;
-    const safeInsert = (parent, node, ref) => {
-      if (typeof coexist?.safeInsertBefore === 'function') return coexist.safeInsertBefore(parent, node, ref);
-      try {
-        if (ref && ref.parentElement === parent && typeof parent.insertBefore === 'function') parent.insertBefore(node, ref);
-        else parent?.appendChild?.(node);
-        return true;
-      } catch { return false; }
-    };
-    const safeRemove = (node) => {
-      if (typeof coexist?.safeRemoveNode === 'function') return coexist.safeRemoveNode(node);
-      try { node?.remove?.(); return true; } catch { return false; }
-    };
+    const isOwnedNode = (el) => Boolean(coexist?.isOwnedNode?.(el, 'ag-sag-queue-bar'));
+    const safeInsert = (parent, node, ref) => coexist.safeInsertBefore(parent, node, ref);
+    const safeRemove = (node) => coexist.safeRemoveNode(node);
     const isSidebarAux = (el) => Boolean(ctxSrc?.isSidebarOrAuxiliaryNode?.(el));
     const isSendNowBtn = (el) => {
       if (!el) return false;
@@ -324,12 +343,19 @@
     let panelOpen = false;
     let destroyed = false;
     let currentCid = '';
+    let currentScope = null;
     const pendingSends = new Map();
     let items = [];
     let seq = 0;
     let lastSkipReason = null;
     let dispatchedCount = 0;
     let editingItemId = null;
+    let editingDraftText = '';
+    let isEditComposing = false;
+    let inputRenderedCid = '';
+    let inputRenderedScope = null;
+    const retryArmedByCid = new Map();
+    const pendingDraftByScope = new WeakMap();
     let lastDispatchedItem = null;
     let dispatchTimer = null;
     let observeTimer = null;
@@ -347,7 +373,10 @@
     let listEl = null;
     let inputEl = null;
     let addBtn = null;
-    let createdStyleEl = null;
+    let retryUnlockBtn = null;
+    const composerDraftByCid = new Map();
+    const styleState = { releaseStyle: null, createdStyleEl: null };
+    const queueStyleSpec = { STYLE_ID, CORE_CSS: QUEUE_CSS };
     const ownedNodes = new Set();
     const listeners = [];
 
@@ -391,10 +420,13 @@
         } catch {}
       }
       const scope = getScope();
+      const paneCount = doc?.querySelectorAll?.('[data-testid="conversation-view"]')?.length || 0;
       if (ctxSrc && typeof ctxSrc.detectCascadeId === 'function') {
         const detected = ctxSrc.detectCascadeId(doc, win, scope);
+        if (detected === '') return '';
         if (detected && detected !== 'default-session') return detected;
       }
+      if (paneCount > 1) return '';
       const cv = scope?.querySelector?.('[data-testid="conversation-view"]') || doc?.querySelector?.('[data-testid="conversation-view"]');
       const directCid = cv?.getAttribute?.('data-cascade-id') || doc?.querySelector?.('[data-cascade-id]')?.getAttribute?.('data-cascade-id') || '';
       if (directCid.trim()) return directCid.trim();
@@ -561,6 +593,7 @@
       if (items.length === 0) return { ready: false, reason: 'empty' };
 
       const scope = getScope();
+      if (editingItemId && items.some((it) => it.id === editingItemId)) return { ready: false, reason: 'editing' };
       if (pendingSends.has(currentCid)) return { ready: false, reason: 'submit-unconfirmed' };
       if (coexist.isComposing?.(findComposerEditor(scope))) return { ready: false, reason: 'composer-occupied' };
       if (checkStreaming(scope)) {
@@ -681,16 +714,7 @@
       return { ok: false, reason: 'submit-unconfirmed' };
     }
 
-    function ensureStyle() {
-      if (!doc) return;
-      if (doc.getElementById?.(STYLE_ID)) return;
-      const el = doc.createElement('style');
-      el.id = STYLE_ID;
-      el.textContent = QUEUE_CSS;
-      markOwned(el);
-      (doc.head || doc.documentElement || doc.body)?.appendChild?.(el);
-      createdStyleEl = el;
-    }
+    const ensureStyle = () => coexist?.ensureCoreStyle?.(doc, queueStyleSpec, styleState);
 
     function ensureBar() {
       if (!doc) return null;
@@ -721,80 +745,80 @@
         try { inputEl?.focus?.(); } catch {}
       });
 
-      panelEl = doc.createElement('div');
-      panelEl.className = 'ag-sag-queue-panel';
-      panelEl.hidden = true;
-
-      const head = doc.createElement('div');
-      head.className = 'ag-sag-queue-head';
-
-      const titleWrap = doc.createElement('div');
-      titleWrap.className = 'ag-sag-queue-title';
-      titleTextEl = doc.createElement('span');
-      statusEl = doc.createElement('span');
-      statusEl.className = 'ag-sag-queue-status';
-      titleWrap.appendChild(titleTextEl);
-      titleWrap.appendChild(statusEl);
-
-      const acts = doc.createElement('div');
-      acts.className = 'ag-sag-queue-actions';
-
-      pauseBtn = doc.createElement('button');
-      pauseBtn.type = 'button';
-      pauseBtn.className = 'ag-sag-queue-btn';
-      pauseBtn.setAttribute('data-ag-sag-act', 'queue-toggle-pause');
-      pauseBtn.addEventListener('click', (ev) => {
-        ev?.preventDefault?.();
-        ev?.stopPropagation?.();
-        setPaused(!paused);
+      panelEl = uiEl('div', 'ag-sag-queue-panel', '', { hidden: true });
+      titleTextEl = uiEl('span');
+      statusEl = uiEl('span', 'ag-sag-queue-status');
+      retryUnlockBtn = uiBtn('ag-sag-queue-btn', '', { 'data-ag-sag-act': 'queue-unlock-retry', hidden: true }, () => {
+        refreshCascade(false);
+        const confirmed = confirmDispatch();
+        if (confirmed) {
+          retryArmedByCid.delete(currentCid);
+          if (items.length > 0 && !paused && enabled) flushIfReady();
+          return;
+        }
+        const pending = pendingSends.get(currentCid);
+        const curDraft = String(ctxSrc.readComposerDraft(doc, getScope()) || '').trim();
+        const armed = retryArmedByCid.get(currentCid);
+        if (pending && !curDraft && (!armed || armed.id !== pending.id || nowFn() - armed.at > 8000)) {
+          // Composer already cleared while message bubble has not yet mounted: stay paused and ask explicit 2nd confirmation
+          retryArmedByCid.set(currentCid, { id: pending.id, at: nowFn() });
+          renderBar();
+          emitQueueChange();
+          return;
+        }
+        retryArmedByCid.delete(currentCid);
+        pendingSends.delete(currentCid);
+        lastSkipReason = null;
+        flushIfReady();
+      }, 1);
+      pauseBtn = uiBtn('ag-sag-queue-btn', '', { 'data-ag-sag-act': 'queue-toggle-pause' }, () => setPaused(!paused), 1);
+      clearBtn = uiBtn('ag-sag-queue-btn', '', { 'data-ag-sag-act': 'queue-clear' }, () => clear(), 1);
+      collapseBtn = uiBtn('ag-sag-queue-btn', '', { 'data-ag-sag-act': 'queue-toggle-panel' }, () => togglePanel(false), 1);
+      const head = uiEl('div', 'ag-sag-queue-head', '', null, [
+        uiEl('div', 'ag-sag-queue-title', '', null, [titleTextEl, statusEl]),
+        uiEl('div', 'ag-sag-queue-actions', '', null, [retryUnlockBtn, pauseBtn, clearBtn, collapseBtn]),
+      ]);
+      listEl = uiEl('ul', 'ag-sag-queue-list', '', { 'data-testid': 'ag-sag-queue-list' });
+      const composer = uiEl('div', 'ag-sag-queue-composer', '', { 'data-testid': 'ag-sag-queue-composer' });
+      inputEl = uiEl('input', 'ag-sag-queue-input', '', { type: 'text', 'data-testid': 'ag-sag-queue-input' });
+      const saveDraftForCid = (cidKey, scopeEl, val) => {
+        if (cidKey) {
+          if (val) composerDraftByCid.set(cidKey, val);
+          else composerDraftByCid.delete(cidKey);
+        } else if (scopeEl) {
+          if (val) pendingDraftByScope.set(scopeEl, val);
+          else pendingDraftByScope.delete(scopeEl);
+        }
+      };
+      inputEl.addEventListener('input', () => {
+        const ownerCid = inputRenderedCid || currentCid;
+        const ownerScope = inputRenderedScope || currentScope || getScope();
+        saveDraftForCid(ownerCid, ownerScope, inputEl.value || '');
       });
-
-      clearBtn = doc.createElement('button');
-      clearBtn.type = 'button';
-      clearBtn.className = 'ag-sag-queue-btn';
-      clearBtn.setAttribute('data-ag-sag-act', 'queue-clear');
-      clearBtn.addEventListener('click', (ev) => {
-        ev?.preventDefault?.();
-        ev?.stopPropagation?.();
-        clear();
-      });
-
-      collapseBtn = doc.createElement('button');
-      collapseBtn.type = 'button';
-      collapseBtn.className = 'ag-sag-queue-btn';
-      collapseBtn.setAttribute('data-ag-sag-act', 'queue-toggle-panel');
-      collapseBtn.addEventListener('click', (ev) => {
-        ev?.preventDefault?.();
-        ev?.stopPropagation?.();
-        togglePanel(false);
-      });
-
-      acts.appendChild(pauseBtn);
-      acts.appendChild(clearBtn);
-      acts.appendChild(collapseBtn);
-      head.appendChild(titleWrap);
-      head.appendChild(acts);
-
-      listEl = doc.createElement('ul');
-      listEl.className = 'ag-sag-queue-list';
-      listEl.setAttribute('data-testid', 'ag-sag-queue-list');
-
-      const composer = doc.createElement('div');
-      composer.className = 'ag-sag-queue-composer';
-      composer.setAttribute('data-testid', 'ag-sag-queue-composer');
-
-      inputEl = doc.createElement('input');
-      inputEl.type = 'text';
-      inputEl.className = 'ag-sag-queue-input';
-      inputEl.setAttribute('data-testid', 'ag-sag-queue-input');
+      const submitComposerInput = () => {
+        const rawText = inputEl.value;
+        const ownerCid = inputRenderedCid;
+        const ownerScope = inputRenderedScope;
+        const liveScope = getScope();
+        const liveCid = detectCascadeId();
+        const scopeMoved = !liveCid && ownerCid === '' && ownerScope && liveScope && liveScope !== ownerScope;
+        if (!liveCid || (ownerCid !== '' && liveCid !== ownerCid) || (ownerCid === '' && currentCid === '' && liveCid !== '') || scopeMoved) {
+          saveDraftForCid(ownerCid, ownerScope || liveScope, rawText);
+          refreshCascade(false);
+          renderBar();
+          emitQueueChange();
+          return;
+        }
+        if (enqueue(rawText, { expectedCid: ownerCid })) {
+          inputEl.value = '';
+          saveDraftForCid(ownerCid, ownerScope || liveScope, '');
+        }
+      };
       inputEl.addEventListener('keydown', (ev) => {
         if (!ev || ev.key !== 'Enter' || ev.shiftKey || ev.isComposing) return;
         ev.preventDefault?.();
         ev.stopPropagation?.();
-        const text = inputEl.value;
-        if (enqueue(text)) {
-          inputEl.value = '';
-        }
+        submitComposerInput();
       });
 
       addBtn = doc.createElement('button');
@@ -804,10 +828,7 @@
       addBtn.addEventListener('click', (ev) => {
         ev?.preventDefault?.();
         ev?.stopPropagation?.();
-        const text = inputEl.value;
-        if (enqueue(text)) {
-          inputEl.value = '';
-        }
+        submitComposerInput();
       });
 
       composer.appendChild(inputEl);
@@ -849,11 +870,22 @@
       triggerBtn.textContent = s.addTrigger;
       triggerBtn.hidden = expanded;
       panelEl.hidden = !expanded;
+      inputRenderedCid = currentCid;
+      inputRenderedScope = currentScope || getScope();
 
       if (!expanded) return;
 
       titleTextEl.textContent = `${s.title} (${items.length}/${MAX_QUEUE_ITEMS})`;
+      if (retryUnlockBtn) {
+        const pending = pendingSends.get(currentCid);
+        const armed = pending && retryArmedByCid.get(currentCid)?.id === pending.id;
+        retryUnlockBtn.textContent = armed ? (s.confirmResend || `${s.retry || s.resume || 'Retry'} ?`) : (s.retry || s.resume || 'Retry');
+        if (armed) retryUnlockBtn.setAttribute('data-armed', '1');
+        else retryUnlockBtn.removeAttribute?.('data-armed');
+        retryUnlockBtn.hidden = lastSkipReason !== 'submit-unconfirmed';
+      }
       if (lastSkipReason === 'submit-unconfirmed') statusEl.textContent = s.statusSubmitUnconfirmed;
+      else if (lastSkipReason === 'editing') statusEl.textContent = s.statusPaused;
       else if (paused) statusEl.textContent = s.statusPaused;
       else if (lastSkipReason === 'streaming') statusEl.textContent = s.statusStreaming;
       else if (lastSkipReason === 'composer-occupied') statusEl.textContent = s.statusDraft;
@@ -871,176 +903,165 @@
       addBtn.disabled = items.length >= MAX_QUEUE_ITEMS;
       inputEl.setAttribute('placeholder', s.placeholder);
 
-      while (listEl.firstChild) {
-        listEl.removeChild(listEl.firstChild);
+      const preservedEditLi = editingItemId
+        ? Array.from(listEl.children || []).find(
+            (n) =>
+              n?.getAttribute?.('data-queue-id') === editingItemId &&
+              n.querySelector?.('[data-testid="ag-sag-queue-edit-input"]')
+          ) || null
+        : null;
+
+      if (preservedEditLi && typeof listEl.insertBefore === 'function') {
+        for (const ch of Array.from(listEl.children || [])) {
+          if (ch !== preservedEditLi) listEl.removeChild(ch);
+        }
+      } else {
+        while (listEl.firstChild) {
+          listEl.removeChild(listEl.firstChild);
+        }
       }
       listEl.hidden = items.length === 0;
+      let passedEditNode = false;
 
       for (let i = 0; i < items.length; i++) {
         const it = items[i];
+        if (preservedEditLi && it.id === editingItemId) {
+          const idxNode = preservedEditLi.firstChild;
+          if (idxNode) idxNode.textContent = `${i + 1}.`;
+          passedEditNode = true;
+          continue;
+        }
         const li = doc.createElement('li');
         li.className = 'ag-sag-queue-item';
         li.setAttribute('data-queue-id', it.id);
-
-        const idxEl = doc.createElement('span');
-        idxEl.className = 'ag-sag-queue-idx';
-        idxEl.textContent = `${i + 1}.`;
-
+        const idxEl = uiEl('span', 'ag-sag-queue-idx', `${i + 1}.`);
         const isEditing = editingItemId === it.id;
         let middleEl;
-        const itemActs = doc.createElement('div');
-        itemActs.className = 'ag-sag-queue-item-acts';
+        const itemActs = uiEl('div', 'ag-sag-queue-item-acts');
 
         if (isEditing) {
-          const editInp = doc.createElement('input');
-          editInp.type = 'text';
-          editInp.className = 'ag-sag-queue-input';
-          editInp.setAttribute('data-testid', 'ag-sag-queue-edit-input');
-          editInp.setAttribute('data-queue-id', it.id);
-          editInp.value = it.text;
+          const editInp = uiEl('input', 'ag-sag-queue-input', '', {
+            type: 'text',
+            'data-testid': 'ag-sag-queue-edit-input',
+            'data-queue-id': it.id,
+            value: editingDraftText || it.text,
+          });
+          editInp.addEventListener('input', () => {
+            editingDraftText = editInp.value;
+          });
+          editInp.addEventListener('compositionstart', () => {
+            isEditComposing = true;
+          });
+          editInp.addEventListener('compositionend', () => {
+            isEditComposing = false;
+            editingDraftText = editInp.value;
+          });
+          const stopEdit = () => {
+            editingItemId = null;
+            editingDraftText = '';
+            isEditComposing = false;
+            renderBar();
+            if (!paused && enabled) scheduleDispatch();
+          };
           const commitEdit = () => {
             const ok = editItem(it.id, editInp.value);
             editingItemId = null;
-            if (!ok) renderBar();
+            editingDraftText = '';
+            isEditComposing = false;
+            if (!ok) {
+              renderBar();
+              if (!paused && enabled) scheduleDispatch();
+            }
           };
           editInp.addEventListener('keydown', (ev) => {
-            if (!ev || ev.isComposing) return;
-            if (ev.key === 'Enter') {
+            if (!ev || ev.isComposing || isEditComposing) return;
+            if (ev.key === 'Enter' || ev.key === 'Escape') {
               ev.preventDefault?.();
               ev.stopPropagation?.();
-              commitEdit();
-            } else if (ev.key === 'Escape') {
-              ev.preventDefault?.();
-              ev.stopPropagation?.();
-              editingItemId = null;
-              renderBar();
+              if (ev.key === 'Enter') commitEdit();
+              else stopEdit();
             }
           });
           middleEl = editInp;
-
-          const saveBtn = doc.createElement('button');
-          saveBtn.type = 'button';
-          saveBtn.className = 'ag-sag-queue-btn';
-          saveBtn.textContent = s.save || 'Save';
-          saveBtn.setAttribute('data-ag-sag-act', 'queue-edit-save');
-          saveBtn.addEventListener('click', (ev) => {
-            ev?.preventDefault?.();
-            ev?.stopPropagation?.();
-            commitEdit();
-          });
-
-          const cancelBtn = doc.createElement('button');
-          cancelBtn.type = 'button';
-          cancelBtn.className = 'ag-sag-queue-btn';
-          cancelBtn.textContent = s.cancel || 'Cancel';
-          cancelBtn.setAttribute('data-ag-sag-act', 'queue-edit-cancel');
-          cancelBtn.addEventListener('click', (ev) => {
-            ev?.preventDefault?.();
-            ev?.stopPropagation?.();
-            editingItemId = null;
-            renderBar();
-          });
-          itemActs.appendChild(saveBtn);
-          itemActs.appendChild(cancelBtn);
+          itemActs.appendChild(uiBtn('ag-sag-queue-btn', s.save || 'Save', { 'data-ag-sag-act': 'queue-edit-save' }, commitEdit, 1));
+          itemActs.appendChild(uiBtn('ag-sag-queue-btn', s.cancel || 'Cancel', { 'data-ag-sag-act': 'queue-edit-cancel' }, stopEdit, 1));
         } else {
-          const previewEl = doc.createElement('span');
-          previewEl.className = 'ag-sag-queue-preview';
-          previewEl.textContent = formatPreview(it.text);
+          const startEdit = () => {
+            editingItemId = it.id;
+            editingDraftText = it.text;
+            isEditComposing = false;
+            clearDispatchTimer();
+            renderBar();
+          };
+          const previewEl = uiEl('span', 'ag-sag-queue-preview', formatPreview(it.text));
           previewEl.addEventListener('dblclick', (ev) => {
             ev?.preventDefault?.();
             ev?.stopPropagation?.();
-            editingItemId = it.id;
-            renderBar();
+            startEdit();
           });
           middleEl = previewEl;
-
-          const topBtn = doc.createElement('button');
-          topBtn.type = 'button';
-          topBtn.className = 'ag-sag-queue-btn';
-          topBtn.textContent = '⏫';
-          topBtn.title = s.moveTop || 'Top';
-          topBtn.disabled = i === 0;
-          topBtn.setAttribute('data-ag-sag-act', 'queue-move-top');
-          topBtn.setAttribute('data-queue-id', it.id);
-          topBtn.addEventListener('click', (ev) => {
-            ev?.preventDefault?.();
-            ev?.stopPropagation?.();
-            moveToTop(it.id);
-          });
-
-          const editBtn = doc.createElement('button');
-          editBtn.type = 'button';
-          editBtn.className = 'ag-sag-queue-btn';
-          editBtn.textContent = '✎';
-          editBtn.title = s.edit || 'Edit';
-          editBtn.setAttribute('data-ag-sag-act', 'queue-edit');
-          editBtn.setAttribute('data-queue-id', it.id);
-          editBtn.addEventListener('click', (ev) => {
-            ev?.preventDefault?.();
-            ev?.stopPropagation?.();
-            editingItemId = it.id;
-            renderBar();
-          });
-
-          const upBtn = doc.createElement('button');
-          upBtn.type = 'button';
-          upBtn.className = 'ag-sag-queue-btn';
-          upBtn.textContent = s.moveUp;
-          upBtn.disabled = i === 0;
-          upBtn.setAttribute('data-ag-sag-act', 'queue-move-up');
-          upBtn.setAttribute('data-queue-id', it.id);
-          upBtn.addEventListener('click', (ev) => {
-            ev?.preventDefault?.();
-            ev?.stopPropagation?.();
-            move(it.id, -1);
-          });
-
-          const downBtn = doc.createElement('button');
-          downBtn.type = 'button';
-          downBtn.className = 'ag-sag-queue-btn';
-          downBtn.textContent = s.moveDown;
-          downBtn.disabled = i === items.length - 1;
-          downBtn.setAttribute('data-ag-sag-act', 'queue-move-down');
-          downBtn.setAttribute('data-queue-id', it.id);
-          downBtn.addEventListener('click', (ev) => {
-            ev?.preventDefault?.();
-            ev?.stopPropagation?.();
-            move(it.id, 1);
-          });
-
-          const delBtn = doc.createElement('button');
-          delBtn.type = 'button';
-          delBtn.className = 'ag-sag-queue-btn';
-          delBtn.textContent = s.remove;
-          delBtn.setAttribute('data-ag-sag-act', 'queue-remove');
-          delBtn.setAttribute('data-queue-id', it.id);
-          delBtn.addEventListener('click', (ev) => {
-            ev?.preventDefault?.();
-            ev?.stopPropagation?.();
-            remove(it.id);
-          });
-
-          itemActs.appendChild(topBtn);
-          itemActs.appendChild(editBtn);
-          itemActs.appendChild(upBtn);
-          itemActs.appendChild(downBtn);
+          for (const [act, txt, ttl, dis, fn] of [
+            ['queue-move-top', '⏫', s.moveTop || 'Top', i === 0, () => moveToTop(it.id)],
+            ['queue-edit', '✎', s.edit || 'Edit', false, startEdit],
+            ['queue-move-up', s.moveUp, false, i === 0, () => move(it.id, -1)],
+            ['queue-move-down', s.moveDown, false, i === items.length - 1, () => move(it.id, 1)],
+          ]) {
+            itemActs.appendChild(uiBtn('ag-sag-queue-btn', txt, {
+              title: ttl,
+              disabled: dis,
+              'data-ag-sag-act': act,
+              'data-queue-id': it.id,
+            }, fn, 1));
+          }
+          const delBtn = uiBtn('ag-sag-queue-btn', s.remove, {
+            'data-ag-sag-act': 'queue-remove',
+            'data-queue-id': it.id,
+          }, () => remove(it.id), 1);
           itemActs.appendChild(delBtn);
         }
 
         li.appendChild(idxEl);
         li.appendChild(middleEl);
         li.appendChild(itemActs);
-        listEl.appendChild(li);
+        if (preservedEditLi && !passedEditNode && typeof listEl.insertBefore === 'function') {
+          listEl.insertBefore(li, preservedEditLi);
+        } else {
+          listEl.appendChild(li);
+        }
       }
     }
 
     function refreshCascade(forceLoad = false) {
+      const scope = getScope();
       const nextCid = detectCascadeId();
-      if (forceLoad || nextCid !== currentCid) {
+      const scopeSwitchedWhileEmpty = !nextCid && (currentCid === '' ? scope !== currentScope : true);
+      if (forceLoad || nextCid !== currentCid || scopeSwitchedWhileEmpty) {
+        if (inputEl) {
+          const draft = inputEl.value || '';
+          const prevOwnerCid = inputRenderedCid || currentCid;
+          const prevOwnerScope = inputRenderedScope || currentScope;
+          if (prevOwnerCid) {
+            if (draft) composerDraftByCid.set(prevOwnerCid, draft);
+            else composerDraftByCid.delete(prevOwnerCid);
+          } else if (prevOwnerScope) {
+            if (draft) pendingDraftByScope.set(prevOwnerScope, draft);
+            else pendingDraftByScope.delete(prevOwnerScope);
+          }
+        }
         currentCid = nextCid;
-        items = loadQueue(storage, currentCid, nowFn());
+        currentScope = scope;
+        editingItemId = null;
+        editingDraftText = '';
+        isEditComposing = false;
+        retryArmedByCid.delete(nextCid);
+        items = nextCid ? loadQueue(storage, currentCid, nowFn()) : [];
         clearDispatchTimer();
         lastSkipReason = null;
+        if (inputEl) {
+          inputEl.value = nextCid ? (composerDraftByCid.get(nextCid) || '') : (pendingDraftByScope.get(scope) || '');
+          inputRenderedCid = nextCid;
+          inputRenderedScope = scope;
+        }
         return true;
       }
       return false;
@@ -1137,6 +1158,9 @@
       }
 
       const owner = ctxSrc.conversationOwner(doc, win, check.scope);
+      if (owner.cid !== currentCid || detectCascadeId() !== currentCid) {
+        return { dispatched: false, reason: 'session-changed' };
+      }
       const pending = { id: head.id, item: head, owner, turns: ctxSrc.userTurns(owner) };
       pendingSends.set(currentCid, pending);
       const res = writeAndSubmitComposer(head.text, check.scope);
@@ -1158,9 +1182,17 @@
       return { dispatched: false, reason: lastSkipReason };
     }
 
-    function enqueue(text) {
+    function enqueue(text, opts = null) {
       if (destroyed) return null;
+      if (opts && typeof opts === 'object' && opts.expectedCid !== undefined) {
+        const liveCid = detectCascadeId();
+        if (!liveCid || (opts.expectedCid !== '' && liveCid !== opts.expectedCid)) {
+          refreshCascade(false);
+          return null;
+        }
+      }
       refreshCascade(false);
+      if (!currentCid) return null;
       const normalized = normalizeQueueText(text);
       if (!normalized) return null;
       if (items.length >= MAX_QUEUE_ITEMS) return null;
@@ -1222,10 +1254,12 @@
       const idx = items.findIndex((it) => it.id === id);
       if (idx < 0) return false;
       items[idx] = { ...items[idx], text: normalized };
-      if (editingItemId === id) editingItemId = null;
+      const wasEditing = editingItemId === id;
+      if (wasEditing) editingItemId = null;
       saveQueue(storage, currentCid, items);
       renderBar();
       emitQueueChange();
+      if (wasEditing && !paused && enabled) scheduleDispatch();
       return true;
     }
 
@@ -1247,6 +1281,9 @@
       refreshCascade(false);
       const removedCount = items.length;
       items = [];
+      editingItemId = null;
+      composerDraftByCid.delete(currentCid);
+      if (inputEl) inputEl.value = '';
       clearDispatchTimer();
       lastSkipReason = null;
       pendingSends.delete(currentCid);
@@ -1277,9 +1314,9 @@
       }
       ownedNodes.clear();
       safeRemove(barEl);
-      safeRemove(createdStyleEl);
+      coexist?.releaseCoreStyle?.(styleState);
       barEl = triggerBtn = panelEl = titleTextEl = statusEl = null;
-      pauseBtn = clearBtn = collapseBtn = listEl = inputEl = addBtn = createdStyleEl = null;
+      pauseBtn = clearBtn = collapseBtn = listEl = inputEl = addBtn = null;
     }
 
     function stopObserver() {
@@ -1322,6 +1359,7 @@
 
     function sync() {
       if (destroyed) return;
+      if (editingItemId && isEditComposing) return;
       const switched = refreshCascade(false);
       if (!enabled) {
         clearDispatchTimer();

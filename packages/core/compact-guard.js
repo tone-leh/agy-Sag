@@ -22,9 +22,14 @@
   function createCompactGuardController(options = {}) {
     const win = options.win || globalRoot;
     const doc = options.doc || win?.document || null;
-    const storage = options.storage !== undefined ? options.storage : win?.localStorage || null;
-    const i18n = options.i18n || resolveDep('__agSgI18n', './i18n.js');
     const coexist = options.coexist || resolveDep('__agSgCoexist', './coexist.js');
+    const storage =
+      typeof coexist?.getSafeStorage === 'function'
+        ? coexist.getSafeStorage(options, win)
+        : options.storage !== undefined
+          ? options.storage
+          : (() => { try { return win?.localStorage || null; } catch { return null; } })();
+    const i18n = options.i18n || resolveDep('__agSgI18n', './i18n.js');
     const ctxSrc = options.contextSource || resolveDep('__agSgContextSource', './context-source.js');
     const exporter = options.exporter || resolveDep('__agSgPrecompactExport', './precompact-export.js');
     const handoff = options.handoff || resolveDep('__agSgRecoveryHandoff', './recovery-handoff.js');
@@ -69,7 +74,7 @@
     let cancelCdBtn = null;
     let dismissBtn = null;
     let toastEl = null;
-    let styleEl = null;
+    const styleState = { releaseStyle: null, createdStyleEl: null };
     let activePaneEl = null;
     let composerListenerOff = null;
     let activeScrollShield = null;
@@ -389,20 +394,7 @@
       countdownRemaining = 0;
     };
 
-    const ensureStyle = () => {
-      if (!doc || !styles) return;
-      const existing = doc.getElementById?.(styles.STYLE_ID);
-      if (existing) {
-        styleEl = existing;
-        return;
-      }
-      const el = doc.createElement('style');
-      el.id = styles.STYLE_ID;
-      el.textContent = styles.CORE_CSS;
-      coexist.markOwnedNoTranslate(el);
-      (doc.head || doc.documentElement || doc.body)?.appendChild?.(el);
-      styleEl = el;
-    };
+    const ensureStyle = () => coexist?.ensureCoreStyle?.(doc, styles, styleState);
 
     const isAuxNode = (n) => Boolean(n && (ctxSrc.isSidebarOrAuxiliaryNode?.(n) || n.closest?.('aside,[data-testid="sidebar"],[data-testid="conversation-list-sidebar"],[data-testid*="floating-composer"]')));
     const findBannerAnchor = (scope = getScope()) => {
@@ -523,9 +515,9 @@
       return String(raw || '').replace(/\u200B/g, '').trim();
     };
 
-    const writeTextIntoComposer = (text, { allowSameAs = [], append = false } = {}) => {
+    const writeTextIntoComposer = (text, { allowSameAs = [], append = false, scope: explicitScope = null, expectedEd = null } = {}) => {
       const strings = S();
-      const scope = getScope();
+      const scope = explicitScope && explicitScope.isConnected !== false ? explicitScope : getScope();
       const existingDraft = ctxSrc.readComposerDraft(doc, scope);
       if (!append && existingDraft && !allowSameAs.includes(existingDraft)) {
         setToast(strings.toastDraftProtected, 'warn');
@@ -533,6 +525,7 @@
       }
       const ed = ctxSrc.findComposerEditor(doc, scope);
       if (!ed) return { ok: false, reason: 'no-editor' };
+      if (expectedEd && ed !== expectedEd) return { ok: false, reason: 'editor-changed' };
       try {
         try {
           ed.focus?.({ preventScroll: true });
@@ -666,9 +659,22 @@
     const insertCompactIntoComposer = ({ submit = false, preserveScroll = false, triggerMode = null } = {}) => {
       const strings = S();
       const scope = getScope();
+      const liveCidAtStart = ctxSrc.detectCascadeId(doc, win, scope);
+      const snapCid = lastSnapshot?.cascadeId || '';
+      if (snapCid && liveCidAtStart && liveCidAtStart !== snapCid) {
+        return { ok: false, reason: 'session-changed' };
+      }
+      const targetCid = liveCidAtStart || snapCid;
+      if (!targetCid) {
+        return { ok: false, reason: 'session-unready' };
+      }
       if (ctxSrc.isTurnStreaming(doc, scope) || lastSnapshot?.streaming) {
         setToast(strings.toastStreamingBlocked, 'warn');
         return { ok: false, reason: 'streaming' };
+      }
+      const editorPreview = ctxSrc.findComposerEditor(doc, scope);
+      if (editorPreview && typeof ctxSrc.ownsNode === 'function' && scope && scope !== doc && !ctxSrc.ownsNode(scope, editorPreview)) {
+        return { ok: false, reason: 'editor-mismatch' };
       }
       if (submit) {
         cancelPendingSlashSubmits();
@@ -678,7 +684,6 @@
       const isAutoTriggered = triggerMode === 'auto-silent' || triggerMode === 'auto-countdown';
       const cmd = buildCompactCommand();
       const extraSuffix = cmd.startsWith(`${COMPACT_CMD} `) ? cmd.slice(COMPACT_CMD.length) : '';
-      const editorPreview = ctxSrc.findComposerEditor(doc, scope);
       const prevActiveEl = doc?.activeElement || null;
       const wasInComposer = Boolean(
         prevActiveEl &&
@@ -707,7 +712,7 @@
       // In Lexical with submit=true, insert bare "/compact" first so the host slash-command typeahead opens;
       // any custom focus prompt suffix is appended right after selecting the native slash chip.
       const initialText = submit && isRichLexical && typeof options.onSubmitCompact !== 'function' ? COMPACT_CMD : cmd;
-      const written = writeTextIntoComposer(initialText, { allowSameAs: [COMPACT_CMD, cmd] });
+      const written = writeTextIntoComposer(initialText, { allowSameAs: [COMPACT_CMD, cmd], scope, expectedEd: editorPreview });
       if (!written.ok) {
         shield?.release?.();
         return written;
@@ -716,16 +721,23 @@
       // Silently preserve pre-compact recovery snapshot for seamless post-compact handoff
       captureRecoverySnapshot();
 
-      const startCid = lastSnapshot?.cascadeId || ctxSrc.detectCascadeId(doc, win, scope);
-      const sess = getSess(startCid);
-
-      if (submit) {
+      const startCid = targetCid;
+      const commitSubmittedCooldown = () => {
+        const sess = getSess(startCid);
         sess.dismissedAtPct = lastSnapshot?.usedPct ?? config.compactThreshold;
         sess.autoSentAtPct = lastSnapshot?.usedPct ?? config.compactThreshold;
         sess.lastAutoSentAtMs = nowFn();
         stopCountdown();
+      };
 
+      if (submit) {
         if (typeof options.onSubmitCompact === 'function') {
+          const curCid = ctxSrc.detectCascadeId(doc, win, scope);
+          if (targetCid && curCid && curCid !== targetCid) {
+            shield?.release?.();
+            return { ok: false, reason: 'session-changed' };
+          }
+          commitSubmittedCooldown();
           options.onSubmitCompact({
             command: cmd,
             preset: config.compactFocusPreset,
@@ -787,10 +799,20 @@
                 shield?.release?.();
                 return;
               }
-              if (extraSuffix) {
-                writeTextIntoComposer(extraSuffix, { append: true });
+              const liveCid = ctxSrc.detectCascadeId(doc, win, scope);
+              if (targetCid && liveCid && liveCid !== targetCid) {
+                shield?.release?.();
+                return;
               }
-              clickComposerSendButton(written.editor, getScope());
+              if (extraSuffix) {
+                const app = writeTextIntoComposer(extraSuffix, { append: true, scope, expectedEd: written.editor });
+                if (!app.ok) {
+                  shield?.release?.();
+                  return;
+                }
+              }
+              commitSubmittedCooldown();
+              clickComposerSendButton(written.editor, scope);
               restoreReadingFocus(written.editor);
               const shortCmd = cmd.length > 36 ? `${cmd.slice(0, 36)}…` : cmd;
               setToast(i18n.formatTemplate(strings.toastSent, { cmd: shortCmd }), 'ok');
@@ -836,6 +858,12 @@
           return { ok: true, submitted: false, pendingSlashOption: true, command: cmd };
         }
 
+        const liveCidBeforeSend = ctxSrc.detectCascadeId(doc, win, scope);
+        if (targetCid && liveCidBeforeSend && liveCidBeforeSend !== targetCid) {
+          shield?.release?.();
+          return { ok: false, reason: 'session-changed' };
+        }
+        commitSubmittedCooldown();
         clickComposerSendButton(written.editor, scope);
         restoreReadingFocus(written.editor);
         const shortCmd = cmd.length > 36 ? `${cmd.slice(0, 36)}…` : cmd;
@@ -933,19 +961,31 @@
       return res;
     };
 
-    const mkBtn = (cls, text, attrKey, onClick) => {
-      const b = doc.createElement('button');
-      b.type = 'button';
-      b.className = cls;
-      b.textContent = text;
-      if (attrKey) b.setAttribute('data-ag-sg-act', attrKey);
-      b.addEventListener('click', (ev) => {
-        ev?.preventDefault?.();
-        ev?.stopPropagation?.();
-        onClick();
-      });
-      return b;
+    const uiEl = (tag, cls, txt, attrs, ch) => {
+      if (coexist?.el) return coexist.el(doc, tag, cls, txt, attrs, ch);
+      const n = doc.createElement(tag || 'div');
+      if (cls) n.className = cls;
+      if (txt != null && txt !== '') n.textContent = String(txt);
+      for (const k in attrs) if (attrs[k] != null && attrs[k] !== false) {
+        if (k === 'hidden') n.hidden = true;
+        n.setAttribute?.(k, attrs[k] === true ? '' : String(attrs[k]));
+      }
+      if (Array.isArray(ch)) for (const c of ch) if (c) n.appendChild(c);
+      return n;
     };
+    const mkBtn = (cls, text, attrKey, onClick) =>
+      coexist?.btn
+        ? coexist.btn(doc, cls, text, attrKey ? { 'data-ag-sg-act': attrKey } : null, onClick, 1)
+        : (() => {
+            const b = uiEl('button', cls, text, attrKey ? { 'data-ag-sg-act': attrKey } : null);
+            b.type = 'button';
+            b.addEventListener('click', (ev) => {
+              ev?.preventDefault?.();
+              ev?.stopPropagation?.();
+              onClick();
+            });
+            return b;
+          })();
 
     const ensureRecoveryBar = () => {
       if (!doc) return null;
@@ -959,21 +999,12 @@
         return recoveryEl;
       }
 
-      const bar = coexist.markOwnedNoTranslate(doc.createElement('div'));
-      bar.className = 'ag-sg-recovery-bar';
-      bar.setAttribute('role', 'status');
-      bar.setAttribute('data-testid', 'ag-sg-recovery-bar');
-      bar.hidden = true;
-
-      const left = doc.createElement('div');
-      left.className = 'ag-sg-left';
-      const dot = doc.createElement('span');
-      dot.className = 'ag-sg-recovery-dot';
-      dot.setAttribute('aria-hidden', 'true');
-      recoveryMsgEl = doc.createElement('span');
-      recoveryMsgEl.className = 'ag-sg-msg';
-      left.appendChild(dot);
-      left.appendChild(recoveryMsgEl);
+      const bar = uiEl('div', 'ag-sg-recovery-bar', '', { role: 'status', 'data-testid': 'ag-sg-recovery-bar', hidden: true });
+      recoveryMsgEl = uiEl('span', 'ag-sg-msg');
+      const left = uiEl('div', 'ag-sg-left', '', null, [
+        uiEl('span', 'ag-sg-recovery-dot', '', { 'aria-hidden': 'true' }),
+        recoveryMsgEl,
+      ]);
 
       const acts = doc.createElement('div');
       acts.className = 'ag-sg-actions';
@@ -1250,10 +1281,17 @@
       }
       if (countdownTimer) return;
 
+      const cdTargetCid = snap.cascadeId;
       countdownRemaining = config.countdownSeconds;
       countdownTimer = setInterval(() => {
         if (destroyed) { stopCountdown(); return; }
         const scope = getScope();
+        const curCid = ctxSrc.detectCascadeId(doc, win, scope);
+        if (cdTargetCid && curCid && curCid !== cdTargetCid) {
+          stopCountdown();
+          render();
+          return;
+        }
         const draftLen = ctxSrc.readComposerDraft(doc, scope).length;
         if (
           coexist.isWindowHibernated(doc, win, blurred) ||
@@ -1370,7 +1408,7 @@
         cancelPendingSlashSubmits();
         if (bannerEl) bannerEl.hidden = true;
         if (recoveryEl) recoveryEl.hidden = true;
-        return lastSnapshot;
+        if (!config.modules.sessionWatchdog) return lastSnapshot;
       }
       const scope = getScope();
       const snap = await ctxSrc.sampleContextState({
@@ -1563,9 +1601,9 @@
       }
       try { bannerEl?.remove?.(); } catch {}
       try { recoveryEl?.remove?.(); } catch {}
-      try { styleEl?.remove?.(); } catch {}
+      coexist?.releaseCoreStyle?.(styleState);
       bannerEl = recoveryEl = recoveryMsgEl = recoveryFillBtn = recoveryCopyBtn = recoveryDismissBtn = null;
-      msgEl = focusTagEl = actionsEl = primaryBtn = snoozeBtn = cancelCdBtn = dismissBtn = toastEl = styleEl = null;
+      msgEl = focusTagEl = actionsEl = primaryBtn = snoozeBtn = cancelCdBtn = dismissBtn = toastEl = null;
       activeRecovery = null;
       lastWatchdog = null;
       watchdog?.resetAll?.();
@@ -1588,6 +1626,7 @@
       downloadMarkdown: (opts) => handleExportMd({ ...(opts || {}), download: true }),
       copyNewSessionHandoff: handleCopyNewSessionHandoff,
       snoozeStall: handleSnoozeStall,
+      releaseScrollShield: releaseActiveScrollShield,
       refreshUi: render,
       openSettingsPopover,
       getDebugState,

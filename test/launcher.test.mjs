@@ -346,7 +346,7 @@ test('Cold-start protection: running without CDP defaults to guide-only; <=5000m
     assert.equal(oldPlan.action, 'blocked-not-cold-start');
     assert.equal(oldPlan.code, 'COLD_START_WINDOW_EXCEEDED');
 
-    // 3) Running <= 5000ms with --auto-relaunch-cold-start -> osascript graceful quit, confirm exit, then spawn
+    // 3) Running <= 5000ms with --auto-relaunch-cold-start -> PID-bound JXA graceful quit, confirm exit, then spawn
     const execLog = [];
     let alive = true;
     const coldPlan = await evaluateLaunchPlan({
@@ -355,6 +355,7 @@ test('Cold-start protection: running without CDP defaults to guide-only; <=5000m
       statePath,
       port: 9222,
       autoRelaunchColdStart: true,
+      existsSyncFn: () => true,
       nowFn: () => nowMs,
       execFileFn: async () => ({
         stdout: `  333     1    00:04 Fri Nov 27 14:59:56 2026 /Applications/Antigravity.app/Contents/MacOS/Electron`,
@@ -365,8 +366,14 @@ test('Cold-start protection: running without CDP defaults to guide-only; <=5000m
 
     const spawnedCalls = [];
     const coldExec = await executeLaunchPlan(coldPlan, {
+      existsSyncFn: () => true,
       nowFn: () => nowMs,
       execFileFn: async (cmd, args) => {
+        if (cmd === 'ps') {
+          return {
+            stdout: `  333     1    00:04 Fri Nov 27 14:59:56 2026 /Applications/Antigravity.app/Contents/MacOS/Electron`,
+          };
+        }
         execLog.push({ cmd, args });
         if (cmd === 'osascript') {
           alive = false;
@@ -383,9 +390,12 @@ test('Cold-start protection: running without CDP defaults to guide-only; <=5000m
     assert.equal(coldExec.ok, true);
     assert.equal(coldExec.executed, true);
     assert.equal(coldExec.spawnedPid, 4444);
-    assert.deepEqual(execLog, [
-      { cmd: 'osascript', args: ['-e', 'tell application "Antigravity" to quit'] },
-    ]);
+    assert.equal(execLog.length, 1);
+    assert.equal(execLog[0].cmd, 'osascript');
+    assert.equal(execLog[0].args[0], '-l');
+    assert.equal(execLog[0].args[1], 'JavaScript');
+    assert.equal(execLog[0].args[2], '-e');
+    assert.match(execLog[0].args[3], /runningApplicationWithProcessIdentifier\(333\)/);
     assert.equal(spawnedCalls[0].cmd, 'open');
     assert.deepEqual(spawnedCalls[0].args, ['-na', 'Antigravity', '--args', '--remote-debugging-port=9222']);
 
@@ -398,6 +408,7 @@ test('Cold-start protection: running without CDP defaults to guide-only; <=5000m
       statePath,
       port: 9222,
       autoRelaunchColdStart: true,
+      existsSyncFn: () => true,
       nowFn: () => winNow,
       execFileFn: async () => ({
         stdout: JSON.stringify({
@@ -413,8 +424,19 @@ test('Cold-start protection: running without CDP defaults to guide-only; <=5000m
 
     let spawnAfterTimeout = 0;
     const winFailExec = await executeLaunchPlan(winPlan, {
+      existsSyncFn: () => true,
       nowFn: () => winNow,
       execFileFn: async (cmd, args) => {
+        if (cmd === 'powershell.exe' || cmd === 'pwsh') {
+          return {
+            stdout: JSON.stringify({
+              ProcessId: 777,
+              ParentProcessId: 10,
+              CreationDate: `/Date(${nowMs + 10_000 - COLD_START_WINDOW_MS + 1000})/`,
+              CommandLine: 'C:\\Users\\u\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe',
+            }),
+          };
+        }
         winExecCalls.push({ cmd, args });
         return { stdout: '' };
       },
@@ -572,6 +594,7 @@ test('SagKeepaliveController coordinates with SagWatchDaemon, exponential backof
       daemon: activeDaemon,
       autoRelaunch: true,
       maxSessionAttempts: 2,
+      existsSyncFn: () => true,
       nowFn: () => nowMs,
       execFileFn: async () => ({ stdout: '' }),
       spawnFn: (cmd, args) => {

@@ -532,8 +532,10 @@ test('5. v1.5 Read-only local telemetry snapshot (local-disk / nov-xray fallback
     const read = await ctxSrc.readContextSnapshot({ doc, win });
     assert.equal(read.source, 'nov-xray');
     assert.equal(read.usedTokens, 128000);
+    assert.equal(statusPillMod.formatDataSourceLabel('host-bridge'), 'Prism');
     assert.equal(statusPillMod.formatDataSourceLabel('nov-xray'), 'NOV X-Ray');
     assert.equal(statusPillMod.formatDataSourceLabel('local-disk'), 'Local Disk');
+    assert.equal(statusPillMod.formatDataSourceLabel('dom-est'), 'Page Est');
     ctxSrc.setLocalTelemetrySnapshot(null);
 
     // WatchDaemon handles sag:telemetry_snapshot bridge request

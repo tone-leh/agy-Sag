@@ -113,13 +113,15 @@
 
   function detectRateLimited(text) {
     const src = String(text || '');
+    const hasBalanceRemaining = /\b(?:remaining|left)\b|剩余|餘額/i.test(src);
     return (
       HTTP_429_BEFORE_RE.test(src) ||
       HTTP_429_AFTER_RE.test(src) ||
       /\btoo\s+many\s+requests\b/i.test(src) ||
-      /\brate\s*limit(?:\s+(?:exceeded|reached|hit))?\b/i.test(src) ||
+      /\brate\s*limit(?:ed)?\s+(?:exceeded|reached|hit|blocked|throttl(?:e|ed))\b/i.test(src) ||
       /\bquota\s+(?:exceeded|exhausted|reached|depleted)\b/i.test(src) ||
-      /\b(?:weekly|5[\s-]?h(?:our)?|usage)\s+limit(?:\s+(?:reached|exceeded|hit))?\b/i.test(src) ||
+      /\b(?:weekly|5[\s-]?h(?:our)?|usage)\s+limit\s+(?:reached|exceeded|hit|exhausted|depleted)\b/i.test(src) ||
+      (!hasBalanceRemaining && /\btry\s+again\s+(?:in|after)\b/i.test(src) && /\b(?:limit|quota|too\s+many)\b/i.test(src)) ||
       /(?:触发限流|配额已用尽|配额超限|周配额已达上限|请求过于频繁)/.test(src)
     );
   }
@@ -203,6 +205,7 @@
       rateLimited: false,
       bucket: 'unknown',
       resetAt: null,
+      lastResetSeconds: null,
       observedPct: null,
       observedAt: null,
       snippet: '',
@@ -257,6 +260,11 @@
     }
 
     const storage = resolveStorage();
+    const coexist =
+      options.coexist ||
+      globalRoot?.__agSgCoexist ||
+      (typeof require === 'function' ? (() => { try { return require('./coexist.js'); } catch { return null; } })() : null);
+    const autoObserve = options.autoObserve !== false;
 
     let enabled = Boolean(options.enabled === true);
     let destroyed = false;
@@ -266,8 +274,12 @@
     // Compact entries: { ts: number, turns: number, tokens: number }
     let entries = [];
     let observed = createEmptyObserved();
+    let observedByBucket = { '5h': null, weekly: null };
     let loaded = false;
     let lastScanAt = null;
+    let scanTimer = null;
+    let domBusUnsub = null;
+    let domObserver = null;
 
     function currentNow() {
       const n = Number(nowFn());
@@ -322,6 +334,21 @@
       entries = [...nextOlder, ...nextRecent].sort((a, b) => a.ts - b.ts);
     }
 
+    function sanitizeObservedRec(raw) {
+      if (!raw || typeof raw !== 'object') return null;
+      const parsedPct = parseOptionalFiniteNumber(raw.observedPct);
+      return {
+        rateLimited: Boolean(raw.rateLimited),
+        bucket: ['5h', 'weekly', 'unknown'].includes(raw.bucket) ? raw.bucket : 'unknown',
+        resetAt: parseOptionalFiniteNumber(raw.resetAt),
+        lastResetSeconds: parseOptionalFiniteNumber(raw.lastResetSeconds),
+        observedPct: parsedPct !== null ? Math.max(0, Math.min(100, Math.round(parsedPct))) : null,
+        observedAt: parseOptionalFiniteNumber(raw.observedAt),
+        balanceKnown: raw.balanceKnown === true,
+        snippet: typeof raw.snippet === 'string' ? raw.snippet.slice(0, 160) : '',
+      };
+    }
+
     function loadFromStorage() {
       if (loaded) return;
       loaded = true;
@@ -344,22 +371,21 @@
             })
             .filter(Boolean);
         }
-        if (parsed.observed && typeof parsed.observed === 'object') {
-          const parsedPct = parseOptionalFiniteNumber(parsed.observed.observedPct);
-          observed = {
-            rateLimited: Boolean(parsed.observed.rateLimited),
-            bucket: ['5h', 'weekly', 'unknown'].includes(parsed.observed.bucket) ? parsed.observed.bucket : 'unknown',
-            resetAt: parseOptionalFiniteNumber(parsed.observed.resetAt),
-            observedPct: parsedPct !== null ? Math.max(0, Math.min(100, Math.round(parsedPct))) : null,
-            observedAt: parseOptionalFiniteNumber(parsed.observed.observedAt),
-            balanceKnown: parsed.observed.balanceKnown === true,
-            snippet: typeof parsed.observed.snippet === 'string' ? parsed.observed.snippet.slice(0, 160) : '',
+        const rec = sanitizeObservedRec(parsed.observed);
+        if (rec) observed = rec;
+        if (parsed.buckets && typeof parsed.buckets === 'object') {
+          observedByBucket = {
+            '5h': sanitizeObservedRec(parsed.buckets['5h']),
+            weekly: sanitizeObservedRec(parsed.buckets.weekly),
           };
+        } else if (observed.bucket === '5h' || observed.bucket === 'weekly') {
+          observedByBucket[observed.bucket] = { ...observed };
         }
         pruneEntries(currentNow());
       } catch {
         entries = [];
         observed = createEmptyObserved();
+        observedByBucket = { '5h': null, weekly: null };
       }
     }
 
@@ -371,6 +397,7 @@
           v: 1,
           entries: compactEntries,
           observed,
+          buckets: observedByBucket,
         };
         storage.setItem(STORAGE_KEY, JSON.stringify(payload));
         return true;
@@ -379,30 +406,31 @@
       }
     }
 
-    function computeEffectiveObserved(nowMs) {
-      if (!observed.observedAt) {
+    function computeEffectiveFor(rec, nowMs) {
+      if (!rec || !rec.observedAt) {
         return {
           rateLimited: false,
           bucket: 'unknown',
           resetAt: null,
           remainingSec: null,
           observedPct: null,
+          observedAt: null,
           source: 'none',
         };
       }
 
-      const ageMs = nowMs - observed.observedAt;
-      let rateLimited = Boolean(observed.rateLimited);
-      let resetAt = observed.resetAt;
+      const ageMs = nowMs - rec.observedAt;
+      let rateLimited = Boolean(rec.rateLimited);
+      let resetAt = rec.resetAt;
       let remainingSec = null;
-      let observedPct = observed.observedPct;
+      let observedPct = rec.observedPct;
 
       if (resetAt !== null) {
         const diffSec = Math.ceil((resetAt - nowMs) / 1000);
         if (diffSec <= 0) {
           // Cooldown window has elapsed
           rateLimited = false;
-          if (observed.bucket === 'unknown' || nowMs - resetAt > OBSERVED_PCT_TTL_MS) resetAt = null;
+          if (rec.bucket === 'unknown' || nowMs - resetAt > OBSERVED_PCT_TTL_MS) resetAt = null;
           remainingSec = 0;
           observedPct = null;
         } else {
@@ -424,19 +452,25 @@
           resetAt: null,
           remainingSec: null,
           observedPct: null,
+          observedAt: null,
           source: 'none',
         };
       }
 
       return {
         rateLimited,
-        bucket: observed.bucket || 'unknown',
+        bucket: rec.bucket || 'unknown',
         resetAt,
         remainingSec,
         observedPct,
-        balanceKnown: observed.balanceKnown,
+        observedAt: rec.observedAt,
+        balanceKnown: rec.balanceKnown,
         source: 'observed-ui',
       };
+    }
+
+    function computeEffectiveObserved(nowMs) {
+      return computeEffectiveFor(observed, nowMs);
     }
 
     function getSummary() {
@@ -467,6 +501,13 @@
       const warn7dRatio = roundRatio(turns7d / softTurns7d);
       const obs = computeEffectiveObserved(nowMs);
 
+      const eff5h = computeEffectiveFor(observedByBucket['5h'], nowMs);
+      const effWeekly = computeEffectiveFor(observedByBucket.weekly, nowMs);
+      const buckets = {
+        ...(eff5h.source !== 'none' ? { '5h': eff5h } : {}),
+        ...(effWeekly.source !== 'none' ? { weekly: effWeekly } : {}),
+      };
+
       const maxLocalRatio = Math.max(warn5hRatio, warn7dRatio);
       const obsPct = obs.observedPct;
 
@@ -487,6 +528,7 @@
       return {
         enabled,
         observed: obs,
+        buckets,
         localEstimate: {
           turns5h,
           tokens5h,
@@ -533,26 +575,100 @@
 
     function applyObservedSignal(signal, nowMs) {
       if (!signal || !signal.matched) return false;
-      const sameBucket = signal.bucket !== 'unknown' && signal.bucket === observed.bucket;
-      const resetAt =
-        typeof signal.resetSeconds === 'number' && Number.isFinite(signal.resetSeconds) && signal.resetSeconds > 0
+      const prevTarget =
+        signal.bucket === '5h' || signal.bucket === 'weekly'
+          ? observedByBucket[signal.bucket] || observed
+          : observed;
+      const sameStaticBanner =
+        prevTarget &&
+        prevTarget.snippet === (signal.rawSnippet || '') &&
+        prevTarget.lastResetSeconds === signal.resetSeconds;
+      const sameBucket = signal.bucket !== 'unknown' && signal.bucket === prevTarget?.bucket;
+      const resetAt = sameStaticBanner
+        ? prevTarget.resetAt
+        : typeof signal.resetSeconds === 'number' && Number.isFinite(signal.resetSeconds) && signal.resetSeconds > 0
           ? nowMs + signal.resetSeconds * 1000
-          : sameBucket && observed.resetAt && observed.resetAt > nowMs
-            ? observed.resetAt
+          : sameBucket && prevTarget?.resetAt && prevTarget.resetAt > nowMs
+            ? prevTarget.resetAt
             : null;
 
-      observed = {
+      const rec = {
         rateLimited: Boolean(signal.rateLimited),
         bucket: signal.bucket,
         resetAt,
+        lastResetSeconds: signal.resetSeconds,
         observedPct: signal.observedPct,
         balanceKnown: signal.balanceKnown,
         observedAt: nowMs,
         snippet: signal.rawSnippet || '',
       };
+      observed = rec;
+      if (signal.bucket === '5h' || signal.bucket === 'weekly') {
+        observedByBucket[signal.bucket] = rec;
+      }
 
       saveToStorage();
       return true;
+    }
+
+    function stopObserver() {
+      if (scanTimer) {
+        clearTimeout(scanTimer);
+        scanTimer = null;
+      }
+      if (domBusUnsub) {
+        try { domBusUnsub(); } catch {}
+        domBusUnsub = null;
+      }
+      if (domObserver) {
+        try { domObserver.disconnect(); } catch {}
+        domObserver = null;
+      }
+    }
+
+    function scheduleDomScan() {
+      if (scanTimer || destroyed || !enabled) return;
+      scanTimer = setTimeout(() => {
+        scanTimer = null;
+        if (!destroyed && enabled && !coexist?.isWindowHibernated?.(doc, win, false)) {
+          scanDomForSignals();
+        }
+      }, 600);
+      scanTimer?.unref?.();
+    }
+
+    function startObserver() {
+      if (destroyed || !enabled || !autoObserve || !doc || domBusUnsub || domObserver) return;
+      const bus = coexist?.getDomMutationBus?.(doc, win);
+      if (bus && typeof bus.subscribe === 'function') {
+        try {
+          domBusUnsub = bus.subscribe(
+            'quota-pulse',
+            (_muts, meta) => {
+              if (destroyed || !enabled) return;
+              if (!meta?.woken && coexist?.isWindowHibernated?.(doc, win, false)) return;
+              scheduleDomScan();
+            },
+            { wakeOnResume: true }
+          );
+          return;
+        } catch {
+          domBusUnsub = null;
+        }
+      }
+      const MO = win?.MutationObserver || globalThis.MutationObserver;
+      const target = doc.body || doc.documentElement;
+      if (typeof MO !== 'function' || !target) return;
+      domObserver = new MO((muts) => {
+        if (destroyed || !enabled || coexist?.isWindowHibernated?.(doc, win, false)) return;
+        if (typeof coexist?.isMutationOwnedOnly === 'function' && coexist.isMutationOwnedOnly(muts)) return;
+        scheduleDomScan();
+      });
+      try {
+        domObserver.observe(target, { childList: true, subtree: true });
+      } catch {
+        domObserver = null;
+      }
     }
 
     function scanDomForSignals() {
@@ -576,6 +692,8 @@
 
       let best = null;
       let bestScore = -1;
+      const bestBucketSig = { '5h': null, weekly: null };
+      const bestBucketScore = { '5h': -1, weekly: -1 };
 
       for (const el of nodes) {
         if (!el || isHiddenNode(el) || isOwnedNode(el)) continue;
@@ -593,9 +711,15 @@
           bestScore = score;
           best = sig;
         }
+        if ((sig.bucket === '5h' || sig.bucket === 'weekly') && score > bestBucketScore[sig.bucket]) {
+          bestBucketScore[sig.bucket] = score;
+          bestBucketSig[sig.bucket] = sig;
+        }
       }
 
       if (best) {
+        if (bestBucketSig['5h'] && bestBucketSig['5h'] !== best) applyObservedSignal(bestBucketSig['5h'], nowMs);
+        if (bestBucketSig.weekly && bestBucketSig.weekly !== best) applyObservedSignal(bestBucketSig.weekly, nowMs);
         applyObservedSignal(best, nowMs);
         const summary = getSummary();
         try {
@@ -612,6 +736,9 @@
       enabled = Boolean(next);
       if (enabled) {
         loadFromStorage();
+        startObserver();
+      } else {
+        stopObserver();
       }
       return enabled;
     }
@@ -630,6 +757,7 @@
     function resetLedger() {
       entries = [];
       observed = createEmptyObserved();
+      observedByBucket = { '5h': null, weekly: null };
       loaded = true;
       try {
         storage?.removeItem?.(STORAGE_KEY);
@@ -647,6 +775,10 @@
         entryCount: entries.length,
         limits: { softTurns5h, softTurns7d },
         observed: { ...observed },
+        buckets: {
+          '5h': observedByBucket['5h'] ? { ...observedByBucket['5h'] } : null,
+          weekly: observedByBucket.weekly ? { ...observedByBucket.weekly } : null,
+        },
         lastScanAt,
       };
     }
@@ -655,14 +787,17 @@
       if (destroyed) return;
       destroyed = true;
       enabled = false;
+      stopObserver();
       entries = [];
       observed = createEmptyObserved();
+      observedByBucket = { '5h': null, weekly: null };
       loaded = false;
       lastScanAt = null;
     }
 
     if (enabled) {
       loadFromStorage();
+      startObserver();
     }
 
     return {

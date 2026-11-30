@@ -886,3 +886,81 @@ test('PromptQueue disabled initial state attaches zero MutationObservers and tog
   noObsCtrl.destroy();
 });
 
+test('Batch 2: promptQueue freezes dispatch while editing item, isolates composer drafts per session, and unlock-retry clears submit-unconfirmed lock', () => {
+  const storage = createMockStorage();
+  const cidA = 'aaaaaaaa-1111-4111-8111-111111111111';
+  const cidB = 'bbbbbbbb-2222-4222-8222-222222222222';
+  const dom = createQueueDom({ cid: cidA, lexical: false });
+  const winListeners = new Map();
+  const win = {
+    Event: class { constructor(t, o) { this.type = t; Object.assign(this, o); } },
+    addEventListener: (ev, fn) => { if (!winListeners.has(ev)) winListeners.set(ev, new Set()); winListeners.get(ev).add(fn); },
+    removeEventListener: (ev, fn) => winListeners.get(ev)?.delete(fn),
+  };
+  let allowSendConfirm = false;
+  let sendCount = 0;
+  dom.sendBtn.click = () => {
+    sendCount += 1;
+    const text = dom.editor.value;
+    dom.editor.value = '';
+    if (allowSendConfirm) {
+      const turn = dom.makeEl('div');
+      turn.setAttribute('data-testid', 'user-message-bubble');
+      turn.textContent = text;
+      dom.conv.appendChild(turn);
+    }
+  };
+  const ctrl = pqMod.createPromptQueueController({
+    win,
+    doc: dom.doc,
+    storage,
+    enabled: true,
+    autoObserve: false,
+  });
+  try {
+    ctrl.togglePanel(true);
+    const bar = dom.doc.querySelector('[data-testid="ag-sag-queue-bar"]');
+    const qInput = bar.querySelector('[data-testid="ag-sag-queue-input"]');
+    qInput.value = 'Unsent draft A';
+    qInput.dispatchEvent({ type: 'input' });
+
+    // Enqueue 1st item and enter edit mode -> dispatch readiness must freeze with reason='editing'
+    assert.ok(ctrl.enqueue('Task Alpha'));
+    const editBtn = bar.querySelector('[data-ag-sag-act="queue-edit"]');
+    assert.ok(editBtn);
+    editBtn.click();
+    assert.equal(ctrl.flushIfReady().reason, 'editing');
+    assert.equal(sendCount, 0);
+    bar.querySelector('[data-ag-sag-act="queue-edit-cancel"]').click();
+
+    // Switch session A -> B -> A preserves per-session queue composer input
+    dom.conv.setAttribute('data-cascade-id', cidB);
+    ctrl.sync();
+    assert.equal(qInput.value, '');
+    qInput.value = 'Unsent draft B';
+    qInput.dispatchEvent({ type: 'input' });
+    dom.conv.setAttribute('data-cascade-id', cidA);
+    ctrl.sync();
+    assert.equal(qInput.value, 'Unsent draft A');
+
+    // Unlock unconfirmed send via queue-unlock-retry button:
+    // 1st click when composer already cleared reconciles first and arms 2nd-click confirmation without double sending;
+    // explicit 2nd click resends cleanly.
+    const firstTry = ctrl.flushIfReady();
+    assert.equal(firstTry.reason, 'submit-unconfirmed');
+    assert.equal(sendCount, 1);
+    const retryBtn = bar.querySelector('[data-ag-sag-act="queue-unlock-retry"]');
+    assert.ok(retryBtn && !retryBtn.hidden, 'Unlock-retry button must appear on submit-unconfirmed');
+    retryBtn.click();
+    assert.equal(sendCount, 1, 'First click on cleared composer must arm confirmation without duplicate send');
+    assert.equal(retryBtn.getAttribute('data-armed'), '1');
+    allowSendConfirm = true;
+    retryBtn.click();
+    assert.equal(sendCount, 2);
+    ctrl.sync();
+    assert.equal(ctrl.getItems().length, 0);
+  } finally {
+    ctrl.destroy();
+  }
+});
+

@@ -237,22 +237,14 @@
     const listeners = [];
     const hiddenRows = new Set();
     const autoObserve = options.autoObserve !== false;
+    const backgroundPollMs = Math.max(30, Number(options.backgroundPollMs) || 3000);
+    let bgPollTimer = null;
     let domBusUnsub = null;
     let domObserver = null;
     let observerTimer = null;
     const nowFn = typeof options.now === 'function' ? options.now : () => Date.now();
-    const safeInsert = (parent, node, ref) => {
-      if (typeof coexist?.safeInsertBefore === 'function') return coexist.safeInsertBefore(parent, node, ref);
-      try {
-        if (ref && ref.parentElement === parent && typeof parent.insertBefore === 'function') parent.insertBefore(node, ref);
-        else parent?.appendChild?.(node);
-        return true;
-      } catch { return false; }
-    };
-    const safeRemove = (node) => {
-      if (typeof coexist?.safeRemoveNode === 'function') return coexist.safeRemoveNode(node);
-      try { node?.remove?.(); return true; } catch { return false; }
-    };
+    const safeInsert = (parent, node, ref) => coexist.safeInsertBefore(parent, node, ref);
+    const safeRemove = (node) => coexist.safeRemoveNode(node);
 
     const getLang = () => (typeof options.getLang === 'function' ? i18n.normalizeLang(options.getLang()) : i18n.detectLang(doc, win));
     const S = () => i18n.getStrings(getLang());
@@ -445,6 +437,46 @@
       return sync(sessions);
     }
 
+    const readDomSessions = () => {
+      const sidebar = doc?.querySelector?.('[data-testid="conversation-list-sidebar"]');
+      if (!sidebar) return null;
+      const rows = Array.from(sidebar.querySelectorAll?.('[data-testid="conversation-row-sidebar"]') || []);
+      return rows.map((row, i) => extractRowMeta(row, i));
+    };
+
+    const pollBackgroundAttention = () => {
+      if (destroyed || !enabled) return [];
+      if (!coexist?.isWindowHibernated?.(doc, win, blurred)) return [];
+      if (notifyMode === 'off' && audioMode === 'off') return [];
+      const sessions = readDomSessions();
+      if (!sessions) return [];
+      return sync(sessions);
+    };
+
+    const clearBgPollTimer = () => {
+      if (bgPollTimer) {
+        clearInterval(bgPollTimer);
+        bgPollTimer = null;
+      }
+    };
+
+    const syncBgPollTimer = () => {
+      const needPoll = Boolean(!destroyed && enabled && autoObserve && (notifyMode !== 'off' || audioMode !== 'off') && coexist?.isWindowHibernated?.(doc, win, blurred));
+      if (!needPoll) {
+        clearBgPollTimer();
+        return;
+      }
+      if (bgPollTimer) return;
+      bgPollTimer = setInterval(() => {
+        if (destroyed || !enabled) {
+          clearBgPollTimer();
+          return;
+        }
+        pollBackgroundAttention();
+      }, backgroundPollMs);
+      bgPollTimer?.unref?.();
+    };
+
     const clearObserverTimer = () => {
       if (observerTimer) {
         clearTimeout(observerTimer);
@@ -466,6 +498,7 @@
 
     const stopObserver = () => {
       clearObserverTimer();
+      clearBgPollTimer();
       if (domBusUnsub) {
         try { domBusUnsub(); } catch {}
         domBusUnsub = null;
@@ -520,8 +553,9 @@
       target.addEventListener(ev, fn);
       listeners.push(() => target.removeEventListener?.(ev, fn));
     };
-    addL(win, 'blur', () => { blurred = true; });
-    addL(win, 'focus', () => { blurred = false; });
+    addL(win, 'blur', () => { blurred = true; syncBgPollTimer(); });
+    addL(win, 'focus', () => { blurred = false; syncBgPollTimer(); });
+    addL(doc, 'visibilitychange', () => { syncBgPollTimer(); });
 
     function setEnabled(v) {
       if (destroyed) return;
@@ -534,17 +568,20 @@
       } else {
         syncFromDom();
         startObserver();
+        syncBgPollTimer();
       }
     }
 
     function setNotifyMode(m) {
       if (destroyed) return;
       notifyMode = ['off', 'awaiting', 'all'].includes(m) ? m : 'off';
+      syncBgPollTimer();
     }
 
     function setAudioMode(m) {
       if (destroyed) return;
       audioMode = AUDIO_MODES.includes(m) ? m : 'off';
+      syncBgPollTimer();
     }
 
     function setQuietHours(raw) {
@@ -568,7 +605,7 @@
     }
 
     function notifyCompactThreshold({ pct = 80, cascadeId = '' } = {}) {
-      if (destroyed) return false;
+      if (destroyed || !enabled) return false;
       const body = i18n.formatTemplate(S().pillReached || 'Context at {pct}%', { pct });
       return maybeNotify({ type: 'compact_warn', id: cascadeId || 'active-session', title: body, el: null });
     }
@@ -588,10 +625,11 @@
     if (enabled) {
       syncFromDom();
       startObserver();
+      syncBgPollTimer();
     }
 
     function notifyStall({ cascadeId = '', stalledForSec = 0 } = {}) {
-      if (destroyed) return false;
+      if (destroyed || !enabled) return false;
       const min = Math.floor(Math.max(1, Number(stalledForSec) || 0) / 60);
       const sec = Math.max(0, Number(stalledForSec) || 0) % 60;
       const body = i18n.formatTemplate(S().pillStallAlert, { min, sec });
@@ -601,6 +639,7 @@
     return {
       sync,
       syncFromDom,
+      pollBackgroundAttention,
       notifyStall,
       notifyCompactThreshold,
       testAudioAlert,

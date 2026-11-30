@@ -1795,6 +1795,7 @@ export function createStorageBackup({
   dryRun = false,
   maxFileBytes = DEFAULT_BACKUP_MAX_FILE_BYTES,
   maxTotalBytes = DEFAULT_BACKUP_MAX_TOTAL_BYTES,
+  copyFileFn = copyFileSafeAtomic,
 } = {}) {
   if (!outDir || !String(outDir).trim()) {
     throw new Error('createStorageBackup requires a non-empty outDir');
@@ -1974,6 +1975,7 @@ export function createStorageBackup({
   let copiedFiles = 0;
   let copiedBytes = 0;
   const copiedList = [];
+  const copyErrors = [];
 
   for (const f of files) {
     const destPath = path.join(resolvedOut, ...f.relPath.split('/'));
@@ -2019,19 +2021,26 @@ export function createStorageBackup({
     const perFileMaxBytes = Math.min(fileByteLimit, remainingTotalBytes);
 
     try {
-      const actualCopied = copyFileSafeAtomic(f.srcPath, destPath, realDestRoot, { maxBytes: perFileMaxBytes });
+      const actualCopied = copyFileFn(f.srcPath, destPath, realDestRoot, { maxBytes: perFileMaxBytes });
       const recordedBytes = typeof actualCopied === 'number' && Number.isFinite(actualCopied) ? actualCopied : f.bytes;
       copiedFiles += 1;
       copiedBytes += recordedBytes;
       copiedList.push({ relPath: f.relPath, bytes: recordedBytes });
     } catch (err) {
       if (/Security violation/i.test(err?.message || '')) throw err;
-      skipped.push({ relPath: f.relPath, bytes: f.bytes, reason: `copy-failed: ${err?.code || err?.message || 'error'}` });
+      const errReason = `copy-failed: ${err?.code || err?.message || 'error'}`;
+      skipped.push({ relPath: f.relPath, bytes: f.bytes, reason: errReason });
+      copyErrors.push({ relPath: f.relPath, reason: errReason });
     }
   }
 
+  if (copyErrors.length > 0) {
+    warnings.push(`Failed to copy ${copyErrors.length} file(s): ${copyErrors.map((e) => `${e.relPath} (${e.reason})`).join(', ')}`);
+  }
+
   return {
-    ok: true,
+    ok: copyErrors.length === 0,
+    ...(copyErrors.length > 0 ? { partial: true, copyErrors } : {}),
     exists: true,
     dryRun: false,
     dataDir: resolvedSrc,
@@ -2161,8 +2170,11 @@ async function runCli() {
     if (opts.json) {
       console.log(JSON.stringify(res, null, 2));
     } else {
-      const mode = res.dryRun ? 'DRY RUN' : 'BACKUP COMPLETE';
-      console.log(`[storage-doctor] ${mode}: ${res.fileCount} file(s), ${formatBytes(res.totalBytes)} -> ${res.outDir}`);
+      const mode = res.dryRun ? 'DRY RUN' : res.partial || !res.ok ? 'BACKUP PARTIAL' : 'BACKUP COMPLETE';
+      const actualFiles = Number.isInteger(res.copiedFiles) ? res.copiedFiles : res.fileCount;
+      const errCount = Array.isArray(res.copyErrors) ? res.copyErrors.length : 0;
+      const errSuffix = errCount > 0 ? `, ${errCount} failed (planned ${res.fileCount})` : '';
+      console.log(`[storage-doctor] ${mode}: ${actualFiles} file(s)${errSuffix}, ${formatBytes(res.totalBytes)} -> ${res.outDir}`);
       if (res.walActive) {
         console.log('⚠ WAL active detected; live SQLite WAL/SHM/DB lock files were skipped safely.');
       }

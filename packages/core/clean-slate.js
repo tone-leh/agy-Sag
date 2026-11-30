@@ -162,9 +162,14 @@
   function createCleanSlateController(options = {}) {
     const win = options.win || globalRoot;
     const doc = options.doc || win?.document || null;
-    const storage = options.storage !== undefined ? options.storage : win?.localStorage || null;
     const ctxSrc = options.contextSource || resolveDep('__agSgContextSource', './context-source.js');
     const coexist = options.coexist || resolveDep('__agSgCoexist', './coexist.js');
+    const storage =
+      typeof coexist?.getSafeStorage === 'function'
+        ? coexist.getSafeStorage(options, win)
+        : options.storage !== undefined
+          ? options.storage
+          : (() => { try { return win?.localStorage || null; } catch { return null; } })();
     const exporter = options.exporter || resolveDep('__agSgPrecompactExport', './precompact-export.js');
     const draftMod = options.draftGuardMod || resolveDep('__agSgDraftGuard', './draft-guard.js');
     const i18n = options.i18n || resolveDep('__agSgI18n', './i18n.js');
@@ -177,8 +182,12 @@
     const getLang = () => (typeof options.getLang === 'function' ? i18n.normalizeLang(options.getLang()) : i18n.detectLang(doc, win));
     const S = () => i18n.getStrings(getLang());
 
-    function writeEditor(text) {
-      const ed = ctxSrc.findComposerEditor(doc);
+    const getScope = () => (ctxSrc.resolveActivePaneScope ? ctxSrc.resolveActivePaneScope(doc) : doc);
+
+    function writeEditor(text, scope = null, expectedCid = '') {
+      const targetScope = scope && scope.isConnected !== false ? scope : getScope();
+      if (expectedCid && ctxSrc.detectCascadeId(doc, win, targetScope) !== expectedCid) return false;
+      const ed = ctxSrc.findComposerEditor(doc, targetScope);
       if (!ed) return false;
       if (typeof coexist?.writeComposerTextSafely === 'function') {
         return Boolean(coexist.writeComposerTextSafely(doc, win, ed, text, { replace: true }));
@@ -206,9 +215,11 @@
       }
     }
 
-    function clearEditor() {
-      const ed = ctxSrc.findComposerEditor(doc);
-      if (!ed) return;
+    function clearEditor(scope = null, expectedCid = '', capturedEd = null) {
+      const targetScope = scope && scope.isConnected !== false ? scope : getScope();
+      if (expectedCid && ctxSrc.detectCascadeId(doc, win, targetScope) !== expectedCid) return;
+      const ed = ctxSrc.findComposerEditor(doc, targetScope);
+      if (!ed || (capturedEd && ed !== capturedEd)) return;
       if (typeof coexist?.writeComposerTextSafely === 'function') {
         coexist.writeComposerTextSafely(doc, win, ed, '', { replace: true });
         return;
@@ -243,18 +254,19 @@
       } catch {}
     }
 
-    function applyPendingIfReady() {
+    function applyPendingIfReady(targetScope = null) {
       if (destroyed || !doc) return false;
-      const cid = ctxSrc.detectCascadeId(doc, win);
+      const scope = targetScope && targetScope.isConnected !== false ? targetScope : getScope();
+      const cid = ctxSrc.detectCascadeId(doc, win, scope);
       const pid = extractProjectId(win);
-      const existingDraft = ctxSrc.readComposerDraft(doc);
+      const existingDraft = ctxSrc.readComposerDraft(doc, scope);
       if (existingDraft) return false;
 
       const pending = consumePendingClear(storage, cid, pid, nowFn());
       if (!pending) return false;
 
       if (pending.brief) {
-        const ok = writeEditor(pending.brief);
+        const ok = writeEditor(pending.brief, scope, cid);
         if (!ok) savePendingClear(storage, pending, pending.createdAtMs);
         if (ok && typeof options.onCleanRestartApplied === 'function') {
           try { options.onCleanRestartApplied(pending); } catch {}
@@ -264,7 +276,7 @@
       return true;
     }
 
-    function schedulePendingApply() {
+    function schedulePendingApply(targetScope = null) {
       if (applyTimer) {
         clearTimeout(applyTimer);
         applyTimer = null;
@@ -272,7 +284,7 @@
       let attempts = 0;
       const step = () => {
         if (destroyed) return;
-        if (applyPendingIfReady()) return;
+        if (applyPendingIfReady(targetScope)) return;
         attempts += 1;
         if (attempts < 12) {
           applyTimer = setTimeout(step, 180);
@@ -290,6 +302,7 @@
       }
 
       const fromCid = ctxSrc.detectCascadeId(doc, win, scope);
+      const capturedEd = ctxSrc.findComposerEditor(doc, scope);
       const projectId = extractProjectId(win);
       let brief = '';
 
@@ -315,7 +328,7 @@
       }
       if (!draftMode) {
         draftMod?.clearDraft?.(storage, fromCid);
-        clearEditor();
+        clearEditor(scope, fromCid, capturedEd);
       }
 
       if (typeof options.onNavigateNewConversation === 'function') {
@@ -329,7 +342,7 @@
         return { ok: false, reason: 'no-new-trigger', brief };
       }
 
-      if (brief) schedulePendingApply();
+      if (brief) schedulePendingApply(scope);
       if (typeof options.onClearTriggered === 'function') {
         try { options.onClearTriggered({ mode, fromCascadeId: fromCid, projectId, brief }); } catch {}
       }

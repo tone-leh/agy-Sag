@@ -11,6 +11,7 @@
  *   3. Atomic config writes use 0700 directory, 0600 same-dir temp file, and fs.renameSync.
  *   4. Only whitelisted actions, module IDs, presets, locales, and fields are accepted.
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -594,6 +595,8 @@ export function readNovState(opts = {}) {
   const probed = statRealConfigFile(paths.dataDir, homeDir);
 
   let configExists = false;
+  let configCorrupt = false;
+  let configError = null;
   let signature = null;
   let config = createDefaultNovConfig();
 
@@ -602,8 +605,11 @@ export function readNovState(opts = {}) {
     signature = `${probed.stat.ino}:${probed.stat.mtimeMs}:${probed.stat.size}`;
     try {
       const raw = JSON.parse(fs.readFileSync(probed.configPath, 'utf8'));
+      validateNovStructure(raw);
       config = normalizeNovConfig(raw);
-    } catch {
+    } catch (err) {
+      configCorrupt = true;
+      configError = err?.message || 'Failed to parse config.json';
       config = createDefaultNovConfig();
     }
   }
@@ -615,6 +621,8 @@ export function readNovState(opts = {}) {
     dataDir: paths.dataDir,
     configPath: path.join(paths.dataDir, 'config.json'),
     configExists,
+    configCorrupt,
+    configError,
     signature,
     config,
     enabledModules: NOV_MODULE_IDS.filter((id) => Boolean(config.modules[id])),
@@ -627,7 +635,6 @@ export function readNovState(opts = {}) {
 
 const NOV_TEMPLATES_MAX_BYTES = 262144; // 256 KB strict cap
 const NOV_TEMPLATES_MAX_COUNT = 100;
-const NOV_FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 /**
  * Strictly read-only loader for agy-NOV's ops/prompts.json templates.
@@ -975,6 +982,7 @@ export function readNovFeed(opts = {}) {
           driftedCount: toSafeNonNegInt(m.staleCount ?? m.driftedCount),
         },
         spec: {
+          available: Boolean(s.spec && typeof s.spec === 'object' && sp.setupState !== 'needs_setup'),
           writeLockActive: Boolean(sp.writeLockActive),
           activeSpecId: typeof sp.activeSpecId === 'string' ? redactNovFeedText(sp.activeSpecId, 64) : null,
           activeSpecTitle: redactNovFeedText(sp.title || sp.activeSpecTitle, 80),
@@ -1090,6 +1098,7 @@ export function readNovFeed(opts = {}) {
         driftedCount,
       },
       spec: {
+        available: Boolean(specRes.exists && specRes.ok),
         writeLockActive,
         activeSpecId: typeof sData.activeSpecId === 'string' ? redactNovFeedText(sData.activeSpecId, 64) : null,
         activeSpecTitle: redactNovFeedText(activeSpec?.title, 80),
@@ -1135,7 +1144,101 @@ function assertSafeWritePaths(dataDir, configPath, homeDir) {
   return null;
 }
 
-function writeNovConfigAtomic(dataDir, configPath, configObj, homeDir) {
+const NOV_FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function validateNovStructure(raw) {
+  if (!isPlainObject(raw)) {
+    throw new Error('config.json root must be a plain JSON object');
+  }
+  if (Object.prototype.hasOwnProperty.call(raw, 'modules') && !isPlainObject(raw.modules)) {
+    throw new Error('config.json modules must be a plain JSON object');
+  }
+}
+
+function assertNoForbiddenKeysDeep(value, pathLabel = 'config', depth = 0) {
+  if (depth > 32) {
+    throw new Error(`Security violation: ${pathLabel} exceeds maximum nesting depth`);
+  }
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      assertNoForbiddenKeysDeep(value[i], `${pathLabel}[${i}]`, depth + 1);
+    }
+    return;
+  }
+  if (!value || typeof value !== 'object') return;
+  for (const key of Object.getOwnPropertyNames(value)) {
+    if (NOV_FORBIDDEN_KEYS.has(key)) {
+      throw new Error(`Security violation: forbidden prototype key "${key}" in ${pathLabel}`);
+    }
+    assertNoForbiddenKeysDeep(value[key], `${pathLabel}.${key}`, depth + 1);
+  }
+}
+
+function defaultIsPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code !== 'ESRCH';
+  }
+}
+
+function acquireNovConfigLock(lockPath, isPidAliveFn = defaultIsPidAlive) {
+  const lockToken = crypto.randomUUID();
+  const lockPayload = JSON.stringify({
+    pid: process.pid,
+    owner: 'agy-sag',
+    token: lockToken,
+    createdAt: new Date().toISOString(),
+  }) + '\n';
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const existingSt = safeLstat(lockPath);
+    if (existingSt && existingSt.isSymbolicLink()) {
+      throw new Error(`Security violation: refusing symlink lock file at ${lockPath}`);
+    }
+    try {
+      const fd = fs.openSync(lockPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
+      try {
+        fs.writeSync(fd, lockPayload);
+        const lockIno = fs.fstatSync(fd).ino;
+        return { lockFd: fd, lockIno };
+      } catch (writeErr) {
+        try { fs.closeSync(fd); } catch {}
+        try { fs.unlinkSync(lockPath); } catch {}
+        throw writeErr;
+      }
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err;
+      if (attempt === 0) {
+        const curSt = safeLstat(lockPath);
+        if (curSt && !curSt.isSymbolicLink() && curSt.isFile() && curSt.size > 0 && curSt.size <= 8192) {
+          let ownerPid = null;
+          try {
+            const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+            const candidate = Number(parsed?.pid);
+            if (Number.isInteger(candidate) && candidate > 0) ownerPid = candidate;
+          } catch {}
+          // Strict dead-lock recovery matching agy-NOV protocol: reclaim only if owner PID is strictly confirmed dead
+          if (ownerPid !== null && !isPidAliveFn(ownerPid)) {
+            const recheckSt = safeLstat(lockPath);
+            if (recheckSt && recheckSt.ino === curSt.ino && recheckSt.mtimeMs === curSt.mtimeMs) {
+              try {
+                fs.unlinkSync(lockPath);
+                continue;
+              } catch {}
+            }
+          }
+        }
+      }
+      throw new Error('Concurrent agy-NOV config write in progress; refusing to overwrite');
+    }
+  }
+  throw new Error('Concurrent agy-NOV config write in progress; refusing to overwrite');
+}
+
+function writeNovConfigAtomic(dataDir, configPath, configObj, homeDir, { expectedSignature, isPidAliveFn } = {}) {
   const preCheckErr = assertSafeWritePaths(dataDir, configPath, homeDir);
   if (preCheckErr) {
     throw new Error(preCheckErr);
@@ -1144,7 +1247,6 @@ function writeNovConfigAtomic(dataDir, configPath, configObj, homeDir) {
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   safeChmodSync(dataDir, 0o700);
 
-  // Re-verify after directory creation to guard against races
   const postCheckErr = assertSafeWritePaths(dataDir, configPath, homeDir);
   if (postCheckErr) {
     throw new Error(postCheckErr);
@@ -1154,38 +1256,90 @@ function writeNovConfigAtomic(dataDir, configPath, configObj, homeDir) {
   if (!realDir) {
     throw new Error(`Unable to resolve realpath for dataDir: ${dataDir}`);
   }
-  const existingCfg = safeLstat(configPath);
-  if (existingCfg) {
-    const realCfg = safeRealpath(configPath);
-    if (!realCfg || !isPathWithinBase(realCfg, realDir)) {
-      throw new Error(`config.json resolves outside dataDir boundary: ${configPath}`);
-    }
-  }
 
-  const normalized = normalizeNovConfig({
-    ...configObj,
-    updatedAt: new Date().toISOString(),
-  });
-  const payload = `${JSON.stringify(normalized, null, 2)}\n`;
-
-  tmpFileCounter += 1;
-  const suffix = `${process.pid}.${Date.now()}${tmpFileCounter > 1 ? `.${tmpFileCounter}` : ''}`;
-  const tmpPath = `${configPath}.tmp.${suffix}`;
+  const lockPath = `${configPath}.lock`;
+  const { lockFd, lockIno } = acquireNovConfigLock(lockPath, isPidAliveFn);
 
   try {
-    fs.writeFileSync(tmpPath, payload, { mode: 0o600, flag: 'wx' });
-    safeChmodSync(tmpPath, 0o600);
-    atomicRenameWithRetry(tmpPath, configPath);
-  } catch (err) {
-    try {
-      fs.unlinkSync(tmpPath);
-    } catch {
-      // Ignore cleanup failure
+    let rawExisting = null;
+    let existingModules = null;
+    const existingCfg = safeLstat(configPath);
+    if (expectedSignature !== undefined) {
+      const currentSig = existingCfg ? `${existingCfg.ino}:${existingCfg.mtimeMs}:${existingCfg.size}` : null;
+      if (currentSig !== expectedSignature) {
+        throw new Error('agy-NOV config.json changed concurrently on disk; reload before saving');
+      }
     }
-    throw err;
-  }
+    if (existingCfg) {
+      const realCfg = safeRealpath(configPath);
+      if (!realCfg || !isPathWithinBase(realCfg, realDir)) {
+        throw new Error(`config.json resolves outside dataDir boundary: ${configPath}`);
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(fs.readFileSync(realCfg, 'utf8'));
+      } catch {
+        throw new Error(`Refusing to overwrite malformed config.json at ${configPath}`);
+      }
+      try {
+        validateNovStructure(parsed);
+      } catch (err) {
+        throw new Error(`Refusing to overwrite invalid config.json at ${configPath}: ${err.message}`);
+      }
+      assertNoForbiddenKeysDeep(parsed, 'existingConfig');
+      rawExisting = parsed;
+      if (isPlainObject(parsed.modules)) existingModules = parsed.modules;
+    }
 
-  return normalized;
+    const normalized = normalizeNovConfig({
+      ...configObj,
+      updatedAt: new Date().toISOString(),
+    });
+    const payloadObj = { ...normalized, modules: { ...normalized.modules } };
+    if (rawExisting) {
+      for (const [k, v] of Object.entries(rawExisting)) {
+        if (NOV_FORBIDDEN_KEYS.has(k) || Object.prototype.hasOwnProperty.call(payloadObj, k)) continue;
+        payloadObj[k] = v;
+      }
+      if (existingModules) {
+        for (const [mk, mv] of Object.entries(existingModules)) {
+          if (NOV_FORBIDDEN_KEYS.has(mk) || Object.prototype.hasOwnProperty.call(payloadObj.modules, mk)) continue;
+          payloadObj.modules[mk] = mv;
+        }
+      }
+    }
+    assertNoForbiddenKeysDeep(payloadObj, 'payload');
+    const payload = `${JSON.stringify(payloadObj, null, 2)}\n`;
+
+    tmpFileCounter += 1;
+    const suffix = `${process.pid}.${Date.now()}${tmpFileCounter > 1 ? `.${tmpFileCounter}` : ''}`;
+    const tmpPath = `${configPath}.tmp.${suffix}`;
+
+    try {
+      fs.writeFileSync(tmpPath, payload, { mode: 0o600, flag: 'wx' });
+      safeChmodSync(tmpPath, 0o600);
+      atomicRenameWithRetry(tmpPath, configPath);
+    } catch (err) {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+      throw err;
+    }
+
+    return normalized;
+  } finally {
+    try {
+      if (lockFd !== null) fs.closeSync(lockFd);
+    } catch {}
+    try {
+      const curLockSt = safeLstat(lockPath);
+      if (curLockSt && !curLockSt.isSymbolicLink() && curLockSt.ino === lockIno) {
+        fs.unlinkSync(lockPath);
+      }
+    } catch {}
+  }
 }
 
 /**
@@ -1248,6 +1402,12 @@ export function applyNovCommand(cmd, opts = {}) {
 
   const homeDir = opts.homeDir || os.homedir();
   const currentState = readNovState(opts);
+  if (currentState.configCorrupt) {
+    return {
+      ok: false,
+      error: `Refusing to update malformed agy-NOV config.json: ${currentState.configError || 'Invalid JSON'}`,
+    };
+  }
   const current = currentState.config;
 
   let nextConfig;
@@ -1278,7 +1438,9 @@ export function applyNovCommand(cmd, opts = {}) {
   }
 
   try {
-    writeNovConfigAtomic(currentState.dataDir, currentState.configPath, nextConfig, homeDir);
+    writeNovConfigAtomic(currentState.dataDir, currentState.configPath, nextConfig, homeDir, {
+      expectedSignature: currentState.signature,
+    });
     return { ok: true, state: readNovState(opts) };
   } catch (err) {
     return { ok: false, error: err?.message || String(err) };

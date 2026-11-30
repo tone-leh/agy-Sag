@@ -960,15 +960,75 @@ export function recordLaunchAttempt(
 }
 
 function defaultSpawnDetached(command, args) {
-  const child = nodeSpawn(command, args, {
-    detached: true,
-    stdio: 'ignore',
-    shell: false,
-    windowsHide: true,
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer = null;
+    const child = nodeSpawn(command, args, {
+      detached: true,
+      stdio: 'ignore',
+      shell: false,
+      windowsHide: true,
+    });
+    const finishOk = () => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      child.unref?.();
+      resolve(child);
+    };
+    const finishErr = (err) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      reject(err instanceof Error ? err : new Error(String(err || 'spawn failed')));
+    };
+    child.once('error', finishErr);
+    child.once('spawn', finishOk);
+    timer = setTimeout(() => {
+      if (typeof child.pid === 'number' && child.pid > 0) finishOk();
+      else finishErr(new Error(`Timed out waiting for spawn of ${command}`));
+    }, 3000);
+    timer?.unref?.();
   });
-  child.on('error', () => {});
-  child.unref?.();
-  return child;
+}
+
+async function spawnAndWaitVerified(spawnFn, command, args) {
+  const res = await Promise.resolve(
+    spawnFn(command, args, {
+      detached: true,
+      stdio: 'ignore',
+      shell: false,
+      windowsHide: true,
+    })
+  );
+  if (!res || typeof res !== 'object') {
+    throw new Error(`Launch spawn returned invalid handle for ${command}`);
+  }
+  if (typeof res.once === 'function' && res.pid === undefined) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        if (typeof res.pid === 'number' && res.pid > 0) resolve(res);
+        else reject(new Error(`Timed out waiting for spawn of ${command}`));
+      }, 3000);
+      timer?.unref?.();
+      res.once('error', (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err instanceof Error ? err : new Error(String(err || 'spawn failed')));
+      });
+      res.once('spawn', () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(res);
+      });
+    });
+  }
+  return res;
 }
 
 function defaultIsProcessAlive(pid, killFn = process.kill) {
@@ -980,12 +1040,223 @@ function defaultIsProcessAlive(pid, killFn = process.kill) {
   }
 }
 
+function isRegularExecutableFile(filePath, { platform, existsSyncFn, statSyncFn, accessSyncFn }) {
+  try {
+    if (!existsSyncFn(filePath)) return false;
+    if (statSyncFn) {
+      const st = statSyncFn(filePath);
+      if (!st || !st.isFile()) return false;
+    }
+    if (platform !== 'win32' && accessSyncFn) {
+      accessSyncFn(filePath, fs.constants.X_OK);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function findExecutableOnPath(cmdName, { platform, env, existsSyncFn, statSyncFn, accessSyncFn }) {
+  const pathEnv = getEnvCaseInsensitive(env, 'PATH') || '';
+  if (!pathEnv) return null;
+  const sep = platform === 'win32' ? ';' : ':';
+  const dirs = pathEnv.split(sep).filter(Boolean);
+  const pathExtRaw = platform === 'win32' ? (getEnvCaseInsensitive(env, 'PATHEXT') || '.EXE;.CMD;.BAT;.COM') : '';
+  const exts = platform === 'win32'
+    ? ['', ...pathExtRaw.split(';').map((e) => e.trim()).filter(Boolean)]
+    : [''];
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const candidate = ext && !cmdName.toLowerCase().endsWith(ext.toLowerCase())
+        ? (platform === 'win32' ? path.win32.join(dir, `${cmdName}${ext}`) : path.join(dir, `${cmdName}${ext}`))
+        : (platform === 'win32' ? path.win32.join(dir, cmdName) : path.join(dir, cmdName));
+      if (isRegularExecutableFile(candidate, { platform, existsSyncFn, statSyncFn, accessSyncFn })) {
+        return candidate;
+      }
+    }
+  }
+  return null;
+}
+
+function validateMacAppBundle(appPath, { existsSyncFn, statSyncFn, accessSyncFn }) {
+  try {
+    if (!existsSyncFn(appPath)) return false;
+    if (!statSyncFn) return true;
+    const st = statSyncFn(appPath);
+    if (!st || !st.isDirectory()) return false;
+    const macOsDir = path.join(appPath, 'Contents', 'MacOS');
+    const dirSt = statSyncFn(macOsDir);
+    if (!dirSt || !dirSt.isDirectory()) return false;
+    const entries = fs.readdirSync(macOsDir);
+    if (entries.length === 0) return false;
+    return entries.some((name) => {
+      const bin = path.join(macOsDir, name);
+      return isRegularExecutableFile(bin, { platform: 'darwin', existsSyncFn, statSyncFn, accessSyncFn });
+    });
+  } catch {
+    return false;
+  }
+}
+
+function validateLaunchTargetBeforeExecute(plan, options = {}) {
+  const spec = plan.launchSpec || {};
+  const platform = options.platform || plan.platform || process.platform;
+  const env = options.env || process.env;
+  const homeDir = options.homeDir || os.homedir();
+  const hasCustomExists = typeof options.existsSyncFn === 'function';
+  const existsSyncFn = options.existsSyncFn || fs.existsSync;
+  const statSyncFn = options.statSyncFn || (hasCustomExists ? null : fs.statSync);
+  const accessSyncFn = options.accessSyncFn || (hasCustomExists ? null : fs.accessSync);
+
+  const explicitFound =
+    typeof plan.executableFound === 'boolean'
+      ? plan.executableFound
+      : typeof spec.executableFound === 'boolean'
+        ? spec.executableFound
+        : null;
+
+  const command = typeof spec.command === 'string' ? spec.command.trim() : '';
+  const fallbackTarget =
+    typeof plan.executablePath === 'string' && plan.executablePath.trim()
+      ? plan.executablePath.trim()
+      : typeof spec.resolvedPath === 'string' && spec.resolvedPath.trim()
+        ? spec.resolvedPath.trim()
+        : spec.command === 'open' && typeof spec.args?.[1] === 'string'
+          ? spec.args[1].trim()
+          : command;
+
+  if (explicitFound === false) {
+    return {
+      ok: false,
+      targetPath: fallbackTarget || command || '(unknown)',
+    };
+  }
+
+  if (!command) {
+    return { ok: false, targetPath: fallbackTarget || '(empty command)' };
+  }
+
+  if (platform === 'darwin' && command === 'open' && spec.args?.[0] === '-na') {
+    const appArg = String(spec.args?.[1] || '').trim();
+    const candidates = /[\\/]/.test(appArg)
+      ? [appArg]
+      : [
+          ...(typeof spec.resolvedPath === 'string' && /\.app$/i.test(spec.resolvedPath) ? [spec.resolvedPath] : []),
+          '/Applications/Antigravity.app',
+          path.join(path.resolve(homeDir), 'Applications', 'Antigravity.app'),
+        ];
+    const validApp = candidates.find((p) => validateMacAppBundle(p, { existsSyncFn, statSyncFn, accessSyncFn }));
+    if (!validApp) {
+      return { ok: false, targetPath: appArg || fallbackTarget || '/Applications/Antigravity.app' };
+    }
+    return { ok: true, targetPath: validApp };
+  }
+
+  if (/[\\/]/.test(command)) {
+    const ok = isRegularExecutableFile(command, { platform, existsSyncFn, statSyncFn, accessSyncFn });
+    return { ok, targetPath: command };
+  }
+
+  // Bare command (no path separator) must resolve to an executable on PATH (unless plan's resolvedPath exists)
+  const resolvedCandidate =
+    typeof spec.resolvedPath === 'string' && /[\\/]/.test(spec.resolvedPath) &&
+    isRegularExecutableFile(spec.resolvedPath, { platform, existsSyncFn, statSyncFn, accessSyncFn })
+      ? spec.resolvedPath
+      : findExecutableOnPath(command, { platform, env, existsSyncFn, statSyncFn, accessSyncFn });
+  if (!resolvedCandidate) {
+    return { ok: false, targetPath: command };
+  }
+  return { ok: true, targetPath: resolvedCandidate };
+}
+
+function normalizeExeIdentity(commandLine, platform = process.platform) {
+  const { token } = extractFirstCommandToken(String(commandLine || '').trim());
+  if (!token) return '';
+  const cleaned = token.replace(/\\/g, '/');
+  return platform === 'win32' ? cleaned.toLowerCase() : cleaned;
+}
+
+async function probeLiveProcessesByPid(pids, { platform, execFileFn, nowFn, procDir }) {
+  const uniquePids = [...new Set(pids.map((p) => Number(p)).filter((p) => Number.isInteger(p) && p > 0))];
+  if (uniquePids.length === 0) return { ok: true, byPid: new Map() };
+  const nowMs = nowFn();
+  const byPid = new Map();
+
+  if (platform === 'win32') {
+    const filterExpr = uniquePids.map((id) => `ProcessId=${id}`).join(' OR ');
+    const psCmd = `[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter "${filterExpr}" | Select-Object ProcessId,ParentProcessId,CreationDate,CommandLine | ConvertTo-Json -Compress`;
+    const errors = [];
+    for (const psExe of ['powershell.exe', 'pwsh']) {
+      try {
+        const res = await execFileFn(psExe, ['-NoProfile', '-NonInteractive', '-Command', psCmd], { windowsHide: true });
+        const outText = String(res?.stdout ?? (typeof res === 'string' ? res : '')).trim();
+        const errText = String(res?.stderr ?? '').trim();
+        if ((typeof res?.exitCode === 'number' && res.exitCode !== 0) || (!outText && errText)) {
+          throw new Error(errText || `Non-zero exit code ${res.exitCode}`);
+        }
+        const entries = outText ? parseWindowsProcessOutput(outText, { strictJson: true }) : [];
+        for (const entry of entries) byPid.set(entry.pid, entry);
+        return { ok: true, byPid };
+      } catch (err) {
+        errors.push(`${psExe}: ${err?.message || err}`);
+      }
+    }
+    try {
+      const wmicClause = uniquePids.map((id) => `ProcessId=${id}`).join(' or ');
+      const res = await execFileFn(
+        'wmic',
+        ['process', 'where', `(${wmicClause})`, 'get', 'ProcessId,ParentProcessId,CreationDate,CommandLine', '/format:list'],
+        { windowsHide: true }
+      );
+      const outText = String(res?.stdout ?? (typeof res === 'string' ? res : '')).trim();
+      const entries = outText ? parseWindowsProcessOutput(outText, { strictJson: false }) : [];
+      for (const entry of entries) byPid.set(entry.pid, entry);
+      return { ok: true, byPid };
+    } catch (err) {
+      errors.push(`wmic: ${err?.message || err}`);
+    }
+    return { ok: false, error: errors.join('; ') };
+  }
+
+  try {
+    const res = await execFileFn('ps', ['-p', uniquePids.join(','), '-o', 'pid=,ppid=,etime=,lstart=,args='], {
+      maxBuffer: 4 * 1024 * 1024,
+      env: { ...process.env, LANG: 'C', LC_ALL: 'C' },
+    });
+    const stdout = String(res?.stdout ?? res ?? '');
+    const nonEmptyLines = stdout.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    for (const line of nonEmptyLines) {
+      const parsed = parseUnixPsLine(line, nowMs);
+      if (parsed) byPid.set(parsed.pid, parsed);
+    }
+    if (nonEmptyLines.length > 0 && byPid.size === 0) {
+      throw new Error('Unparseable ps output during live PID identity verification');
+    }
+    return { ok: true, byPid };
+  } catch (psErr) {
+    if (platform === 'linux') {
+      try {
+        const procEntries = readLinuxProcProcesses(procDir || '/proc');
+        for (const entry of procEntries) {
+          if (uniquePids.includes(entry.pid)) byPid.set(entry.pid, entry);
+        }
+        return { ok: true, byPid };
+      } catch (procErr) {
+        return { ok: false, error: `ps: ${psErr?.message || psErr}; proc: ${procErr?.message || procErr}` };
+      }
+    }
+    return { ok: false, error: `ps: ${psErr?.message || psErr}` };
+  }
+}
+
 export async function requestGracefulQuit({
   processes = [],
   platform = process.platform,
   execFileFn = defaultExecFile,
   killFn = process.kill,
   isProcessAliveFn = (pid) => defaultIsProcessAlive(pid, killFn),
+  verifyProcessesFn = null,
+  procDir = '/proc',
   sleepFn = (ms) => new Promise((r) => setTimeout(r, ms)),
   nowFn = () => Date.now(),
   timeoutMs = DEFAULT_GRACEFUL_QUIT_TIMEOUT_MS,
@@ -995,22 +1266,119 @@ export async function requestGracefulQuit({
     return { ok: true, exitedPids: [] };
   }
 
+  // Strictly require non-empty commandLine matching Antigravity main executable identity
+  const candidateProcesses = processes.filter(
+    (proc) =>
+      proc &&
+      Number.isInteger(Number(proc.pid)) &&
+      Number(proc.pid) > 0 &&
+      typeof proc.commandLine === 'string' &&
+      proc.commandLine.trim().length > 0 &&
+      isAntigravityMainProcess(proc.commandLine, platform)
+  );
+  if (candidateProcesses.length !== processes.length || candidateProcesses.length === 0) {
+    return {
+      ok: false,
+      code: 'PROCESS_IDENTITY_MISMATCH',
+      error: 'Refusing graceful quit: target process list lacks valid Antigravity main executable identity',
+      remainingPids: processes.map((p) => p?.pid).filter(Boolean),
+    };
+  }
+
+  // Re-verify live identity (current commandLine + startMs) immediately before signaling to defeat PID reuse
+  const liveProbe = typeof verifyProcessesFn === 'function'
+    ? await verifyProcessesFn(candidateProcesses.map((p) => Number(p.pid)))
+    : await probeLiveProcessesByPid(candidateProcesses.map((p) => Number(p.pid)), {
+        platform,
+        execFileFn,
+        nowFn,
+        procDir,
+      });
+
+  if (!liveProbe || liveProbe.ok !== true) {
+    return {
+      ok: false,
+      code: 'PROCESS_IDENTITY_MISMATCH',
+      error: `Refusing graceful quit: failed to re-verify live process identity (${liveProbe?.error || 'probe failed'})`,
+      remainingPids: candidateProcesses.map((p) => p.pid),
+    };
+  }
+
+  const verifiedProcesses = [];
+  const alreadyExitedPids = [];
+  for (const proc of candidateProcesses) {
+    const pid = Number(proc.pid);
+    const live = liveProbe.byPid instanceof Map ? liveProbe.byPid.get(pid) : null;
+    if (!live) {
+      if (isProcessAliveFn(pid)) {
+        return {
+          ok: false,
+          code: 'PROCESS_IDENTITY_MISMATCH',
+          error: `Refusing graceful quit: PID ${pid} is alive but could not be verified as Antigravity`,
+          remainingPids: candidateProcesses.map((p) => p.pid),
+        };
+      }
+      alreadyExitedPids.push(pid);
+      continue;
+    }
+    if (!live.commandLine || !isAntigravityMainProcess(live.commandLine, platform)) {
+      return {
+        ok: false,
+        code: 'PROCESS_IDENTITY_MISMATCH',
+        error: `Refusing graceful quit: PID ${pid} live commandLine no longer matches Antigravity`,
+        remainingPids: candidateProcesses.map((p) => p.pid),
+      };
+    }
+    const snapExe = normalizeExeIdentity(proc.commandLine, platform);
+    const liveExe = normalizeExeIdentity(live.commandLine, platform);
+    if (!snapExe || !liveExe || snapExe !== liveExe) {
+      return {
+        ok: false,
+        code: 'PROCESS_IDENTITY_MISMATCH',
+        error: `Refusing graceful quit: PID ${pid} executable path changed (${snapExe} != ${liveExe})`,
+        remainingPids: candidateProcesses.map((p) => p.pid),
+      };
+    }
+    if (typeof proc.startMs === 'number' && Number.isFinite(proc.startMs)) {
+      if (typeof live.startMs !== 'number' || !Number.isFinite(live.startMs) || Math.abs(live.startMs - proc.startMs) > 2000) {
+        return {
+          ok: false,
+          code: 'PROCESS_IDENTITY_MISMATCH',
+          error: `Refusing graceful quit: PID ${pid} start time mismatch (possible PID reuse)`,
+          remainingPids: candidateProcesses.map((p) => p.pid),
+        };
+      }
+    }
+    verifiedProcesses.push(proc);
+  }
+
+  if (verifiedProcesses.length === 0) {
+    return { ok: true, exitedPids: alreadyExitedPids };
+  }
+
   try {
     if (platform === 'darwin') {
-      try {
-        await execFileFn('osascript', ['-e', 'tell application "Antigravity" to quit']);
-      } catch {
-        for (const proc of processes) {
+      for (const proc of verifiedProcesses) {
+        const pid = Number(proc.pid);
+        let terminatedViaAppKit = false;
+        try {
+          const jxa = `ObjC.import("AppKit"); const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(${pid}); if (!app || app.isNil()) throw new Error("PID_NOT_FOUND"); if (!app.terminate()) throw new Error("TERMINATE_REFUSED");`;
+          await execFileFn('osascript', ['-l', 'JavaScript', '-e', jxa]);
+          terminatedViaAppKit = true;
+        } catch {
+          terminatedViaAppKit = false;
+        }
+        if (!terminatedViaAppKit) {
           try {
-            killFn(proc.pid, 'SIGTERM');
+            killFn(pid, 'SIGTERM');
           } catch (err) {
-            if (err?.code === 'ESRCH' || !isProcessAliveFn(proc.pid)) continue;
+            if (err?.code === 'ESRCH' || !isProcessAliveFn(pid)) continue;
             throw err;
           }
         }
       }
     } else if (platform === 'win32') {
-      for (const proc of processes) {
+      for (const proc of verifiedProcesses) {
         // Strictly without /F (never force-kill)
         try {
           await execFileFn('taskkill', ['/PID', String(proc.pid)], { windowsHide: true });
@@ -1020,7 +1388,7 @@ export async function requestGracefulQuit({
         }
       }
     } else {
-      for (const proc of processes) {
+      for (const proc of verifiedProcesses) {
         try {
           killFn(proc.pid, 'SIGTERM');
         } catch (err) {
@@ -1034,15 +1402,15 @@ export async function requestGracefulQuit({
       ok: false,
       code: 'GRACEFUL_QUIT_SIGNAL_FAILED',
       error: err?.message || String(err),
-      remainingPids: processes.map((p) => p.pid),
+      remainingPids: verifiedProcesses.map((p) => p.pid),
     };
   }
 
   const deadline = nowFn() + timeoutMs;
   while (true) {
-    const alive = processes.filter((p) => isProcessAliveFn(p.pid));
+    const alive = verifiedProcesses.filter((p) => isProcessAliveFn(p.pid));
     if (alive.length === 0) {
-      return { ok: true, exitedPids: processes.map((p) => p.pid) };
+      return { ok: true, exitedPids: [...alreadyExitedPids, ...verifiedProcesses.map((p) => p.pid)] };
     }
     if (nowFn() >= deadline) {
       return {
@@ -1310,30 +1678,14 @@ export async function executeLaunchPlan(plan, options = {}) {
     return { ...plan, dryRun: true, executed: false };
   }
 
-  const spec = plan.launchSpec || {};
-  const executableFound =
-    typeof plan.executableFound === 'boolean'
-      ? plan.executableFound
-      : typeof spec.executableFound === 'boolean'
-        ? spec.executableFound
-        : true;
-  const explicitTargetPath =
-    typeof plan.executablePath === 'string' && plan.executablePath.trim()
-      ? plan.executablePath.trim()
-      : spec.command === 'open' && typeof spec.args?.[1] === 'string' && /[\\/]/.test(spec.args[1])
-        ? spec.args[1]
-        : typeof spec.command === 'string'
-          ? spec.command
-          : '';
-  const hasExplicitMissingExecutable = executableFound === false && /[\\/]/.test(explicitTargetPath);
-
-  if (plan.action !== 'graceful-relaunch' && hasExplicitMissingExecutable) {
+  const targetCheck = validateLaunchTargetBeforeExecute(plan, options);
+  if (!targetCheck.ok) {
     return {
       ...plan,
       ok: false,
       action: 'blocked-missing-executable',
       code: 'EXECUTABLE_NOT_FOUND',
-      error: `Antigravity executable not found at explicit path: ${explicitTargetPath}`,
+      error: `Antigravity executable not found or not executable: ${targetCheck.targetPath}`,
       executed: false,
     };
   }
@@ -1356,6 +1708,8 @@ export async function executeLaunchPlan(plan, options = {}) {
       execFileFn: options.execFileFn || defaultExecFile,
       killFn: options.killFn || process.kill,
       isProcessAliveFn: options.isProcessAliveFn,
+      verifyProcessesFn: options.verifyProcessesFn,
+      procDir: options.procDir || '/proc',
       sleepFn: options.sleepFn,
       nowFn,
       timeoutMs: options.gracefulQuitTimeoutMs ?? DEFAULT_GRACEFUL_QUIT_TIMEOUT_MS,
@@ -1373,25 +1727,22 @@ export async function executeLaunchPlan(plan, options = {}) {
         executed: false,
       };
     }
-    if (hasExplicitMissingExecutable) {
-      return {
-        ...plan,
-        ok: false,
-        action: 'blocked-missing-executable',
-        code: 'EXECUTABLE_NOT_FOUND',
-        error: `Antigravity executable not found at explicit path: ${explicitTargetPath}`,
-        updatedState,
-        executed: false,
-      };
-    }
   }
 
-  const child = spawnFn(plan.launchSpec.command, plan.launchSpec.args, {
-    detached: true,
-    stdio: 'ignore',
-    shell: false,
-    windowsHide: true,
-  });
+  let child;
+  try {
+    child = await spawnAndWaitVerified(spawnFn, plan.launchSpec.command, plan.launchSpec.args);
+  } catch (err) {
+    return {
+      ...plan,
+      ok: false,
+      action: 'failed-spawn',
+      code: err?.code || 'SPAWN_FAILED',
+      error: err?.message || String(err),
+      updatedState,
+      executed: false,
+    };
+  }
 
   return {
     ...plan,
@@ -1447,6 +1798,10 @@ export class SagKeepaliveController {
     this.spawnFn = options.spawnFn || defaultSpawnDetached;
     this.killFn = options.killFn || process.kill;
     this.existsSyncFn = options.existsSyncFn || fs.existsSync;
+    this._hasCustomExistsSync = typeof options.existsSyncFn === 'function';
+    this.statSyncFn = options.statSyncFn;
+    this.accessSyncFn = options.accessSyncFn;
+    this.verifyProcessesFn = options.verifyProcessesFn;
     this.isProcessAliveFn = options.isProcessAliveFn;
     this.sleepFn = options.sleepFn;
     this.setTimer = options.setTimer || ((fn, ms) => setTimeout(fn, ms));
@@ -1545,10 +1900,18 @@ export class SagKeepaliveController {
 
     const launchResult = await executeLaunchPlan(plan, {
       dryRun: this.dryRun,
+      platform: this.platform,
+      homeDir: this.homeDir,
+      env: this.env,
+      procDir: this.procDir,
       nowFn: this.nowFn,
       spawnFn: this.spawnFn,
       execFileFn: this.execFileFn,
       killFn: this.killFn,
+      ...(this._hasCustomExistsSync ? { existsSyncFn: this.existsSyncFn } : {}),
+      ...(this.statSyncFn ? { statSyncFn: this.statSyncFn } : {}),
+      ...(this.accessSyncFn ? { accessSyncFn: this.accessSyncFn } : {}),
+      ...(this.verifyProcessesFn ? { verifyProcessesFn: this.verifyProcessesFn } : {}),
       isProcessAliveFn: this.isProcessAliveFn,
       sleepFn: this.sleepFn,
       windowMs: this.windowMs,
@@ -2177,11 +2540,11 @@ export function applyPrismMigration({
 
 export async function runKeepaliveCli(argv = [], deps = {}) {
   const opts = parseLauncherArgs(argv);
-  const rawCliPatch = buildConfigPatchFromOpts(opts);
   const isMockedCall = Boolean(deps.listTargets || deps.evalTarget || deps.spawnFn || deps.execFileFn || deps.discoverPort);
   const shouldLoadLocal =
     deps.loadLocalConfig === true || (deps.loadLocalConfig !== false && !isMockedCall);
   const localCfg = shouldLoadLocal ? readLocalSagConfig({ explicitPath: deps.localConfigPath || null }) : null;
+  const rawCliPatch = buildConfigPatchFromOpts(opts, localCfg);
   const cfgPatch = mergeMigratedConfigPatch(rawCliPatch, localCfg);
   const out = deps.out || { stdout: (s) => console.log(s), stderr: (s) => console.error(s) };
 

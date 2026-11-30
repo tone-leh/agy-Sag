@@ -208,8 +208,8 @@
       descZh: '核查路径穿越、XSS、ReDoS、凭据泄露与权限最小化',
       descEn: 'Audit path traversal, XSS, ReDoS, secret redaction, and least privilege',
       tags: ['security', 'audit'],
-      bodyZh: '请对 {{target}} 执行安全边界审计，重点核查：\n1. XSS / DOM 注入（禁止 innerHTML）与正则线性耗时防 ReDoS；\n2. 文件路径穿越、symlink 逃逸、大小上限与原型污染防护；\n3. 凭证脱敏与默认关闭（opt-in）安全策略。',
-      bodyEn: 'Perform a security boundary audit on {{target}} focusing on:\n1. XSS / DOM injection (zero innerHTML) and linear-time ReDoS safety;\n2. Path traversal, symlink guards, payload caps, and prototype-pollution defense;\n3. Secret redaction and opt-in defaults.',
+      bodyZh: '请对 {{target}} 执行安全边界审计，重点核查：\n1. XSS / DOM 注入（禁止 innerHTML）与正则线性耗时防 ReDoS；\n2. 文件路径穿越、symlink 逃逸、大小上限与原型污染防护；\n3. 凭证脱敏与按需显式开启（默认关闭）安全策略。',
+      bodyEn: 'Perform a security boundary audit on {{target}} focusing on:\n1. XSS / DOM injection (zero innerHTML) and linear-time ReDoS safety;\n2. Path traversal, symlink guards, payload caps, and prototype-pollution defense;\n3. Secret redaction and off-by-default explicit activation.',
     }),
   ]);
 
@@ -418,8 +418,35 @@
   function createPromptLibraryController(options = {}) {
     const win = options.win || globalRoot;
     const doc = options.doc || win?.document || null;
-    const storage = options.storage || win?.localStorage || null;
     const coexist = options.coexist || resolveDep('__agSgCoexist', './coexist.js');
+    const uiEl = (tag, cls, txt, attrs, ch) => {
+      if (coexist?.el) return coexist.el(doc, tag, cls, txt, attrs, ch);
+      const n = doc.createElement(tag || 'div');
+      if (cls) n.className = cls;
+      if (txt != null && txt !== '') n.textContent = String(txt);
+      for (const k in attrs) {
+        const v = attrs[k];
+        if (v == null || v === false) continue;
+        if (k === 'disabled' || k === 'hidden') n[k] = true;
+        else if (k === 'title' || k === 'value' || k === 'type' || k === 'placeholder') n[k] = String(v);
+        n.setAttribute?.(k, v === true ? '' : String(v));
+      }
+      if (Array.isArray(ch)) for (let i = 0; i < ch.length; i += 1) if (ch[i]) n.appendChild(ch[i]);
+      return n;
+    };
+    const uiBtn = (cls, txt, attrs, fn, stop, ch) => {
+      if (coexist?.btn) return coexist.btn(doc, cls, txt, attrs, fn, stop, ch);
+      const n = uiEl('button', cls, txt, attrs, ch);
+      if (!attrs || attrs.type === undefined) n.type = 'button';
+      if (typeof fn === 'function') n.addEventListener?.('click', (e) => { if (stop) { e?.preventDefault?.(); e?.stopPropagation?.(); } return fn(e); });
+      return n;
+    };
+    const storage =
+      options.storage ||
+      (typeof coexist?.getSafeStorage === 'function'
+        ? coexist.getSafeStorage(null, win)
+        : (() => { try { return win?.localStorage || null; } catch { return null; } })()) ||
+      null;
     const ctxSrc = options.contextSource || resolveDep('__agSgContextSource', './context-source.js');
     const i18n = options.i18n || resolveDep('__agSgI18n', './i18n.js');
     const styles = options.styles || resolveDep('__agSgStyles', './styles.js');
@@ -442,16 +469,20 @@
     let novTemplates = sanitizeNovTemplates(options.initialNovTemplates || []);
     let novRefreshInFlight = false;
     let activePaneEl = null;
+    let lastCompositionEndAt = 0;
 
     let triggerBtn = null;
     let backdropEl = null;
     let modalEl = null;
     let searchInputEl = null;
-    let createdStyleEl = null;
+    const styleState = { releaseStyle: null, createdStyleEl: null };
+    let ctxMenuReturnFocus = null;
     let keydownOff = null;
     let domObserver = null;
     let domBusUnsub = null;
     let observerTimer = null;
+
+    const checkEditable = (el) => (typeof coexist?.isEditableEl === 'function' ? coexist.isEditableEl(el) : isEditableTarget(el));
 
     const getLang = () =>
       typeof options.getLang === 'function' ? i18n.normalizeLang(options.getLang()) : i18n.detectLang(doc, win);
@@ -464,22 +495,9 @@
       return sag?.[key] ?? fallback;
     };
     const getScope = () => (ctxSrc?.resolveActivePaneScope ? ctxSrc.resolveActivePaneScope(doc, activePaneEl) : doc);
-    const safeAppend = (parent, node) => {
-      if (typeof coexist?.safeAppendChild === 'function') return coexist.safeAppendChild(parent, node);
-      try { parent?.appendChild?.(node); return true; } catch { return false; }
-    };
-    const safeInsert = (parent, node, ref) => {
-      if (typeof coexist?.safeInsertBefore === 'function') return coexist.safeInsertBefore(parent, node, ref);
-      try {
-        if (ref && ref.parentElement === parent && typeof parent.insertBefore === 'function') parent.insertBefore(node, ref);
-        else parent?.appendChild?.(node);
-        return true;
-      } catch { return false; }
-    };
-    const safeRemove = (node) => {
-      if (typeof coexist?.safeRemoveNode === 'function') return coexist.safeRemoveNode(node);
-      try { node?.remove?.(); return true; } catch { return false; }
-    };
+    const safeAppend = (parent, node) => coexist.safeAppendChild(parent, node);
+    const safeInsert = (parent, node, ref) => coexist.safeInsertBefore(parent, node, ref);
+    const safeRemove = (node) => coexist.safeRemoveNode(node);
 
     function loadSnippets() {
       if (!storage || typeof storage.getItem !== 'function') return [];
@@ -505,16 +523,7 @@
 
     userSnippets = loadSnippets();
 
-    function ensureStyle() {
-      if (!doc || !styles) return;
-      if (doc.getElementById?.(styles.STYLE_ID)) return;
-      const el = doc.createElement('style');
-      el.id = styles.STYLE_ID;
-      el.textContent = styles.CORE_CSS;
-      coexist?.markOwnedNoTranslate?.(el);
-      safeAppend(doc.head || doc.documentElement || doc.body, el);
-      createdStyleEl = el;
-    }
+    const ensureStyle = () => coexist?.ensureCoreStyle?.(doc, styles, styleState);
 
     function getAllItems() {
       const zh = isZh();
@@ -611,6 +620,7 @@
       const clean = sanitizeSnippet(input, { fallbackId: input?.id || null, source: 'user' });
       if (!clean) return { ok: false, error: 'Title and body are required' };
 
+      const prevSnippets = userSnippets.slice();
       const idx = userSnippets.findIndex((s) => s.id === clean.id);
       if (idx >= 0) {
         userSnippets[idx] = clean;
@@ -620,7 +630,10 @@
         }
         userSnippets.unshift(clean);
       }
-      persistSnippets();
+      if (!persistSnippets()) {
+        userSnippets = prevSnippets;
+        return { ok: false, error: t('plPersistErr', 'Failed to save locally (storage unavailable or full)') };
+      }
       notifyChanged();
       if (modalOpen) renderModal();
       return { ok: true, snippet: clean };
@@ -628,10 +641,13 @@
 
     function deleteSnippet(id) {
       const targetId = String(id || '');
-      const before = userSnippets.length;
+      const prevSnippets = userSnippets.slice();
       userSnippets = userSnippets.filter((s) => s.id !== targetId);
-      if (userSnippets.length === before) return false;
-      persistSnippets();
+      if (userSnippets.length === prevSnippets.length) return false;
+      if (!persistSnippets()) {
+        userSnippets = prevSnippets;
+        return false;
+      }
       notifyChanged();
       if (modalOpen) renderModal();
       return true;
@@ -644,6 +660,7 @@
     function importSnippetsJson(raw) {
       const res = sanitizeImportedSnippets(raw);
       if (!res.ok) return res;
+      const prevSnippets = userSnippets.slice();
       const existingById = new Map(userSnippets.map((s) => [s.id, s]));
       let applied = 0;
       let capDropped = 0;
@@ -656,7 +673,10 @@
         applied += 1;
       }
       userSnippets = Array.from(existingById.values()).slice(0, MAX_SNIPPETS);
-      persistSnippets();
+      if (!persistSnippets()) {
+        userSnippets = prevSnippets;
+        return { ok: false, count: 0, total: prevSnippets.length, dropped: 0, errors: [t('plPersistErr', 'Failed to save locally (storage unavailable or full)')] };
+      }
       notifyChanged();
       if (modalOpen) renderModal();
       return {
@@ -676,6 +696,24 @@
       }
     }
 
+    function getNovTabCount() {
+      return novTemplates.length + (typeof options.isNovConnected === 'function' && options.isNovConnected() ? NOV_PLAYBOOK_ITEMS.length : 0);
+    }
+
+    function refreshModalItemsInPlace() {
+      if (!modalOpen || editorMode || activeVarItem || !modalEl) return false;
+      const listHost = modalEl.querySelector?.('[data-testid="ag-sag-pl-list"]');
+      if (!listHost) return false;
+      const novTab = modalEl.querySelector?.('[data-ag-sag-pl-tab="nov"]');
+      if (novTab) novTab.textContent = `agy-NOV (${getNovTabCount()})`;
+      const tabs = Array.from(modalEl.querySelectorAll?.('[data-ag-sag-pl-tab]') || []);
+      tabs.forEach((btn) => {
+        btn.setAttribute('aria-pressed', String(btn.getAttribute('data-ag-sag-pl-tab') === activeFilter));
+      });
+      renderListArea(listHost);
+      return true;
+    }
+
     async function refreshNovTemplates() {
       if (destroyed || !enabled || novRefreshInFlight) return novTemplates;
       if (typeof options.requestNovTemplates !== 'function') return novTemplates;
@@ -690,7 +728,9 @@
               ? res.data.templates
               : [];
         novTemplates = sanitizeNovTemplates(rawList);
-        if (modalOpen) renderModal();
+        if (modalOpen && !editorMode && !activeVarItem) {
+          if (!refreshModalItemsInPlace()) renderModal();
+        }
         notifyChanged();
       } catch {
         // Silent read-only fallback
@@ -702,7 +742,9 @@
 
     function setNovTemplates(list) {
       novTemplates = sanitizeNovTemplates(list);
-      if (modalOpen) renderModal();
+      if (modalOpen && !editorMode && !activeVarItem) {
+        if (!refreshModalItemsInPlace()) renderModal();
+      }
       notifyChanged();
       return novTemplates.length;
     }
@@ -799,6 +841,8 @@
         modalEl.className = 'ag-sag-pl-modal';
         modalEl.setAttribute('role', 'dialog');
         modalEl.setAttribute('aria-modal', 'true');
+        modalEl.setAttribute('aria-labelledby', 'ag-sag-pl-title');
+        modalEl.setAttribute('tabindex', '-1');
         modalEl.setAttribute('data-testid', MODAL_TESTID);
         modalEl.addEventListener('click', (ev) => ev?.stopPropagation?.());
 
@@ -815,94 +859,68 @@
 
     function renderVariableForm(container, item) {
       const vars = extractVariables(item.body);
-      const wrap = doc.createElement('div');
-      wrap.className = 'ag-sag-pl-form';
-      wrap.setAttribute('data-testid', 'ag-sag-pl-var-form');
+      const wrap = uiEl('div', 'ag-sag-pl-form', '', { 'data-testid': 'ag-sag-pl-var-form' }, [
+        uiEl('div', 'ag-sag-pl-form-head', '', null, [
+          uiEl('strong', '', item.title),
+          uiBtn('ag-sag-chip', t('plBackBtn', '← Back'), { 'data-testid': 'ag-sag-pl-var-back' }, () => {
+            activeVarItem = null;
+            renderModal();
+          }),
+        ]),
+      ]);
 
-      const header = doc.createElement('div');
-      header.className = 'ag-sag-pl-form-head';
-      const title = doc.createElement('strong');
-      title.textContent = item.title;
-      const backBtn = doc.createElement('button');
-      backBtn.type = 'button';
-      backBtn.className = 'ag-sag-chip';
-      backBtn.setAttribute('data-testid', 'ag-sag-pl-var-back');
-      backBtn.textContent = t('plBackBtn', '← Back');
-      backBtn.addEventListener('click', () => {
-        activeVarItem = null;
-        renderModal();
-      });
-      header.appendChild(title);
-      header.appendChild(backBtn);
-      wrap.appendChild(header);
-
-      const preview = doc.createElement('pre');
-      preview.className = 'ag-sag-pl-preview';
-      preview.setAttribute('data-testid', 'ag-sag-pl-var-preview');
-      const syncPreview = () => {
-        preview.textContent = renderTemplate(item.body, varValues);
-      };
+      const preview = uiEl('pre', 'ag-sag-pl-preview', '', { 'data-testid': 'ag-sag-pl-var-preview' });
+      const syncPreview = () => { preview.textContent = renderTemplate(item.body, varValues); };
 
       for (const v of vars) {
-        const field = doc.createElement('label');
-        field.className = 'ag-sag-pl-field';
-        const lbl = doc.createElement('span');
-        lbl.textContent = v.name;
-        const inp = doc.createElement('input');
-        inp.type = 'text';
-        inp.className = 'ag-sag-search-input';
-        inp.setAttribute('data-ag-sag-pl-var', v.name);
-        inp.placeholder = v.defaultValue || `{{${v.name}}}`;
-        const prefillSel =
-          selectionContext && SELECTION_PREFILL_VAR_RE.test(v.name)
-            ? selectionContext
-            : '';
+        const prefillSel = selectionContext && SELECTION_PREFILL_VAR_RE.test(v.name) ? selectionContext : '';
         const initVal = varValues[v.name] !== undefined ? varValues[v.name] : (prefillSel || v.defaultValue || '');
+        const isMultiline =
+          /\n/.test(String(initVal || '')) ||
+          /\n/.test(String(v.defaultValue || '')) ||
+          /^(?:code|selection|snippet|context|content|body|diff|logs?)$/i.test(v.name);
         varValues[v.name] = initVal;
-        inp.value = initVal;
+        const inp = uiEl(isMultiline ? 'textarea' : 'input', isMultiline ? 'ag-sag-pack-textarea' : 'ag-sag-search-input', '', {
+          type: isMultiline ? false : 'text',
+          'data-ag-sag-pl-var': v.name,
+          placeholder: v.defaultValue || `{{${v.name}}}`,
+          value: initVal,
+        });
+        if (isMultiline) inp.rows = 3;
         inp.addEventListener('input', () => {
           varValues[v.name] = inp.value;
           syncPreview();
         });
         inp.addEventListener('keydown', (ev) => {
           if (ev?.isComposing || ev?.keyCode === 229) return;
-          if (ev?.key === 'Enter') {
+          if (ev?.key === 'Enter' && (!isMultiline || ev.ctrlKey || ev.metaKey)) {
             ev.preventDefault?.();
             applySelectedItem(item);
           }
         });
-        field.appendChild(lbl);
-        field.appendChild(inp);
-        wrap.appendChild(field);
+        wrap.appendChild(uiEl('label', 'ag-sag-pl-field', '', null, [uiEl('span', '', v.name), inp]));
       }
 
       syncPreview();
+      const confirmBtn = uiBtn('ag-sag-chip', t('plInsertBtn', 'Insert into Composer'), {
+        'aria-pressed': 'true',
+        'data-testid': 'ag-sag-pl-var-insert',
+      }, () => applySelectedItem(item));
       wrap.appendChild(preview);
-
-      const foot = doc.createElement('div');
-      foot.className = 'ag-sag-pl-form-foot';
-      const modeBtn = doc.createElement('button');
-      modeBtn.type = 'button';
-      modeBtn.className = 'ag-sag-chip';
-      modeBtn.setAttribute('data-testid', 'ag-sag-pl-insert-mode');
-      modeBtn.textContent = insertMode === 'append' ? t('plModeAppend', 'Mode: Append') : t('plModeReplace', 'Mode: Replace');
-      modeBtn.addEventListener('click', () => {
-        insertMode = insertMode === 'append' ? 'replace' : 'append';
-        renderModal();
-      });
-
-      const confirmBtn = doc.createElement('button');
-      confirmBtn.type = 'button';
-      confirmBtn.className = 'ag-sag-chip';
-      confirmBtn.setAttribute('aria-pressed', 'true');
-      confirmBtn.setAttribute('data-testid', 'ag-sag-pl-var-insert');
-      confirmBtn.textContent = t('plInsertBtn', 'Insert into Composer');
-      confirmBtn.addEventListener('click', () => applySelectedItem(item));
-
-      foot.appendChild(modeBtn);
-      foot.appendChild(confirmBtn);
-      wrap.appendChild(foot);
+      wrap.appendChild(
+        uiEl('div', 'ag-sag-pl-form-foot', '', null, [
+          uiBtn('ag-sag-chip', insertMode === 'append' ? t('plModeAppend', 'Mode: Append') : t('plModeReplace', 'Mode: Replace'), {
+            'data-testid': 'ag-sag-pl-insert-mode',
+          }, () => {
+            insertMode = insertMode === 'append' ? 'replace' : 'append';
+            renderModal();
+          }),
+          confirmBtn,
+        ])
+      );
       container.appendChild(wrap);
+      const firstVar = wrap.querySelector?.('[data-ag-sag-pl-var]');
+      try { (firstVar || confirmBtn)?.focus?.(); } catch {}
     }
 
     function renderSnippetEditor(container) {
@@ -935,38 +953,28 @@
       titleInp.placeholder = t('plTitlePlaceholder', 'Snippet title');
       titleInp.value = existing?.title || '';
 
-      const descInp = doc.createElement('input');
-      descInp.type = 'text';
-      descInp.className = 'ag-sag-search-input';
-      descInp.setAttribute('data-testid', 'ag-sag-pl-edit-desc');
-      descInp.placeholder = t('plDescPlaceholder', 'Short description (optional)');
-      descInp.value = existing?.description || '';
-
-      const tagsInp = doc.createElement('input');
-      tagsInp.type = 'text';
-      tagsInp.className = 'ag-sag-search-input';
-      tagsInp.setAttribute('data-testid', 'ag-sag-pl-edit-tags');
-      tagsInp.placeholder = t('plTagsPlaceholder', 'Tags separated by commas');
-      tagsInp.value = (existing?.tags || []).join(', ');
-
-      const bodyTa = doc.createElement('textarea');
-      bodyTa.className = 'ag-sag-pack-textarea';
-      bodyTa.setAttribute('data-testid', 'ag-sag-pl-edit-body');
-      bodyTa.placeholder = t('plBodyPlaceholder', 'Prompt body, supports {{variable=default}}');
-      bodyTa.value = existing?.body || '';
-
-      const errEl = doc.createElement('div');
-      errEl.className = 'ag-sag-pack-status';
-      errEl.setAttribute('data-tone', 'error');
-      errEl.hidden = true;
-
-      const saveBtn = doc.createElement('button');
-      saveBtn.type = 'button';
-      saveBtn.className = 'ag-sag-chip';
-      saveBtn.setAttribute('aria-pressed', 'true');
-      saveBtn.setAttribute('data-testid', 'ag-sag-pl-edit-save');
-      saveBtn.textContent = t('plSaveBtn', 'Save Snippet');
-      saveBtn.addEventListener('click', () => {
+      const descInp = uiEl('input', 'ag-sag-search-input', '', {
+        type: 'text',
+        'data-testid': 'ag-sag-pl-edit-desc',
+        placeholder: t('plDescPlaceholder', 'Short description (optional)'),
+        value: existing?.description || '',
+      });
+      const tagsInp = uiEl('input', 'ag-sag-search-input', '', {
+        type: 'text',
+        'data-testid': 'ag-sag-pl-edit-tags',
+        placeholder: t('plTagsPlaceholder', 'Tags separated by commas'),
+        value: (existing?.tags || []).join(', '),
+      });
+      const bodyTa = uiEl('textarea', 'ag-sag-pack-textarea', '', {
+        'data-testid': 'ag-sag-pl-edit-body',
+        placeholder: t('plBodyPlaceholder', 'Prompt body, supports {{variable=default}}'),
+        value: existing?.body || '',
+      });
+      const errEl = uiEl('div', 'ag-sag-pack-status', '', { 'data-tone': 'error', hidden: true });
+      const saveBtn = uiBtn('ag-sag-chip', t('plSaveBtn', 'Save Snippet'), {
+        'aria-pressed': 'true',
+        'data-testid': 'ag-sag-pl-edit-save',
+      }, () => {
         const res = saveSnippet({
           id: existing?.id,
           title: titleInp.value,
@@ -990,11 +998,9 @@
       wrap.appendChild(tagsInp);
       wrap.appendChild(bodyTa);
       wrap.appendChild(errEl);
-      const foot = doc.createElement('div');
-      foot.className = 'ag-sag-pl-form-foot';
-      foot.appendChild(saveBtn);
-      wrap.appendChild(foot);
+      wrap.appendChild(uiEl('div', 'ag-sag-pl-form-foot', '', null, [saveBtn]));
       container.appendChild(wrap);
+      try { titleInp?.focus?.(); } catch {}
     }
 
     function renderModal() {
@@ -1006,36 +1012,20 @@
       const hadSearchFocus = doc.activeElement === searchInputEl;
       while (m.firstChild) m.removeChild(m.firstChild);
 
-      // Header
-      const head = doc.createElement('div');
-      head.className = 'ag-sag-pl-head';
-      const title = doc.createElement('strong');
-      title.textContent = t('plPaletteTitle', 'Prompt Library');
-      const headActs = doc.createElement('div');
-      headActs.className = 'ag-sag-pl-head-acts';
+      const head = uiEl('div', 'ag-sag-pl-head');
+      const title = uiEl('strong', '', t('plPaletteTitle', 'Prompt Library'), { id: 'ag-sag-pl-title' });
+      const headActs = uiEl('div', 'ag-sag-pl-head-acts');
 
       if (!editorMode && !activeVarItem) {
-        const newBtn = doc.createElement('button');
-        newBtn.type = 'button';
-        newBtn.className = 'ag-sag-chip';
-        newBtn.setAttribute('data-testid', 'ag-sag-pl-new-btn');
-        newBtn.textContent = t('plNewBtn', '+ New');
-        newBtn.addEventListener('click', () => {
-          editorMode = true;
-          editingSnippetId = null;
-          renderModal();
-        });
-        headActs.appendChild(newBtn);
+        headActs.appendChild(
+          uiBtn('ag-sag-chip', t('plNewBtn', '+ New'), { 'data-testid': 'ag-sag-pl-new-btn' }, () => {
+            editorMode = true;
+            editingSnippetId = null;
+            renderModal();
+          })
+        );
       }
-
-      const closeBtn = doc.createElement('button');
-      closeBtn.type = 'button';
-      closeBtn.className = 'ag-sag-chip';
-      closeBtn.setAttribute('data-testid', 'ag-sag-pl-close');
-      closeBtn.textContent = t('drawerClose', 'Close');
-      closeBtn.addEventListener('click', () => close());
-      headActs.appendChild(closeBtn);
-
+      headActs.appendChild(uiBtn('ag-sag-chip', t('drawerClose', 'Close'), { 'data-testid': 'ag-sag-pl-close' }, () => close()));
       head.appendChild(title);
       head.appendChild(headActs);
       m.appendChild(head);
@@ -1050,67 +1040,87 @@
         return;
       }
 
-      // Search bar
-      const searchWrap = doc.createElement('div');
-      searchWrap.className = 'ag-sag-pl-search';
-      const inp = doc.createElement('input');
-      inp.type = 'search';
-      inp.className = 'ag-sag-search-input';
-      inp.setAttribute('data-testid', 'ag-sag-pl-search');
-      inp.placeholder = t('plSearchPlaceholder', 'Search slash commands, templates, or snippets...');
-      inp.value = queryText;
+      const ph = t('plSearchPlaceholder', 'Search slash commands, templates, or snippets...');
+      const inp = uiEl('input', 'ag-sag-search-input', '', {
+        type: 'search',
+        'data-testid': 'ag-sag-pl-search',
+        role: 'combobox',
+        'aria-autocomplete': 'list',
+        'aria-expanded': 'true',
+        'aria-controls': 'ag-sag-pl-list',
+        placeholder: ph,
+        'aria-label': ph,
+        value: queryText,
+      });
       inp.addEventListener('input', () => {
         queryText = inp.value;
         selectedIndex = 0;
         renderListArea(listHost);
       });
       searchInputEl = inp;
-      searchWrap.appendChild(inp);
-      m.appendChild(searchWrap);
+      m.appendChild(uiEl('div', 'ag-sag-pl-search', '', null, [inp]));
 
-      // Filter chips
-      const tabsRow = doc.createElement('div');
-      tabsRow.className = 'ag-sag-pl-tabs';
-      const tabDefs = [
-        ['all', t('plTabAll', 'All')],
-        ['slash', t('plTabSlash', 'Slash')],
-        ['builtin', t('plTabBuiltin', 'Templates')],
-        ['user', `${t('plTabUser', 'Mine')} (${userSnippets.length})`],
-        ['nov', `agy-NOV (${novTemplates.length + (typeof options.isNovConnected === 'function' && options.isNovConnected() ? NOV_PLAYBOOK_ITEMS.length : 0)})`],
-      ];
-      for (const [fid, flbl] of tabDefs) {
-        const b = doc.createElement('button');
-        b.type = 'button';
-        b.className = 'ag-sag-chip';
-        b.setAttribute('data-ag-sag-pl-tab', fid);
-        b.setAttribute('aria-pressed', String(activeFilter === fid));
-        b.textContent = flbl;
-        b.addEventListener('click', () => {
-          activeFilter = fid;
-          selectedIndex = 0;
-          renderModal();
-        });
-        tabsRow.appendChild(b);
-      }
-      m.appendChild(tabsRow);
+      m.appendChild(
+        uiEl('div', 'ag-sag-pl-tabs', '', null, [
+          ['all', t('plTabAll', 'All')],
+          ['slash', t('plTabSlash', 'Slash')],
+          ['builtin', t('plTabBuiltin', 'Templates')],
+          ['user', `${t('plTabUser', 'Mine')} (${userSnippets.length})`],
+          ['nov', `agy-NOV (${getNovTabCount()})`],
+        ].map(([fid, flbl]) =>
+          uiBtn('ag-sag-chip', flbl, { 'data-ag-sag-pl-tab': fid, 'aria-pressed': String(activeFilter === fid) }, () => {
+            activeFilter = fid;
+            selectedIndex = 0;
+            if (!refreshModalItemsInPlace()) renderModal();
+          })
+        ))
+      );
 
-      const listHost = doc.createElement('div');
-      listHost.className = 'ag-sag-pl-list';
-      listHost.setAttribute('data-testid', 'ag-sag-pl-list');
+      const listHost = uiEl('div', 'ag-sag-pl-list', '', {
+        id: 'ag-sag-pl-list',
+        role: 'listbox',
+        'aria-label': t('plPaletteTitle', 'Prompt Library'),
+        'data-testid': 'ag-sag-pl-list',
+      });
       renderListArea(listHost);
       m.appendChild(listHost);
 
-      const foot = doc.createElement('div');
-      foot.className = 'ag-sag-pl-foot';
-      const hint = doc.createElement('span');
-      hint.className = 'ag-sag-badge-note';
-      hint.textContent = t('plFooterHint', '↑↓ Navigate · Enter Insert (never auto-sends) · Esc Close');
-      foot.appendChild(hint);
-      m.appendChild(foot);
+      m.appendChild(
+        uiEl('div', 'ag-sag-pl-foot', '', null, [
+          uiEl('span', 'ag-sag-badge-note', t('plFooterHint', '↑↓ Navigate · Enter Insert (never auto-sends) · Esc Close')),
+        ])
+      );
 
-      if (hadSearchFocus || !doc.activeElement || doc.activeElement === doc.body) {
+      const activeInModal = Boolean(modalEl && doc?.activeElement && ctxSrc?.ownsNode?.(modalEl, doc.activeElement));
+      if (hadSearchFocus || !activeInModal || !doc.activeElement || doc.activeElement === doc.body) {
         try { inp.focus?.(); } catch {}
       }
+    }
+
+    function setSelectedIndex(nextIdx, listHost) {
+      if (!listHost) return;
+      const rows = Array.from(listHost.children || []).filter((el) => el?.hasAttribute?.('data-ag-sag-pl-item'));
+      if (!rows.length) {
+        selectedIndex = 0;
+        searchInputEl?.removeAttribute?.('aria-activedescendant');
+        return;
+      }
+      const clamped = Math.max(0, Math.min(rows.length - 1, Number(nextIdx) || 0));
+      selectedIndex = clamped;
+      let activeOptId = '';
+      rows.forEach((row, i) => {
+        const isSel = i === clamped;
+        row.setAttribute('data-selected', isSel ? '1' : '0');
+        const mainBtn = row.querySelector?.('.ag-sag-pl-item-main');
+        if (mainBtn) {
+          mainBtn.setAttribute('aria-selected', String(isSel));
+          if (isSel) {
+            activeOptId = mainBtn.id || `ag-sag-pl-opt-${i}`;
+            row.scrollIntoView?.({ block: 'nearest' });
+          }
+        }
+      });
+      if (activeOptId) searchInputEl?.setAttribute?.('aria-activedescendant', activeOptId);
     }
 
     function renderListArea(listHost) {
@@ -1118,11 +1128,8 @@
       while (listHost.firstChild) listHost.removeChild(listHost.firstChild);
       const items = getFilteredItems();
       if (items.length === 0) {
-        const empty = doc.createElement('div');
-        empty.className = 'ag-sag-badge-note';
-        empty.setAttribute('data-testid', 'ag-sag-pl-empty');
-        empty.textContent = t('plEmptyText', 'No matching prompts found');
-        listHost.appendChild(empty);
+        searchInputEl?.removeAttribute?.('aria-activedescendant');
+        listHost.appendChild(uiEl('div', 'ag-sag-badge-note', t('plEmptyText', 'No matching prompts found'), { 'data-testid': 'ag-sag-pl-empty' }));
         return;
       }
       if (selectedIndex >= items.length) selectedIndex = items.length - 1;
@@ -1136,76 +1143,53 @@
       };
 
       items.forEach((item, idx) => {
-        const row = doc.createElement('div');
-        row.className = 'ag-sag-pl-item';
-        row.setAttribute('data-ag-sag-pl-item', item.id);
-        row.setAttribute('data-source', item.source);
-        row.setAttribute('data-selected', idx === selectedIndex ? '1' : '0');
-
-        const mainBtn = doc.createElement('button');
-        mainBtn.type = 'button';
-        mainBtn.className = 'ag-sag-pl-item-main';
-        mainBtn.addEventListener('click', () => applySelectedItem(item));
-
-        const top = doc.createElement('div');
-        top.className = 'ag-sag-pl-item-top';
-        const nm = doc.createElement('span');
-        nm.className = 'ag-sag-pl-item-title';
-        nm.textContent = item.title;
-        const badge = doc.createElement('span');
-        badge.className = 'ag-sag-pl-badge';
-        badge.setAttribute('data-source', item.source);
-        badge.textContent = sourceLabels[item.source] || item.source;
-        top.appendChild(nm);
-        top.appendChild(badge);
-
         const vars = extractVariables(item.body);
-        if (vars.length > 0) {
-          const vBadge = doc.createElement('span');
-          vBadge.className = 'ag-sag-pl-badge';
-          vBadge.textContent = `{{${vars.length}}}`;
-          top.appendChild(vBadge);
-        }
+        const mainBtn = uiBtn('ag-sag-pl-item-main', '', {
+          id: `ag-sag-pl-opt-${idx}`,
+          role: 'option',
+          'aria-selected': String(idx === selectedIndex),
+        }, () => applySelectedItem(item), false, [
+          uiEl('div', 'ag-sag-pl-item-top', '', null, [
+            uiEl('span', 'ag-sag-pl-item-title', item.title),
+            uiEl('span', 'ag-sag-pl-badge', sourceLabels[item.source] || item.source, { 'data-source': item.source }),
+            vars.length > 0 ? uiEl('span', 'ag-sag-pl-badge', `{{${vars.length}}}`) : null,
+          ]),
+          uiEl('div', 'ag-sag-pl-item-desc', item.description || item.body.slice(0, 100)),
+        ]);
 
-        const desc = doc.createElement('div');
-        desc.className = 'ag-sag-pl-item-desc';
-        desc.textContent = item.description || item.body.slice(0, 100);
+        const acts = item.source === 'user'
+          ? uiEl('div', 'ag-sag-pl-item-acts', '', null, [
+              uiBtn('ag-sag-chip', t('plEditBtn', 'Edit'), {
+                'data-ag-sag-pl-edit': item.id,
+                'aria-label': `${t('plEditBtn', 'Edit')} ${item.title}`,
+              }, () => {
+                editorMode = true;
+                editingSnippetId = item.id;
+                renderModal();
+              }, 1),
+              uiBtn('ag-sag-chip', t('plDeleteBtn', 'Delete'), {
+                'data-risk': 'high',
+                'data-ag-sag-pl-del': item.id,
+                'aria-label': `${t('plDeleteBtn', 'Delete')} ${item.title}`,
+              }, () => {
+                if (!deleteSnippet(item.id)) {
+                  showCtxToast(t('plPersistErr', 'Failed to save locally (storage unavailable or full)'));
+                }
+              }, 1),
+            ])
+          : null;
 
-        mainBtn.appendChild(top);
-        mainBtn.appendChild(desc);
-        row.appendChild(mainBtn);
-
-        if (item.source === 'user') {
-          const acts = doc.createElement('div');
-          acts.className = 'ag-sag-pl-item-acts';
-          const editBtn = doc.createElement('button');
-          editBtn.type = 'button';
-          editBtn.className = 'ag-sag-chip';
-          editBtn.setAttribute('data-ag-sag-pl-edit', item.id);
-          editBtn.textContent = t('plEditBtn', 'Edit');
-          editBtn.addEventListener('click', (ev) => {
-            ev?.stopPropagation?.();
-            editorMode = true;
-            editingSnippetId = item.id;
-            renderModal();
-          });
-          const delBtn = doc.createElement('button');
-          delBtn.type = 'button';
-          delBtn.className = 'ag-sag-chip';
-          delBtn.setAttribute('data-risk', 'high');
-          delBtn.setAttribute('data-ag-sag-pl-del', item.id);
-          delBtn.textContent = t('plDeleteBtn', 'Delete');
-          delBtn.addEventListener('click', (ev) => {
-            ev?.stopPropagation?.();
-            deleteSnippet(item.id);
-          });
-          acts.appendChild(editBtn);
-          acts.appendChild(delBtn);
-          row.appendChild(acts);
-        }
-
+        const row = uiEl('div', 'ag-sag-pl-item', '', {
+          role: 'presentation',
+          'data-ag-sag-pl-item': item.id,
+          'data-source': item.source,
+          'data-selected': idx === selectedIndex ? '1' : '0',
+        }, [mainBtn, acts]);
         listHost.appendChild(row);
       });
+      if (items.length > 0) {
+        searchInputEl?.setAttribute?.('aria-activedescendant', `ag-sag-pl-opt-${selectedIndex}`);
+      }
     }
 
     let selectionContext = '';
@@ -1261,9 +1245,15 @@
       return insertIntoComposer(cmdText, 'replace');
     }
 
-    function removeContextMenu() {
+    function removeContextMenu({ restoreFocus = false } = {}) {
+      const hadFocus = Boolean(restoreFocus && ctxMenuEl && ctxSrc.ownsNode(ctxMenuEl, doc?.activeElement));
       safeRemove(ctxMenuEl);
       ctxMenuEl = null;
+      const ret = ctxMenuReturnFocus;
+      ctxMenuReturnFocus = null;
+      if (hadFocus && ret?.isConnected) {
+        try { ret.focus?.(); } catch {}
+      }
     }
 
     function hasPrismContextMenu() {
@@ -1333,14 +1323,21 @@
       }
       ensureStyle();
       removeSelectionPill();
+      doc.querySelectorAll?.('[data-testid="ag-sag-sel-pill"]')?.forEach?.((n) => safeRemove(n));
       const pill = coexist?.markOwnedNoTranslate
         ? coexist.markOwnedNoTranslate(doc.createElement('div'))
         : doc.createElement('div');
       pill.className = 'ag-sag-sel-pill';
       pill.setAttribute('data-testid', 'ag-sag-sel-pill');
       if (pill.style) {
-        if (clientX > 0) pill.style.left = `${Math.max(12, clientX)}px`;
-        if (clientY > 0) pill.style.top = `${Math.max(12, clientY - 36)}px`;
+        const vw = Number(win?.innerWidth) || 1200;
+        const vh = Number(win?.innerHeight) || 800;
+        const hasOmni = Boolean(doc.querySelector?.('[data-testid="ag-sag-omni-pill"]'));
+        if (clientX > 0) pill.style.left = `${Math.max(12, Math.min(vw - 240, Math.round(clientX)))}px`;
+        if (clientY > 0) {
+          const offsetY = hasOmni ? clientY + 14 : clientY - 36;
+          pill.style.top = `${Math.max(12, Math.min(vh - 96, Math.round(offsetY)))}px`;
+        }
       }
 
       const quoteBtn = doc.createElement('button');
@@ -1380,6 +1377,7 @@
       if (!selection && !filePath && !allowQuickSlash) return false;
       ensureStyle();
       removeContextMenu();
+      ctxMenuReturnFocus = doc.activeElement || null;
       const owner = ctxSrc.conversationOwner(doc, win, getScope());
 
       const menu = coexist?.markOwnedNoTranslate
@@ -1486,6 +1484,8 @@
 
       safeAppend(doc.body, menu);
       ctxMenuEl = menu;
+      const firstItem = menu.querySelector?.('.ag-sag-ctx-item');
+      try { firstItem?.focus?.(); } catch {}
       return true;
     }
 
@@ -1508,15 +1508,25 @@
       return true;
     }
 
+    function getFocusableInModal() {
+      if (!modalEl || typeof modalEl.querySelectorAll !== 'function') return [];
+      const nodes = Array.from(modalEl.querySelectorAll('button, input, textarea, select, [tabindex]') || []);
+      return nodes.filter((n) => !n.disabled && !n.hidden && n.getAttribute?.('tabindex') !== '-1');
+    }
+
     function close() {
+      const shouldRestore = Boolean(returnFocus?.isConnected && (!backdropEl || !doc?.activeElement || ctxSrc.ownsNode(backdropEl, doc.activeElement)));
+      const focusTarget = returnFocus;
       modalOpen = false;
       modalOwner = null;
       activeVarItem = null;
       editorMode = false;
       editingSnippetId = null;
       selectionContext = '';
+      if (shouldRestore) {
+        try { focusTarget.focus?.(); } catch {}
+      }
       if (backdropEl) backdropEl.hidden = true;
-      if (returnFocus?.isConnected && ctxSrc.ownsNode(backdropEl, doc.activeElement)) returnFocus.focus?.();
       returnFocus = null;
     }
 
@@ -1526,7 +1536,7 @@
     }
 
     function onKeyDown(ev) {
-      if (destroyed || !enabled || ev?.isComposing) return;
+      if (destroyed || !enabled || ev?.defaultPrevented || ev?.isComposing || ev?.keyCode === 229) return;
       const key = String(ev?.key || '');
       const code = String(ev?.code || '');
       const isPaletteChord =
@@ -1540,7 +1550,35 @@
         return;
       }
 
-      if (!modalOpen) return;
+      if (!modalOpen) {
+        if (ctxMenuEl && ctxMenuEl.isConnected !== false) {
+          if (key === 'Escape') {
+            ev.preventDefault?.();
+            ev.stopPropagation?.();
+            removeContextMenu({ restoreFocus: true });
+            return;
+          }
+          if ((key === 'ArrowDown' || key === 'ArrowUp' || key === 'Home' || key === 'End') && ctxSrc.ownsNode(ctxMenuEl, ev?.target)) {
+            const items = Array.from(ctxMenuEl.querySelectorAll?.('.ag-sag-ctx-item') || []).filter((b) => !b.disabled);
+            if (items.length > 0) {
+              ev.preventDefault?.();
+              ev.stopPropagation?.();
+              const cur = items.indexOf(doc.activeElement);
+              let next = 0;
+              if (key === 'End') next = items.length - 1;
+              else if (key === 'ArrowDown') next = cur >= 0 ? (cur + 1) % items.length : 0;
+              else if (key === 'ArrowUp') next = cur >= 0 ? (cur - 1 + items.length) % items.length : items.length - 1;
+              try { items[next]?.focus?.(); } catch {}
+              return;
+            }
+          }
+        }
+        // Unfocused selection pill hides gently on Escape without blocking host Esc behavior
+        if (key === 'Escape' && selPillEl && selPillEl.isConnected !== false) {
+          removeSelectionPill();
+        }
+        return;
+      }
 
       if (key === 'Escape') {
         ev.preventDefault?.();
@@ -1548,42 +1586,65 @@
         if (activeVarItem) {
           activeVarItem = null;
           renderModal();
+          try { searchInputEl?.focus?.(); } catch {}
         } else if (editorMode) {
           editorMode = false;
           editingSnippetId = null;
           renderModal();
+          try { searchInputEl?.focus?.(); } catch {}
         } else {
           close();
         }
         return;
       }
 
+      if (key === 'Tab') {
+        const focusables = getFocusableInModal();
+        if (focusables.length > 0) {
+          const curIdx = focusables.indexOf(doc.activeElement);
+          const nextIdx = ev?.shiftKey
+            ? (curIdx <= 0 ? focusables.length - 1 : curIdx - 1)
+            : (curIdx < 0 || curIdx >= focusables.length - 1 ? 0 : curIdx + 1);
+          ev.preventDefault?.();
+          ev.stopPropagation?.();
+          try { focusables[nextIdx]?.focus?.(); } catch {}
+        }
+        return;
+      }
+
       if (activeVarItem || editorMode) return;
 
+      const evtTarget = ev?.target;
+      const inModal = !evtTarget || evtTarget === doc.body || evtTarget === doc.documentElement || ctxSrc.ownsNode(backdropEl, evtTarget);
+      if (!inModal) return;
+
       const items = getFilteredItems();
+      const host = modalEl?.querySelector?.('[data-testid="ag-sag-pl-list"]');
       if (key === 'ArrowDown' && items.length > 0) {
         ev.preventDefault?.();
-        selectedIndex = (selectedIndex + 1) % items.length;
-        const host = modalEl?.querySelector?.('[data-testid="ag-sag-pl-list"]');
-        renderListArea(host);
+        setSelectedIndex((selectedIndex + 1) % items.length, host);
       } else if (key === 'ArrowUp' && items.length > 0) {
         ev.preventDefault?.();
-        selectedIndex = (selectedIndex - 1 + items.length) % items.length;
-        const host = modalEl?.querySelector?.('[data-testid="ag-sag-pl-list"]');
-        renderListArea(host);
-      } else if (key === 'Enter' && items.length > 0 && (!isEditableTarget(ev?.target) || ev?.target === searchInputEl)) {
-        if (ev?.isComposing || ev?.keyCode === 229) return;
+        setSelectedIndex((selectedIndex - 1 + items.length) % items.length, host);
+      } else if ((key === 'Home' || key === 'End') && items.length > 0 && (!checkEditable(evtTarget) || ev?.ctrlKey || ev?.metaKey)) {
         ev.preventDefault?.();
-        applySelectedItem(items[selectedIndex]);
+        setSelectedIndex(key === 'Home' ? 0 : items.length - 1, host);
+      } else if (key === 'Enter' && items.length > 0) {
+        const allowEnterInsert =
+          evtTarget === searchInputEl ||
+          evtTarget === modalEl ||
+          evtTarget === host ||
+          evtTarget === backdropEl ||
+          evtTarget === doc.body ||
+          !evtTarget;
+        if (allowEnterInsert) {
+          ev.preventDefault?.();
+          applySelectedItem(items[selectedIndex]);
+        }
       }
     }
 
-    function isOwnedMutationNode(node) {
-      if (!node || node.nodeType !== 1) return false;
-      if (node.getAttribute?.('data-ag-sg-owned') === '1' || node.getAttribute?.('data-ag-sag-owned') === '1') return true;
-      if (node.closest?.('[data-ag-sg-owned="1"], [data-ag-sag-owned="1"]')) return true;
-      return false;
-    }
+    const isOwnedMutationNode = (node) => Boolean(coexist?.isOwnedNode?.(node));
 
     function scheduleEnsureTrigger() {
       if (observerTimer || destroyed || !enabled) return;
@@ -1603,8 +1664,10 @@
 
       const onInputTrigger = (ev) => {
         if (destroyed || !enabled || modalOpen) return;
+        if (ev?.isComposing || ev?.inputType === 'insertCompositionText') return;
+        if (lastCompositionEndAt > 0 && Date.now() - lastCompositionEndAt < 180) return;
         const target = ev?.target;
-        if (!target || !isEditableTarget(target) || isOwnedMutationNode(target)) return;
+        if (!target || !checkEditable(target) || isOwnedMutationNode(target) || coexist?.isComposing?.(target)) return;
         const ed = ctxSrc?.findComposerEditor ? ctxSrc.findComposerEditor(doc, getScope()) : null;
         if (ed && target !== ed && !ed.contains?.(target)) return;
         const val = String(ctxSrc?.readComposerDraft ? ctxSrc.readComposerDraft(doc, getScope()) : target.value || '').trim();
@@ -1667,6 +1730,7 @@
         doc.addEventListener?.(evName, fn, cap);
         extraListenersOff.push(() => doc.removeEventListener?.(evName, fn, cap));
       };
+      addDocL('compositionend', () => { lastCompositionEndAt = Date.now(); }, true);
       addDocL('input', onInputTrigger, true);
       addDocL('mouseup', onMouseUp, false);
       addDocL('click', onDocClick, true);
@@ -1810,8 +1874,7 @@
       detachListeners();
       removeTrigger();
       removeModalShell();
-      safeRemove(createdStyleEl);
-      createdStyleEl = null;
+      coexist?.releaseCoreStyle?.(styleState);
       activePaneEl = null;
     }
 

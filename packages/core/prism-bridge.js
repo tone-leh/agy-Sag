@@ -179,11 +179,55 @@
     const win = options.win || globalRoot;
     const doc = options.doc || win?.document || null;
     const coexist = options.coexist || resolveDep('__agSgCoexist', './coexist.js');
+    const uiEl = (tag, cls, txt, attrs, chOrOwned = true) => {
+      if (coexist?.el) return coexist.el(doc, tag, cls, txt, attrs, chOrOwned);
+      const isKids = Array.isArray(chOrOwned);
+      const n = doc.createElement(tag || 'div');
+      if ((isKids || chOrOwned !== false) && coexist?.markOwnedNoTranslate) coexist.markOwnedNoTranslate(n);
+      if (cls) n.className = cls;
+      if (txt != null && txt !== '') n.textContent = String(txt);
+      if (attrs && typeof attrs === 'object') {
+        for (const k of Object.keys(attrs)) {
+          const v = attrs[k];
+          if (v == null || v === false) continue;
+          if (k === 'title') n.title = String(v);
+          else if (k === 'value') n.value = String(v);
+          else if (k === 'type') n.type = String(v);
+          else if (k === 'disabled' || k === 'hidden' || k === 'selected') n[k] = true;
+          else if (k === 'placeholder') n.placeholder = String(v);
+          n.setAttribute?.(k, v === true ? '' : String(v));
+        }
+      }
+      if (isKids && typeof n.appendChild === 'function') {
+        for (let i = 0; i < chOrOwned.length; i += 1) if (chOrOwned[i]) n.appendChild(chOrOwned[i]);
+      }
+      return n;
+    };
+    const uiBtn = (cls, txt, attrs, onClick, stop = false, chOrOwned = true) => {
+      if (coexist?.btn) return coexist.btn(doc, cls, txt, attrs, onClick, stop, chOrOwned);
+      const n = uiEl('button', cls, txt, attrs, chOrOwned);
+      if (!attrs || attrs.type === undefined) n.type = 'button';
+      if (typeof onClick === 'function') {
+        n.addEventListener?.('click', (ev) => {
+          if (stop) {
+            ev?.preventDefault?.();
+            ev?.stopPropagation?.();
+          }
+          return onClick(ev);
+        });
+      }
+      return n;
+    };
     const i18n = options.i18n || resolveDep('__agSgI18n', './i18n.js');
     const styles = options.styles || resolveDep('__agSgStyles', './styles.js');
     const novSynergyMod = options.novSynergyMod || resolveDep('__agSagNovSynergy', './nov-synergy.js');
     const novSynergy = options.novSynergy || null;
-    const uiStorage = options.storage || win?.localStorage || null;
+    const uiStorage =
+      options.storage ||
+      (typeof coexist?.getSafeStorage === 'function'
+        ? coexist.getSafeStorage(null, win)
+        : (() => { try { return win?.localStorage || null; } catch { return null; } })()) ||
+      null;
 
     const SUBTAB_STORAGE_KEY = 'agSag.ui.activeSubTab.v1';
     const EXPANDED_STORAGE_KEY = 'agSag.ui.panelExpanded.v1';
@@ -213,10 +257,15 @@
     let shortcutSheetEl = null;
     let shortcutSheetOpen = false;
     let settingsNavEl = null;
-    let createdStyleEl = null;
+    const styleState = {};
+    let drawerReturnFocus = null;
+    let shortcutReturnFocus = null;
+    let deferredHubRefresh = false;
     let domObserver = null;
     let domBusUnsub = null;
     let domDebounceTimer = null;
+    let flashTimer = null;
+    let flashTargetEl = null;
     let htmlObserver = null;
     let htmlBusUnsub = null;
     let htmlRaf = 0;
@@ -256,6 +305,7 @@
       customPackStatusTone: 'info',
       customCssDraftText: null,
       customCssStatusText: '',
+      customCssStatusTone: 'info',
       customPatternsDraftText: null,
       customPatternsStatusText: '',
       cfgImportDraftText: '',
@@ -342,18 +392,19 @@
     };
 
     function ensureStyle() {
-      if (!doc || !styles) return;
-      const existing = doc.getElementById?.(styles.STYLE_ID);
-      if (existing) {
-        if (existing.textContent !== styles.CORE_CSS) existing.textContent = styles.CORE_CSS;
+      if (typeof coexist?.ensureCoreStyle === 'function') {
+        coexist.ensureCoreStyle(doc, styles, styleState);
         return;
       }
+      if (!doc || !styles) return;
+      const existing = doc.getElementById?.(styles.STYLE_ID);
+      if (existing) return;
       const el = doc.createElement('style');
       el.id = styles.STYLE_ID;
       el.textContent = styles.CORE_CSS;
       coexist.markOwnedNoTranslate(el);
       (doc.head || doc.documentElement || doc.body)?.appendChild?.(el);
-      createdStyleEl = el;
+      styleState.createdStyleEl = el;
     }
 
     function createHexBadgeSvg(letter, size = 15, testId = '') {
@@ -387,9 +438,100 @@
 
     function refreshAllViews() {
       if (destroyed) return;
+      const activeComposing = Boolean(imeComposing || (doc?.activeElement && coexist?.isComposing?.(doc.activeElement)));
+      if (activeComposing && (isUserEditingInside(mountedEl) || isUserEditingInside(drawerBodyEl))) {
+        deferredHubRefresh = true;
+        return;
+      }
+      deferredHubRefresh = false;
       renderIntoSettings();
       if (drawerOpen && drawerBodyEl) {
         renderHub(drawerBodyEl, { inPrism: false, inDrawer: true });
+      }
+    }
+
+    const STABLE_FOCUS_ATTRS = [
+      'data-testid',
+      'data-ag-sag-subtab',
+      'data-ag-sag-preset',
+      'data-ag-sag-theme',
+      'data-ag-sag-look',
+      'data-ag-sag-accent',
+      'data-ag-sag-theme-surface',
+      'data-ag-sag-theme-corners',
+      'data-ag-sag-theme-density',
+      'data-ag-sag-theme-code-font',
+      'data-ag-sag-theme-chat-font',
+      'data-ag-sag-theme-glow',
+      'data-ag-sag-theme-policy',
+      'data-ag-sag-mod',
+      'data-ag-sag-th',
+      'data-ag-sag-mode',
+      'data-ag-sag-stall',
+      'data-ag-sag-notify',
+      'data-ag-sag-audio-mode',
+      'data-ag-sag-aa-mode',
+      'data-ag-sag-aa-policy',
+      'data-ag-sag-aa-dryrun',
+      'data-ag-sag-aa-pause',
+      'data-ag-sag-rnav-lines',
+      'data-ag-sag-thought-engine',
+      'data-ag-sag-thought-trigger',
+      'data-ag-sag-thought-view',
+      'data-ag-sag-thought-style',
+      'data-ag-sag-i18n-policy',
+      'data-ag-sag-theme-ligatures',
+      'data-ag-sag-theme-stream-fade',
+      'data-ag-sag-theme-smooth-caret',
+      'data-ag-sag-theme-cjk',
+      'data-ag-sag-reduce-motion',
+      'data-ag-sag-goto',
+      'data-ag-nov-preset',
+      'data-ag-nov-mod',
+    ];
+    const PRESENCE_FOCUS_ATTRS = ['data-ag-sag-theme-autopair'];
+
+    function captureSectionFocus(section) {
+      if (!section || !doc?.activeElement || !isNodeInside(section, doc.activeElement)) return null;
+      const act = doc.activeElement;
+      for (const attr of STABLE_FOCUS_ATTRS) {
+        const val = act.getAttribute?.(attr);
+        if (val) {
+          return {
+            selector: `[${attr}="${String(val).replace(/"/g, '\\"')}"]`,
+            selStart: typeof act.selectionStart === 'number' ? act.selectionStart : null,
+            selEnd: typeof act.selectionEnd === 'number' ? act.selectionEnd : null,
+          };
+        }
+      }
+      for (const attr of PRESENCE_FOCUS_ATTRS) {
+        if (act.hasAttribute?.(attr)) {
+          return { selector: `[${attr}]`, selStart: null, selEnd: null };
+        }
+      }
+      const settingKey = act.closest?.('[data-ag-sag-setting]')?.getAttribute?.('data-ag-sag-setting');
+      if (settingKey) {
+        return {
+          selector: `[data-ag-sag-setting="${String(settingKey).replace(/"/g, '\\"')}"] ${String(act.tagName || 'button').toLowerCase()}`,
+          selStart: typeof act.selectionStart === 'number' ? act.selectionStart : null,
+          selEnd: typeof act.selectionEnd === 'number' ? act.selectionEnd : null,
+        };
+      }
+      return null;
+    }
+
+    function restoreSectionFocus(section, cap) {
+      if (!section || !cap?.selector) return false;
+      const target = section.querySelector?.(cap.selector) || null;
+      if (!target) return false;
+      try {
+        target.focus?.();
+        if (typeof cap.selStart === 'number' && typeof target.setSelectionRange === 'function') {
+          target.setSelectionRange(cap.selStart, typeof cap.selEnd === 'number' ? cap.selEnd : cap.selStart);
+        }
+        return true;
+      } catch {
+        return false;
       }
     }
 
@@ -416,65 +558,38 @@
         return '';
       };
 
-      const mkChip = ({ label, active, attr, val, risk, title, testId, disabled, onClick }) => {
-        const b = doc.createElement('button');
-        b.type = 'button';
-        b.className = 'ag-sag-chip';
-        b.textContent = label;
-        if (title) b.title = title;
-        if (testId) b.setAttribute('data-testid', testId);
-        b.setAttribute('aria-pressed', String(Boolean(active)));
-        if (attr && val !== undefined) b.setAttribute(attr, String(val));
-        if (risk) b.setAttribute('data-risk', risk);
-        if (disabled) b.disabled = true;
-        b.addEventListener('click', (ev) => {
-          ev?.preventDefault?.();
-          ev?.stopPropagation?.();
-          onClick();
-        });
-        return b;
-      };
+      const mkChip = ({ label, active, attr, val, risk, title, testId, disabled, onClick }) =>
+        uiBtn('ag-sag-chip', label, {
+          title: title || false,
+          'data-testid': testId || false,
+          'aria-pressed': String(Boolean(active)),
+          ...(attr && val !== undefined ? { [attr]: String(val) } : {}),
+          'data-risk': risk || false,
+          disabled: Boolean(disabled),
+        }, onClick, 1);
 
-      const mkSwitch = ({ checked, attr, val, risk, title, testId, onClick }) => {
-        const sw = doc.createElement('button');
-        sw.type = 'button';
-        sw.className = 'ag-sag-switch';
-        sw.setAttribute('role', 'switch');
-        sw.setAttribute('aria-checked', String(Boolean(checked)));
-        if (title) {
-          sw.title = title;
-          sw.setAttribute('aria-label', title);
-        }
-        if (testId) sw.setAttribute('data-testid', testId);
-        if (attr && val !== undefined) sw.setAttribute(attr, String(val));
-        if (risk) sw.setAttribute('data-risk', risk);
-        sw.addEventListener('click', (ev) => {
-          ev?.preventDefault?.();
-          ev?.stopPropagation?.();
-          onClick();
-        });
-        return sw;
-      };
+      const mkSwitch = ({ checked, attr, val, risk, title, testId, onClick }) =>
+        uiBtn('ag-sag-switch', '', {
+          role: 'switch',
+          'aria-checked': String(Boolean(checked)),
+          title: title || false,
+          'aria-label': title || false,
+          'data-testid': testId || false,
+          ...(attr && val !== undefined ? { [attr]: String(val) } : {}),
+          'data-risk': risk || false,
+        }, onClick, 1);
 
-      const mkSuiteRow = (labelText, descText, rightEl, opts = {}) => {
-        const r = doc.createElement('div');
-        r.className = opts.stacked ? 'ag-sag-suite-row ag-sag-suite-row-stack' : 'ag-sag-suite-row';
-        if (opts.searchExtra) r.setAttribute('data-ag-sag-setting', opts.searchExtra.split(' ')[0]);
-        if (opts.testId) r.setAttribute('data-testid', opts.testId);
-        const left = doc.createElement('div');
-        left.className = 'ag-sag-suite-label';
-        const st = doc.createElement('strong');
-        st.textContent = labelText;
-        left.appendChild(st);
-        if (descText) {
-          const sp = doc.createElement('span');
-          sp.textContent = descText;
-          left.appendChild(sp);
-        }
-        r.appendChild(left);
-        if (rightEl) r.appendChild(rightEl);
-        return r;
-      };
+      const mkSuiteRow = (labelText, descText, rightEl, opts = {}) =>
+        uiEl('div', opts.stacked ? 'ag-sag-suite-row ag-sag-suite-row-stack' : 'ag-sag-suite-row', '', {
+          'data-ag-sag-setting': opts.searchExtra ? opts.searchExtra.split(' ')[0] : false,
+          'data-testid': opts.testId || false,
+        }, [
+          uiEl('div', 'ag-sag-suite-label', '', null, [
+            uiEl('strong', '', labelText),
+            descText ? uiEl('span', '', descText) : null,
+          ]),
+          rightEl,
+        ]);
 
       return {
         doc,
@@ -495,6 +610,8 @@
         novSynergyMod,
         t,
         activeSagPreset: detectActiveSagPreset(),
+        el: uiEl,
+        btn: uiBtn,
         mkChip,
         mkSwitch,
         mkSuiteRow,
@@ -505,18 +622,13 @@
         formatStorageBytes,
         gotoTab: (tabId, key) => showSetting(tabId, key, section),
         fold: (id, label) => {
-          const details = doc.createElement('details');
-          details.className = 'ag-sag-details';
-          details.setAttribute('data-ag-sag-setting', id);
+          const details = uiEl('details', 'ag-sag-details', '', { 'data-ag-sag-setting': id }, [uiEl('summary', '', label)]);
           details.open = openDetails.has(id);
           details.addEventListener('toggle', () => {
             if (details.isConnected === false) return;
             if (details.open) openDetails.add(id);
             else openDetails.delete(id);
           });
-          const summary = doc.createElement('summary');
-          summary.textContent = label;
-          details.appendChild(summary);
           return details;
         },
         getConfig,
@@ -547,112 +659,145 @@
       writeUiState(SUBTAB_STORAGE_KEY, activeSubTab);
       refreshAllViews();
       if (!key) return;
-      const row = rootHost?.querySelector?.(`[data-ag-sag-setting="${key}"]`);
-      for (let node = row; node && node !== rootHost; node = node.parentElement) {
-        if (node.tagName === 'DETAILS') {
+      const targetHost =
+        (rootHost && rootHost.isConnected !== false ? rootHost : null) ||
+        (drawerOpen ? drawerBodyEl : null) ||
+        mountedEl ||
+        doc;
+      const row =
+        targetHost?.querySelector?.(`[data-ag-sag-setting="${key}"]`) ||
+        targetHost?.querySelector?.(`[data-testid="ag-sag-${key}"]`) ||
+        null;
+      if (!row) return;
+      for (let node = row; node && node !== targetHost; node = node.parentElement) {
+        if (String(node.tagName || '').toUpperCase() === 'DETAILS') {
           node.open = true;
-          if (node.getAttribute('data-ag-sag-setting')) openDetails.add(node.getAttribute('data-ag-sag-setting'));
+          const dKey = node.getAttribute?.('data-ag-sag-setting');
+          if (dKey) openDetails.add(dKey);
+          if (node.getAttribute?.('data-testid') === 'ag-sag-adv-pl') uiState.plDetailsOpen = true;
         }
       }
-      const control = (key === 'nov' ? row?.querySelector?.('summary') : (row?.querySelector?.('textarea, select, input, button') || row?.querySelector?.('summary'))) || row;
-      control?.setAttribute?.('tabindex', '0');
-      control?.scrollIntoView?.({ block: 'nearest' });
-      control?.focus?.();
+      if (flashTargetEl && flashTargetEl !== row) {
+        try { flashTargetEl.removeAttribute?.('data-ag-sag-flash'); } catch {}
+      }
+      if (flashTimer) {
+        clearTimeout(flashTimer);
+        flashTimer = null;
+      }
+      flashTargetEl = row;
+      try {
+        row.setAttribute?.('data-ag-sag-flash', '1');
+        flashTimer = setTimeout(() => {
+          flashTimer = null;
+          try { row.removeAttribute?.('data-ag-sag-flash'); } catch {}
+          if (flashTargetEl === row) flashTargetEl = null;
+        }, 1500);
+        flashTimer?.unref?.();
+      } catch {}
+      const candidates =
+        key === 'nov'
+          ? [row.querySelector?.('summary')]
+          : Array.from(row.querySelectorAll?.('textarea, select, input, button') || []).filter(
+              (el) => el && !el.disabled && el.getAttribute?.('type') !== 'file' && isVisibleOverlayNode(el)
+            );
+      const control = candidates[0] || row.querySelector?.('summary') || row;
+      if (!control.hasAttribute?.('tabindex') && !/^(BUTTON|INPUT|SELECT|TEXTAREA|SUMMARY|A)$/i.test(String(control.tagName || ''))) {
+        control.setAttribute?.('tabindex', '-1');
+      }
+      control.scrollIntoView?.({ block: 'nearest' });
+      control.focus?.();
     }
 
     function renderHeader(suite, ctx) {
-      const head = doc.createElement('button');
-      head.type = 'button';
-      head.className = 'ag-sag-fold-head';
-      head.setAttribute('data-testid', 'ag-sag-fold-head');
-      head.setAttribute('aria-expanded', String(panelExpanded));
-      head.appendChild(createHexBadgeSvg('S', 15, 'ag-sag-hex-logo'));
-      const title = doc.createElement('span');
-      title.textContent = ctx.t('drawerTitle', 'agy-Sag settings');
-      head.appendChild(title);
-      head.addEventListener('click', () => {
+      const head = uiBtn('ag-sag-fold-head', '', {
+        'data-testid': 'ag-sag-fold-head',
+        'aria-expanded': String(panelExpanded),
+      }, () => {
         const root = suite.parentElement;
         panelExpanded = !panelExpanded;
         writeUiState(EXPANDED_STORAGE_KEY, panelExpanded ? '1' : '0');
         refreshAllViews();
         root?.querySelector?.('[data-testid="ag-sag-fold-head"]')?.focus?.();
-      });
+      }, false, [
+        createHexBadgeSvg('S', 15, 'ag-sag-hex-logo'),
+        uiEl('span', '', ctx.t('drawerTitle', 'agy-Sag settings')),
+      ]);
       suite.appendChild(head);
     }
 
     function renderPresetRow(foldBody, ctx) {
       if (typeof options.onApplyPreset !== 'function') return;
       const { t, activeSagPreset, mkChip } = ctx;
-      const topDeck = doc.createElement('div');
-      topDeck.className = 'ag-sag-topdeck';
-      topDeck.setAttribute('data-testid', 'ag-sag-topdeck');
-      const tdLeft = doc.createElement('div');
-      tdLeft.className = 'ag-sag-suite-label';
-      const tdTitle = doc.createElement('strong');
-      tdTitle.textContent = t('presetLabel', 'Presets');
-      tdLeft.appendChild(tdTitle);
-
-      const pGrid = doc.createElement('div');
-      pGrid.className = 'ag-sag-ext-grid';
-      for (const [pId, pLbl] of [
-        ['essential', t('presetEssential', 'Essential')],
-        ['i18n-only', t('presetI18nOnly', 'i18n Only')],
-        ['power', t('presetPower', 'Power')],
-        ['full-auto', t('presetFullAuto', 'Full Auto')],
-      ]) {
-        pGrid.appendChild(
-          mkChip({
-            label: pLbl,
-            active: activeSagPreset === pId,
-            attr: 'data-ag-sag-preset',
-            val: pId,
-            onClick: () => options.onApplyPreset(pId),
-          })
-        );
-      }
-      if (!activeSagPreset) {
-        const customTag = doc.createElement('span');
-        customTag.className = 'ag-sag-meta-pill';
-        customTag.setAttribute('data-testid', 'ag-sag-preset-custom');
-        customTag.textContent = t('presetCustomTag', 'Custom');
-        pGrid.appendChild(customTag);
-      }
-      topDeck.appendChild(tdLeft);
-      topDeck.appendChild(pGrid);
-      foldBody.appendChild(topDeck);
+      foldBody.appendChild(
+        uiEl('div', 'ag-sag-topdeck', '', { 'data-testid': 'ag-sag-topdeck' }, [
+          uiEl('div', 'ag-sag-suite-label', '', null, [uiEl('strong', '', t('presetLabel', 'Presets'))]),
+          uiEl('div', 'ag-sag-ext-grid', '', null, [
+            ...[['essential', 'presetEssential', 'Essential'], ['i18n-only', 'presetI18nOnly', 'i18n Only'], ['power', 'presetPower', 'Power'], ['full-auto', 'presetFullAuto', 'Full Auto']]
+              .map(([pId, pKey, fb]) => mkChip({
+                label: t(pKey, fb),
+                active: activeSagPreset === pId,
+                attr: 'data-ag-sag-preset',
+                val: pId,
+                onClick: () => options.onApplyPreset(pId),
+              })),
+            !activeSagPreset ? uiEl('span', 'ag-sag-meta-pill', t('presetCustomTag', 'Custom'), { 'data-testid': 'ag-sag-preset-custom' }) : null,
+          ]),
+        ])
+      );
     }
 
     function renderTabBar(foldBody, ctx, rootHost) {
-      const { t } = ctx;
+      const { t, inDrawer } = ctx;
+      const idPrefix = inDrawer ? 'ag-sag-d' : 'ag-sag-p';
       const subtabs = doc.createElement('div');
       subtabs.className = 'ag-sag-subtabs';
       subtabs.setAttribute('data-testid', 'ag-sag-subtabs');
       subtabs.setAttribute('role', 'tablist');
 
-      for (const [tabId, key] of [
+      const tabSpecs = [
         ['overview', 'tabOverview'], ['ui', 'tabUi'], ['conversation', 'tabConversation'],
         ['guard', 'tabGuard'], ['advanced', 'tabAdvanced'],
-      ]) {
+      ];
+      const switchTab = (tabId, refocus) => {
+        activeSubTab = tabId;
+        searchQuery = '';
+        writeUiState(SUBTAB_STORAGE_KEY, tabId);
+        refreshAllViews();
+        if (refocus) {
+          rootHost?.querySelector?.(`[data-ag-sag-subtab="${tabId}"]`)?.focus?.();
+        }
+      };
+
+      for (let idx = 0; idx < tabSpecs.length; idx += 1) {
+        const [tabId, key] = tabSpecs[idx];
         const tabLabel = t(key);
         const tb = doc.createElement('button');
         tb.type = 'button';
+        tb.id = `${idPrefix}-tab-${tabId}`;
         tb.className = 'ag-sag-subtab';
         tb.setAttribute('role', 'tab');
         tb.setAttribute('data-ag-sag-subtab', tabId);
+        tb.setAttribute('aria-controls', `${idPrefix}-panel-${tabId}`);
         tb.setAttribute('aria-pressed', String(activeSubTab === tabId));
         tb.setAttribute('aria-selected', String(activeSubTab === tabId));
+        tb.setAttribute('tabindex', activeSubTab === tabId ? '0' : '-1');
         tb.textContent = tabLabel;
         tb.addEventListener('click', (ev) => {
           ev?.preventDefault?.();
           ev?.stopPropagation?.();
-          const wasFocused = doc.activeElement === tb;
-          activeSubTab = tabId;
-          searchQuery = '';
-          writeUiState(SUBTAB_STORAGE_KEY, tabId);
-          refreshAllViews();
-          if (wasFocused) {
-            rootHost?.querySelector?.(`[data-ag-sag-subtab="${tabId}"]`)?.focus?.();
-          }
+          switchTab(tabId, doc.activeElement === tb);
+        });
+        tb.addEventListener('keydown', (ev) => {
+          if (!ev) return;
+          let nextIdx = -1;
+          if (ev.key === 'ArrowRight') nextIdx = (idx + 1) % tabSpecs.length;
+          else if (ev.key === 'ArrowLeft') nextIdx = (idx - 1 + tabSpecs.length) % tabSpecs.length;
+          else if (ev.key === 'Home') nextIdx = 0;
+          else if (ev.key === 'End') nextIdx = tabSpecs.length - 1;
+          if (nextIdx < 0) return;
+          ev.preventDefault?.();
+          ev.stopPropagation?.();
+          switchTab(tabSpecs[nextIdx][0], true);
         });
         subtabs.appendChild(tb);
       }
@@ -668,6 +813,10 @@
 
     function renderHub(section, { inPrism = false, inDrawer = false } = {}) {
       if (!section || !doc) return;
+      if (imeComposing && isUserEditingInside(section)) {
+        deferredHubRefresh = true;
+        return;
+      }
       if (inDrawer) {
         const strings = i18n.getSagStrings(getLang());
         const title = drawerEl?.querySelector?.('[data-testid="ag-sag-drawer-title"]');
@@ -678,7 +827,8 @@
       const sagStrings = typeof i18n.getSagStrings === 'function' ? i18n.getSagStrings(getLang()) : null;
       if (!sagStrings) return;
 
-      const hadSearchFocus = doc.activeElement?.getAttribute?.('data-testid') === 'ag-sag-search-input';
+      const focusCap = captureSectionFocus(section);
+      const hadSearchFocus = doc.activeElement?.getAttribute?.('data-testid') === 'ag-sag-search-input' && isNodeInside(section, doc.activeElement);
       const ctx = buildCtx(inPrism, inDrawer, section);
       themePreviews.delete(section);
       while (section.firstChild) section.removeChild(section.firstChild);
@@ -726,8 +876,12 @@
       renderTabBar(presetAndTabsWrap, ctx, section);
 
       const effectiveTab = activeSubTab;
+      const panePrefix = inDrawer ? 'ag-sag-d' : 'ag-sag-p';
       const pane = doc.createElement('div');
+      pane.id = `${panePrefix}-panel-${effectiveTab}`;
       pane.className = 'ag-sag-pane';
+      pane.setAttribute('role', 'tabpanel');
+      pane.setAttribute('aria-labelledby', `${panePrefix}-tab-${effectiveTab}`);
       pane.setAttribute('data-ag-sag-pane', effectiveTab);
       if (effectiveTab === 'overview') {
         renderPresetRow(pane, ctx);
@@ -747,11 +901,21 @@
         plugins.className = 'ag-sag-details-body';
         renderNovTab(plugins, { ...ctx, allowNovAutoRefresh: companion.open });
         companion.appendChild(plugins);
+        let wasCompanionOpen = Boolean(companion.open);
         companion.addEventListener('toggle', () => {
-          if (companion.open && !ctx.novConnected && !uiState.novAutoRefreshAttempted) {
-            uiState.novAutoRefreshAttempted = true;
-            void novSynergy?.refresh?.();
-          }
+          const isOpen = Boolean(companion.open);
+          const expandedByToggle = !wasCompanionOpen && isOpen;
+          wasCompanionOpen = isOpen;
+          if (!expandedByToggle || companion.isConnected === false || destroyed) return;
+          const liveSt = novSynergy?.getState?.();
+          if (liveSt?.bridgeConnected || uiState.novAutoRefreshInFlight || uiState.novAutoRefreshAttempted) return;
+          uiState.novAutoRefreshAttempted = true;
+          uiState.novAutoRefreshInFlight = true;
+          Promise.resolve(novSynergy?.refresh?.())
+            .catch(() => {})
+            .finally(() => {
+              uiState.novAutoRefreshInFlight = false;
+            });
         });
         pane.appendChild(ctx.mkSuiteRow(ctx.t('scSheetTitle'), '', ctx.mkChip({
           label: ctx.t('scBtnTitle'),
@@ -814,7 +978,7 @@
       suite.appendChild(foldBody);
       section.appendChild(suite);
 
-      if (hadSearchFocus) {
+      if (!restoreSectionFocus(section, focusCap) && hadSearchFocus) {
         try { searchInp.focus?.(); } catch {}
       }
     }
@@ -823,53 +987,29 @@
       if (!doc || !doc.body || destroyed) return null;
       ensureStyle();
       if (!drawerBackdropEl || !drawerBackdropEl.isConnected) {
-        drawerBackdropEl = coexist.markOwnedNoTranslate(doc.createElement('div'));
-        drawerBackdropEl.className = 'ag-sag-drawer-backdrop';
-        drawerBackdropEl.setAttribute('data-testid', DRAWER_BACKDROP_TESTID);
-        drawerBackdropEl.hidden = true;
+        const getStr = () => (typeof i18n.getSagStrings === 'function' ? i18n.getSagStrings(getLang()) : null);
+        drawerBodyEl = uiEl('div', 'ag-sag-drawer-body');
+        drawerEl = uiEl('div', 'ag-sag-drawer', '', {
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-labelledby': 'ag-sag-drawer-title',
+          'data-testid': DRAWER_TESTID,
+        }, [
+          uiEl('div', 'ag-sag-drawer-head', '', null, [
+            uiEl('div', 'ag-sag-brand-badge', '', null, [
+              createHexBadgeSvg('S', 16),
+              uiEl('span', '', getStr()?.drawerTitle || 'agy-Sag', { id: 'ag-sag-drawer-title', 'data-testid': 'ag-sag-drawer-title' }),
+            ]),
+            uiEl('div', 'ag-sag-code-acts', '', null, [
+              uiBtn('ag-sag-chip', getStr()?.drawerClose || 'Close', { 'data-testid': 'ag-sag-drawer-close' }, () => closeDrawer(), 1),
+            ]),
+          ]),
+          drawerBodyEl,
+        ]);
+        drawerBackdropEl = uiEl('div', 'ag-sag-drawer-backdrop', '', { 'data-testid': DRAWER_BACKDROP_TESTID, hidden: true }, [drawerEl]);
         drawerBackdropEl.addEventListener('click', (ev) => {
           if (ev?.target === drawerBackdropEl) closeDrawer();
         });
-
-        drawerEl = doc.createElement('div');
-        drawerEl.className = 'ag-sag-drawer';
-        drawerEl.setAttribute('role', 'dialog');
-        drawerEl.setAttribute('aria-modal', 'true');
-        drawerEl.setAttribute('data-testid', DRAWER_TESTID);
-
-        const dHead = doc.createElement('div');
-        dHead.className = 'ag-sag-drawer-head';
-        const dTitle = doc.createElement('div');
-        dTitle.className = 'ag-sag-brand-badge';
-        dTitle.appendChild(createHexBadgeSvg('S', 16));
-        const dTxt = doc.createElement('span');
-        dTxt.setAttribute('data-testid', 'ag-sag-drawer-title');
-        dTxt.textContent = typeof i18n.getSagStrings === 'function' ? i18n.getSagStrings(getLang())?.drawerTitle || 'agy-Sag' : 'agy-Sag';
-        dTitle.appendChild(dTxt);
-
-        const dActs = doc.createElement('div');
-        dActs.className = 'ag-sag-code-acts';
-
-        const dClose = doc.createElement('button');
-        dClose.type = 'button';
-        dClose.className = 'ag-sag-chip';
-        dClose.setAttribute('data-testid', 'ag-sag-drawer-close');
-        dClose.textContent = typeof i18n.getSagStrings === 'function' ? i18n.getSagStrings(getLang())?.drawerClose || 'Close' : 'Close';
-        dClose.addEventListener('click', (ev) => {
-          ev?.preventDefault?.();
-          ev?.stopPropagation?.();
-          closeDrawer();
-        });
-        dActs.appendChild(dClose);
-        dHead.appendChild(dTitle);
-        dHead.appendChild(dActs);
-
-        drawerBodyEl = doc.createElement('div');
-        drawerBodyEl.className = 'ag-sag-drawer-body';
-
-        drawerEl.appendChild(dHead);
-        drawerEl.appendChild(drawerBodyEl);
-        drawerBackdropEl.appendChild(drawerEl);
         doc.body.appendChild(drawerBackdropEl);
       }
       return drawerBackdropEl;
@@ -877,6 +1017,7 @@
 
     function openDrawer(tabId) {
       if (destroyed || !doc) return false;
+      if (!drawerOpen) drawerReturnFocus = doc.activeElement || null;
       if (tabId) {
         activeSubTab = normalizeSubTab(tabId);
         if (tabId === 'nov') openDetails.add('nov');
@@ -887,11 +1028,20 @@
       if (!bd || !drawerBodyEl) return false;
       bd.hidden = false;
       renderHub(drawerBodyEl, { inPrism: false, inDrawer: true });
+      if (!doc.activeElement || !isNodeInside(drawerEl, doc.activeElement)) {
+        try { drawerEl?.querySelector?.('[data-testid="ag-sag-search-input"], [data-testid="ag-sag-drawer-close"]')?.focus?.(); } catch {}
+      }
       return true;
     }
 
     function closeDrawer() {
+      const hadFocus = Boolean(drawerEl && doc?.activeElement && isNodeInside(drawerEl, doc.activeElement));
+      const ret = drawerReturnFocus;
+      drawerReturnFocus = null;
       drawerOpen = false;
+      if (hadFocus && ret?.isConnected) {
+        try { ret.focus?.(); } catch {}
+      }
       if (drawerBackdropEl) {
         drawerBackdropEl.hidden = true;
       }
@@ -899,15 +1049,22 @@
     }
 
     function closeShortcutSheet() {
+      const hadFocus = Boolean(shortcutSheetEl && doc?.activeElement && isNodeInside(shortcutSheetEl, doc.activeElement));
+      const ret = shortcutReturnFocus;
+      shortcutReturnFocus = null;
       shortcutSheetOpen = false;
       safeRemove(shortcutSheetEl);
       shortcutSheetEl = null;
+      if (hadFocus && ret?.isConnected) {
+        try { ret.focus?.(); } catch {}
+      }
       return true;
     }
 
     function openShortcutSheet() {
       if (destroyed || !doc?.body) return false;
       closeShortcutSheet();
+      shortcutReturnFocus = doc.activeElement || null;
       ensureStyle();
       const cfg = getConfig();
       const mods = cfg.modules || {};
@@ -934,50 +1091,33 @@
         rows.push({ keys: 'Ctrl + ↑ / ↓', desc: sag.scSentHistory || 'Cycle recent sent prompts in empty composer' });
       }
 
-      const bd = coexist.markOwnedNoTranslate(doc.createElement('div'));
-      bd.className = 'ag-sag-mermaid-modal';
-      bd.setAttribute('data-testid', 'ag-sag-shortcuts-modal');
-      bd.setAttribute('role', 'dialog');
+      const closeBtn = uiBtn('ag-sag-chip', sag.drawerClose || 'Close', { 'data-testid': 'ag-sag-shortcuts-close' }, () => closeShortcutSheet());
+      const bd = uiEl('div', 'ag-sag-shortcuts-modal', '', {
+        'data-testid': 'ag-sag-shortcuts-modal',
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-labelledby': 'ag-sag-shortcuts-title',
+      }, [
+        uiEl('div', 'ag-sag-shortcuts-card', '', null, [
+          uiEl('div', 'ag-sag-mermaid-head', '', null, [
+            uiEl('strong', '', sag.scSheetTitle || 'agy-Sag Active Shortcuts', { id: 'ag-sag-shortcuts-title' }),
+            closeBtn,
+          ]),
+          uiEl('div', 'ag-sag-shortcuts-list', '', null, rows.map((r) =>
+            uiEl('div', 'ag-sag-shortcuts-row', '', null, [
+              uiEl('kbd', 'ag-sag-kbd', r.keys),
+              uiEl('span', '', r.desc),
+            ])
+          )),
+        ]),
+      ]);
       bd.addEventListener('click', (ev) => {
         if (ev?.target === bd) closeShortcutSheet();
       });
-
-      const card = doc.createElement('div');
-      card.className = 'ag-sag-shortcuts-card';
-
-      const head = doc.createElement('div');
-      head.className = 'ag-sag-mermaid-head';
-      const title = doc.createElement('strong');
-      title.textContent = sag.scSheetTitle || 'agy-Sag Active Shortcuts';
-      const closeBtn = doc.createElement('button');
-      closeBtn.type = 'button';
-      closeBtn.className = 'ag-sag-chip';
-      closeBtn.setAttribute('data-testid', 'ag-sag-shortcuts-close');
-      closeBtn.textContent = sag.drawerClose || 'Close';
-      closeBtn.addEventListener('click', () => closeShortcutSheet());
-      head.appendChild(title);
-      head.appendChild(closeBtn);
-      card.appendChild(head);
-
-      const list = doc.createElement('div');
-      list.className = 'ag-sag-shortcuts-list';
-      for (const r of rows) {
-        const row = doc.createElement('div');
-        row.className = 'ag-sag-shortcuts-row';
-        const kbd = doc.createElement('kbd');
-        kbd.className = 'ag-sag-kbd';
-        kbd.textContent = r.keys;
-        const d = doc.createElement('span');
-        d.textContent = r.desc;
-        row.appendChild(kbd);
-        row.appendChild(d);
-        list.appendChild(row);
-      }
-      card.appendChild(list);
-      bd.appendChild(card);
       doc.body.appendChild(bd);
       shortcutSheetEl = bd;
       shortcutSheetOpen = true;
+      try { closeBtn.focus?.(); } catch {}
       return true;
     }
 
@@ -1137,7 +1277,7 @@
       lastTheme = curTheme;
       try { options.onHostContextChange?.({ lang: curLang, theme: curTheme }); } catch {}
       lastLang = readHostLangSignature();
-      if (languageChanged) refreshAllViews();
+      if (languageChanged) refreshAllViews({ deferIfComposing: true });
       else refreshThemePreviews();
       return languageChanged;
     }
@@ -1145,26 +1285,101 @@
     function sync() {
       if (destroyed) return false;
       if (applyingTheme) return Boolean(mountedEl);
-      if (!checkHostContextChange()) refreshAllViews();
+      if (!checkHostContextChange()) refreshAllViews({ deferIfComposing: true });
       return Boolean(mountedEl);
+    }
+
+    function isVisibleOverlayNode(node) {
+      if (!node || node.isConnected === false) return false;
+      let cur = node;
+      while (cur) {
+        if (cur.hidden) return false;
+        if (typeof cur.getAttribute === 'function' && cur.getAttribute('hidden') !== null) return false;
+        if (cur.style && cur.style.display === 'none') return false;
+        cur = cur.parentElement;
+      }
+      return true;
+    }
+
+    function hasHigherOverlayOpen() {
+      if (!doc || typeof doc.querySelectorAll !== 'function') return false;
+      try {
+        const specific = [
+          '[data-testid="ag-sag-pl-backdrop"]',
+          '[data-testid="ag-sag-vault-backdrop"]',
+          '[data-testid="ag-sag-rnav-outline"]',
+          '[data-testid="ag-sag-rnav-mermaid"]',
+          '[data-testid="ag-sag-ctx-menu"]',
+        ];
+        for (const sel of specific) {
+          const nodes = doc.querySelectorAll(sel) || [];
+          for (let i = 0; i < nodes.length; i += 1) {
+            if (isVisibleOverlayNode(nodes[i])) return true;
+          }
+        }
+        const dialogs = doc.querySelectorAll('[role="dialog"][aria-modal="true"]') || [];
+        for (let i = 0; i < dialogs.length; i += 1) {
+          const d = dialogs[i];
+          if (!isVisibleOverlayNode(d)) continue;
+          if (d === drawerEl || d === shortcutSheetEl) continue;
+          if (drawerEl?.contains?.(d) || shortcutSheetEl?.contains?.(d)) continue;
+          return true;
+        }
+      } catch {}
+      return false;
+    }
+
+    function getFocusableEls(container) {
+      if (!container || typeof container.querySelectorAll !== 'function') return [];
+      const nodes = Array.from(
+        container.querySelectorAll('button, [href], input, select, textarea, summary, [tabindex]') || []
+      );
+      return nodes.filter((el) => {
+        if (!el || el.disabled || !isVisibleOverlayNode(el)) return false;
+        const ti = el.getAttribute?.('tabindex');
+        if (ti === '-1') return false;
+        if (el.getAttribute?.('type') === 'file' && el.hidden) return false;
+        for (let cur = el.parentElement; cur && cur !== container; cur = cur.parentElement) {
+          if (String(cur.tagName || '').toUpperCase() === 'DETAILS' && !cur.open && !el.closest?.('summary')) {
+            return false;
+          }
+        }
+        return true;
+      });
+    }
+
+    function trapTabKey(ev, container) {
+      if (!container) return;
+      const list = getFocusableEls(container);
+      if (!list.length) {
+        ev.preventDefault?.();
+        return;
+      }
+      const act = doc?.activeElement || null;
+      const idx = act && isNodeInside(container, act) ? list.indexOf(act) : -1;
+      let targetIdx = 0;
+      if (ev.shiftKey) targetIdx = idx <= 0 ? list.length - 1 : idx - 1;
+      else targetIdx = idx < 0 || idx >= list.length - 1 ? 0 : idx + 1;
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      try { list[targetIdx]?.focus?.(); } catch {}
     }
 
     function bindShortcuts() {
       if (!doc || typeof doc.addEventListener !== 'function') return;
       if (options.bindDrawerShortcut === false) return;
-      const handler = (ev) => {
-        if (destroyed || !ev) return;
-        if (ev.key === 'Escape' && shortcutSheetOpen) {
-          ev.preventDefault?.();
-          ev.stopPropagation?.();
-          closeShortcutSheet();
-          return;
-        }
-        if (ev.key === 'Escape' && drawerOpen) {
-          ev.preventDefault?.();
-          ev.stopPropagation?.();
-          closeDrawer();
-          return;
+      const isImsComposingEv = (ev) => Boolean(ev?.isComposing || ev?.keyCode === 229 || imeComposing);
+      const chordHandler = (ev) => {
+        if (destroyed || !ev || ev.defaultPrevented || isImsComposingEv(ev)) return;
+        if (ev.key === 'Tab' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+          if (shortcutSheetOpen && shortcutSheetEl) {
+            trapTabKey(ev, shortcutSheetEl);
+            return;
+          }
+          if (drawerOpen && drawerEl && !hasHigherOverlayOpen()) {
+            trapTabKey(ev, drawerEl);
+            return;
+          }
         }
         if ((ev.ctrlKey || ev.metaKey) && ev.altKey && ev.shiftKey && (ev.key === '/' || ev.key === '?' || ev.code === 'Slash')) {
           ev.preventDefault?.();
@@ -1180,22 +1395,60 @@
           else openDrawer();
         }
       };
-      doc.addEventListener('keydown', handler, true);
-      keydownCleanup = () => doc.removeEventListener('keydown', handler, true);
+      const escapeHandler = (ev) => {
+        if (destroyed || !ev || ev.defaultPrevented || ev.key !== 'Escape' || isImsComposingEv(ev)) return;
+        if (shortcutSheetOpen) {
+          ev.preventDefault?.();
+          ev.stopPropagation?.();
+          closeShortcutSheet();
+          return;
+        }
+        if (drawerOpen && !hasHigherOverlayOpen()) {
+          ev.preventDefault?.();
+          ev.stopPropagation?.();
+          closeDrawer();
+        }
+      };
+      doc.addEventListener('keydown', chordHandler, true);
+      doc.addEventListener('keydown', escapeHandler, false);
+      keydownCleanup = () => {
+        doc.removeEventListener('keydown', chordHandler, true);
+        doc.removeEventListener('keydown', escapeHandler, false);
+      };
+    }
+
+    function bindCompositionGuards() {
+      if (!doc || compositionCleanup || typeof doc.addEventListener !== 'function') return;
+      const onCompStart = () => { imeComposing = true; };
+      const onCompEnd = () => {
+        imeComposing = false;
+        if (deferredHubRefresh && !destroyed) {
+          deferredHubRefresh = false;
+          refreshAllViews();
+        }
+      };
+      const onFocusOut = () => {
+        if (imeComposing && !coexist?.isComposing?.(doc?.activeElement)) {
+          imeComposing = false;
+        }
+        if (deferredHubRefresh && !destroyed && !imeComposing) {
+          deferredHubRefresh = false;
+          refreshAllViews();
+        }
+      };
+      doc.addEventListener('compositionstart', onCompStart, true);
+      doc.addEventListener('compositionend', onCompEnd, true);
+      doc.addEventListener('focusout', onFocusOut, true);
+      compositionCleanup = () => {
+        doc.removeEventListener?.('compositionstart', onCompStart, true);
+        doc.removeEventListener?.('compositionend', onCompEnd, true);
+        doc.removeEventListener?.('focusout', onFocusOut, true);
+      };
     }
 
     function startObservers() {
       if (!doc) return;
-      if (!compositionCleanup && typeof doc.addEventListener === 'function') {
-        const onCompStart = () => { imeComposing = true; };
-        const onCompEnd = () => { imeComposing = false; };
-        doc.addEventListener('compositionstart', onCompStart, true);
-        doc.addEventListener('compositionend', onCompEnd, true);
-        compositionCleanup = () => {
-          doc.removeEventListener?.('compositionstart', onCompStart, true);
-          doc.removeEventListener?.('compositionend', onCompEnd, true);
-        };
-      }
+      bindCompositionGuards();
       const scheduleDomRender = () => {
         if (domDebounceTimer) clearTimeout(domDebounceTimer);
         domDebounceTimer = setTimeout(() => {
@@ -1318,6 +1571,14 @@
         try { clearTimeout(domDebounceTimer); } catch {}
         domDebounceTimer = null;
       }
+      if (flashTimer) {
+        try { clearTimeout(flashTimer); } catch {}
+        flashTimer = null;
+      }
+      if (flashTargetEl) {
+        try { flashTargetEl.removeAttribute?.('data-ag-sag-flash'); } catch {}
+        flashTargetEl = null;
+      }
       if (htmlRaf && typeof win?.cancelAnimationFrame === 'function') {
         try { win.cancelAnimationFrame(htmlRaf); } catch {}
       }
@@ -1349,18 +1610,20 @@
       closeShortcutSheet();
       safeRemove(settingsNavEl);
       settingsNavEl = null;
-      safeRemove(createdStyleEl);
+      if (typeof coexist?.releaseCoreStyle === 'function') coexist.releaseCoreStyle(styleState);
+      else safeRemove(styleState.createdStyleEl);
       try {
         doc?.querySelectorAll?.(
           `[data-testid="${EMBED_SECTION_TESTID}"], [data-testid="${NATIVE_SECTION_TESTID}"], [data-testid="${DRAWER_BACKDROP_TESTID}"], [data-testid="ag-sag-shortcuts-modal"], [data-testid="ag-sag-settings-nav-item"]`
         )?.forEach?.((n) => safeRemove(n));
       } catch {}
-      mountedEl = drawerBackdropEl = drawerEl = drawerBodyEl = createdStyleEl = null;
+      mountedEl = drawerBackdropEl = drawerEl = drawerBodyEl = null;
       mountedMode = 'none';
     }
 
     lastLang = readHostLangSignature();
     lastTheme = themeSignature();
+    bindCompositionGuards();
     bindShortcuts();
     renderIntoSettings();
     if (options.autoObserve !== false) startObservers();

@@ -9,22 +9,9 @@
   'use strict';
 
   function renderGuardTab(pane, ctx) {
-    const {
-      doc,
-      i18n,
-      options,
-      cfg,
-      t,
-      mkChip,
-      mkSuiteRow,
-      updateConfig,
-      uiState,
-      STALL_PRESETS,
-    } = ctx;
+    const { i18n, options, cfg, t, el, mkChip, mkSuiteRow, updateConfig, uiState, STALL_PRESETS } = ctx;
 
-    // 1. Stall Watchdog timeout presets
-    const stallGrid = doc.createElement('div');
-    stallGrid.className = 'ag-sag-ext-grid';
+    const stallGrid = el('div', 'ag-sag-ext-grid');
     const minutes = new Intl.NumberFormat(ctx.lang, { style: 'unit', unit: 'minute', unitDisplay: 'short' });
     for (const sec of STALL_PRESETS) {
       const b = mkChip({
@@ -39,9 +26,7 @@
     }
     pane.appendChild(mkSuiteRow(t('cfgStall', 'Stall Alert'), t('guardWatchdogDesc', ''), stallGrid, { searchExtra: 'sessionWatchdog stallThresholdSeconds' }));
 
-    // 2. Sidebar Radar & Blurred OS Notification mode
-    const notifyGrid = doc.createElement('div');
-    notifyGrid.className = 'ag-sag-ext-grid';
+    const notifyGrid = el('div', 'ag-sag-ext-grid');
     for (const [nKey, nLbl] of [
       ['off', t('cfgNotifyOff', 'Off')],
       ['awaiting', t('cfgNotifyAwaiting', 'Awaiting Only')],
@@ -59,11 +44,7 @@
     }
     pane.appendChild(mkSuiteRow(t('cfgRadarNotify', 'Background Alerts'), t('guardRadarDesc', ''), notifyGrid, { searchExtra: 'sessionRadar radarNotifyMode' }));
 
-    // 2b. Non-Visual Audio Chime / Local TTS + Quiet Hours
-    const audioWrap = doc.createElement('div');
-    audioWrap.className = 'ag-sag-pack-ctrl';
-    const audioGrid = doc.createElement('div');
-    audioGrid.className = 'ag-sag-ext-grid';
+    const audioGrid = el('div', 'ag-sag-ext-grid');
     for (const [aKey, aLbl] of [
       ['off', t('guardAudioOff', 'Off')],
       ['chime', t('guardAudioChime', 'Chime')],
@@ -90,64 +71,76 @@
         })
       );
     }
-    audioWrap.appendChild(audioGrid);
-
-    const quietRow = doc.createElement('div');
-    quietRow.className = 'ag-sag-ext-grid';
-    const quietInp = doc.createElement('input');
-    quietInp.type = 'text';
-    quietInp.setAttribute('aria-label', t('guardQuietLabel'));
-    quietInp.className = 'ag-sag-search-input';
-    quietInp.setAttribute('data-testid', 'ag-sag-quiet-hours-input');
-    quietInp.placeholder = t('guardQuietPlaceholder', 'e.g. 22:00-08:00');
-    quietInp.value = cfg.radarQuietHours || '';
-    quietInp.addEventListener('change', () => {
-      updateConfig({ radarQuietHours: quietInp.value.trim() });
+    const quietInp = el('input', 'ag-sag-search-input', '', {
+      type: 'text',
+      'aria-label': t('guardQuietLabel'),
+      'data-testid': 'ag-sag-quiet-hours-input',
+      placeholder: t('guardQuietPlaceholder', 'e.g. 22:00-08:00'),
+      value: cfg.radarQuietHours || '',
     });
-    quietRow.appendChild(quietInp);
-    if (cfg.radarQuietHours) {
-      quietRow.appendChild(
-        mkChip({
-          label: t('guardQuietClear', 'Clear'),
-          active: false,
-          testId: 'ag-sag-quiet-hours-clear',
-          onClick: () => {
-            quietInp.value = '';
-            updateConfig({ radarQuietHours: '' });
-          },
-        })
-      );
-    }
-    audioWrap.appendChild(quietRow);
+    quietInp.addEventListener('change', () => updateConfig({ radarQuietHours: quietInp.value.trim() }));
+    const quietRow = el('div', 'ag-sag-ext-grid', '', null, [
+      quietInp,
+      cfg.radarQuietHours
+        ? mkChip({
+            label: t('guardQuietClear', 'Clear'),
+            active: false,
+            testId: 'ag-sag-quiet-hours-clear',
+            onClick: () => {
+              quietInp.value = '';
+              updateConfig({ radarQuietHours: '' });
+            },
+          })
+        : null,
+    ]);
     pane.appendChild(
-      mkSuiteRow(t('guardAudioLabel', 'Audio Chime & Local TTS'), t('guardAudioDesc', ''), audioWrap, {
+      mkSuiteRow(t('guardAudioLabel', 'Audio Chime & Local TTS'), t('guardAudioDesc', ''), el('div', 'ag-sag-pack-ctrl', '', null, [audioGrid, quietRow]), {
         stacked: true,
         searchExtra: 'radarAudioMode radarQuietHours chime tts audio quiet hours',
       })
     );
 
-    // 3. Safe Auto-Accept Policy + Dry Run + <details> custom allow patterns
-    const aaGrid = doc.createElement('div');
+    const aaGrid = el('div', 'ag-sag-ext-grid');
     const enabled = Boolean(cfg.modules?.safeAutoAccept);
-    const paused = Boolean(options.getAutoAcceptState?.()?.paused);
+    const dryRunOn = enabled && Boolean(cfg.autoAcceptDryRun);
+    const paused = enabled && Boolean(options.getAutoAcceptState?.()?.paused ?? cfg.autoAcceptPaused);
     for (const [mode, label] of [['off', t('cfgThresholdOff')], ['run', t('approvalEnable')]]) {
       const on = mode === 'run';
       aaGrid.appendChild(mkChip({
-        label, active: on ? enabled && !cfg.autoAcceptDryRun : !enabled,
-        attr: 'data-ag-sag-aa-mode', val: mode, risk: on ? 'high' : '',
+        label,
+        active: on ? enabled && !cfg.autoAcceptDryRun : !enabled,
+        attr: 'data-ag-sag-aa-mode',
+        val: mode,
+        risk: on ? 'high' : '',
         onClick: () => updateConfig({
           autoAcceptDryRun: on ? false : cfg.autoAcceptDryRun,
+          autoAcceptPaused: on ? false : cfg.autoAcceptPaused,
           modules: { ...cfg.modules, safeAutoAccept: on },
         }),
       }));
     }
+    aaGrid.appendChild(
+      mkChip({
+        label: t('autoAcceptDryRun', 'Dry Run'),
+        active: dryRunOn,
+        attr: 'data-ag-sag-aa-dryrun',
+        val: '1',
+        onClick: () => updateConfig({ autoAcceptDryRun: true, autoAcceptPaused: false, modules: { ...cfg.modules, safeAutoAccept: true } }),
+      })
+    );
     if (enabled && options.onPauseAutoAccept) {
       aaGrid.appendChild(mkChip({
         label: t(paused ? 'approvalResume' : 'approvalPause'),
-        onClick: () => { options.onPauseAutoAccept(!paused); ctx.refreshAllViews(); },
+        active: paused,
+        attr: 'data-ag-sag-aa-pause',
+        val: 'toggle',
+        'aria-pressed': String(Boolean(paused)),
+        onClick: () => {
+          options.onPauseAutoAccept(!paused);
+          ctx.refreshAllViews();
+        },
       }));
     }
-    aaGrid.className = 'ag-sag-ext-grid';
     for (const [pol, pLbl] of [
       ['readonly-safe', t('autoAcceptReadonly', 'Read-only Safe')],
       ['dev-flow', t('autoAcceptDevFlow', 'Dev Flow')],
@@ -156,172 +149,116 @@
       aaGrid.appendChild(
         mkChip({
           label: pLbl,
-          active: Boolean(cfg.modules?.safeAutoAccept) && (cfg.autoAcceptPolicy || 'readonly-safe') === pol,
+          active: (cfg.autoAcceptPolicy || 'readonly-safe') === pol,
           attr: 'data-ag-sag-aa-policy',
           val: pol,
-          risk: 'high',
-          onClick: () =>
-            updateConfig({
-              autoAcceptPolicy: pol,
-              modules: { ...cfg.modules, safeAutoAccept: true },
-            }),
+          risk: enabled && !dryRunOn ? 'high' : '',
+          onClick: () => updateConfig({ autoAcceptPolicy: pol }),
         })
       );
     }
-    aaGrid.appendChild(
-      mkChip({
-        label: t('autoAcceptDryRun', 'Dry Run'),
-        active: enabled && Boolean(cfg.autoAcceptDryRun),
-        attr: 'data-ag-sag-aa-dryrun',
-        val: '1',
-        onClick: () => updateConfig({ autoAcceptDryRun: true, modules: { ...cfg.modules, safeAutoAccept: true } }),
-      })
-    );
-    pane.appendChild(
-      mkSuiteRow(
-        t('autoAcceptLabel', 'Safe Auto-Accept Policy'),
-        cfg.modules?.safeAutoAccept ? t('autoAcceptDesc', '') : t('autoAcceptOffHint', ''),
-        aaGrid,
-        { searchExtra: 'safeAutoAccept autoAcceptPolicy dryRun' }
-      )
-    );
+    const aaDesc = !enabled
+      ? t('autoAcceptOffHint', '')
+      : paused
+        ? t('approvalPausedHint', 'Paused — saved policy stays ready until resumed')
+        : dryRunOn
+          ? t('approvalDryRunHint', 'Dry run active — matches are recorded without clicking')
+          : t('autoAcceptDesc', '');
+    pane.appendChild(mkSuiteRow(t('autoAcceptLabel', 'Safe Auto-Accept Policy'), aaDesc, aaGrid, { searchExtra: 'safeAutoAccept autoAcceptPolicy dryRun' }));
 
-    const aaAdv = doc.createElement('details');
-    aaAdv.className = 'ag-sag-details';
-    aaAdv.setAttribute('data-testid', 'ag-sag-adv-aa');
-    if (cfg.autoAcceptPolicy === 'custom' || uiState.customPatternsStatusText) aaAdv.open = true;
-    const aaSum = doc.createElement('summary');
-    aaSum.textContent = t('guardAutoAcceptAdvSummary', 'Custom Allow Rules');
-    aaAdv.appendChild(aaSum);
-
-    const aaWrap = doc.createElement('div');
-    aaWrap.className = 'ag-sag-pack-ctrl';
-    const aaTa = doc.createElement('textarea');
-    aaTa.className = 'ag-sag-pack-textarea';
-    aaTa.setAttribute('data-testid', 'ag-sag-aa-custom-textarea');
-    aaTa.setAttribute('spellcheck', 'false');
-    aaTa.value =
-      uiState.customPatternsDraftText !== null
+    const aaTa = el('textarea', 'ag-sag-pack-textarea', '', {
+      'data-testid': 'ag-sag-aa-custom-textarea',
+      spellcheck: 'false',
+      value: uiState.customPatternsDraftText !== null
         ? uiState.customPatternsDraftText
         : Array.isArray(cfg.autoAcceptCustomPatterns)
           ? cfg.autoAcceptCustomPatterns.join('\n')
-          : '';
-    aaTa.addEventListener('input', () => {
-      uiState.customPatternsDraftText = aaTa.value;
+          : '',
     });
-    const aaBtns = doc.createElement('div');
-    aaBtns.className = 'ag-sag-ext-grid';
-    aaBtns.appendChild(
-      mkChip({
-        label: t('guardAutoAcceptCustomApply', 'Save Rules'),
-        active: true,
-        testId: 'ag-sag-aa-custom-apply',
-        onClick: () => {
-          const lines = aaTa.value
-            .split(/\r?\n/)
-            .map((s) => s.trim())
-            .filter(Boolean)
-            .slice(0, 30);
-          uiState.customPatternsDraftText = lines.join('\n');
-          uiState.customPatternsStatusText = i18n.formatTemplate(t('guardAutoAcceptCustomSaved', 'Saved {n}'), { n: lines.length });
-          updateConfig({ autoAcceptCustomPatterns: lines });
-        },
-      })
-    );
-    if (uiState.customPatternsStatusText) {
-      const note = doc.createElement('span');
-      note.className = 'ag-sag-badge-note';
-      note.textContent = uiState.customPatternsStatusText;
-      aaBtns.appendChild(note);
-    }
-    aaWrap.appendChild(aaTa);
-    aaWrap.appendChild(aaBtns);
-    aaAdv.appendChild(mkSuiteRow(t('guardAutoAcceptCustomLabel', 'Custom Allow Regex'), '', aaWrap, { stacked: true, searchExtra: 'autoAcceptCustomPatterns' }));
+    aaTa.addEventListener('input', () => { uiState.customPatternsDraftText = aaTa.value; });
+    const aaAdv = el('details', 'ag-sag-details', '', { 'data-testid': 'ag-sag-adv-aa' }, [
+      el('summary', '', t('guardAutoAcceptAdvSummary', 'Custom Allow Rules')),
+      mkSuiteRow(t('guardAutoAcceptCustomLabel', 'Custom Allow Regex'), '', el('div', 'ag-sag-pack-ctrl', '', null, [
+        aaTa,
+        el('div', 'ag-sag-ext-grid', '', null, [
+          mkChip({
+            label: t('guardAutoAcceptCustomApply', 'Save Rules'),
+            active: true,
+            testId: 'ag-sag-aa-custom-apply',
+            onClick: () => {
+              const lines = aaTa.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).slice(0, 30);
+              uiState.customPatternsDraftText = lines.join('\n');
+              uiState.customPatternsStatusText = i18n.formatTemplate(t('guardAutoAcceptCustomSaved', 'Saved {n}'), { n: lines.length });
+              updateConfig({ autoAcceptCustomPatterns: lines });
+            },
+          }),
+          uiState.customPatternsStatusText ? el('span', 'ag-sag-badge-note', uiState.customPatternsStatusText) : null,
+        ]),
+      ]), { stacked: true, searchExtra: 'autoAcceptCustomPatterns' }),
+    ]);
+    if (cfg.autoAcceptPolicy === 'custom' || uiState.customPatternsStatusText) aaAdv.open = true;
     pane.appendChild(aaAdv);
+
     if (options.getAutoAcceptHistory) {
       const history = ctx.fold('approvalHistory', t('approvalHistory'));
       const records = options.getAutoAcceptHistory().slice(-20).reverse();
-      const list = doc.createElement('ul');
       const decisions = {
         accepted: 'approvalAccepted', 'dry-run': 'autoAcceptDryRun',
         'denied-hard': 'approvalBlocked', 'skipped-policy': 'approvalSkipped',
       };
-      for (const entry of records) {
-        const key = decisions[entry.decision];
-        if (typeof key !== 'string') continue;
-        const line = doc.createElement('li');
-        line.textContent = `${new Date(entry.ts).toLocaleTimeString(ctx.lang)} · ${t(key)} · ${entry.snippet || ''}`;
-        list.appendChild(line);
-      }
-      if (!list.firstChild) list.textContent = t('approvalEmpty');
-      history.appendChild(list);
+      const items = records
+        .map((entry) => typeof decisions[entry.decision] === 'string'
+          ? el('li', '', `${new Date(entry.ts).toLocaleTimeString(ctx.lang)} · ${t(decisions[entry.decision])} · ${entry.snippet || ''}`)
+          : null)
+        .filter(Boolean);
+      history.appendChild(items.length ? el('ul', '', '', null, items) : el('ul', '', t('approvalEmpty')));
       pane.appendChild(history);
     }
 
-    // 4. Quota Pulse summary + <details> soft thresholds
-    const qCtrl = doc.createElement('div');
-    qCtrl.className = 'ag-sag-ext-grid';
+    const qCtrl = el('div', 'ag-sag-ext-grid');
     if (typeof options.getQuotaSummary === 'function' && cfg.modules?.quotaPulse) {
-      const qs = options.getQuotaSummary();
-      const badge = doc.createElement('span');
-      badge.className = 'ag-sag-badge-note';
-      badge.setAttribute('data-testid', 'ag-sag-quota-summary');
-      const h = qs?.health || 'ok';
-      badge.textContent =
-        h === 'danger' || h === 'rate-limited'
-          ? t('cardQuotaLow', 'Low Quota')
-          : h === 'warn'
-            ? t('cardQuotaTight', 'Running Low')
-            : t('cardQuotaHealthy', 'Healthy');
-      qCtrl.appendChild(badge);
+      const h = options.getQuotaSummary()?.health || 'ok';
+      qCtrl.appendChild(
+        el('span', 'ag-sag-badge-note',
+          h === 'danger' || h === 'rate-limited' || h === 'limited'
+            ? t('cardQuotaLow', 'Low Quota')
+            : h === 'warn'
+              ? t('cardQuotaTight', 'Running Low')
+              : t('cardQuotaHealthy', 'Healthy'),
+          { 'data-testid': 'ag-sag-quota-summary' }
+        )
+      );
     }
     pane.appendChild(
-      mkSuiteRow(t('quotaLabel', 'Quota Pulse'), cfg.modules?.quotaPulse ? t('quotaDesc', '') : t('quotaOffHint', ''), qCtrl, {
-        searchExtra: 'quotaPulse 5h 7d',
-      })
+      mkSuiteRow(t('quotaLabel', 'Quota Pulse'), cfg.modules?.quotaPulse ? t('quotaDesc', '') : t('quotaOffHint', ''), qCtrl, { searchExtra: 'quotaPulse 5h 7d' })
     );
 
-    const qAdv = doc.createElement('details');
-    qAdv.className = 'ag-sag-details';
-    qAdv.setAttribute('data-testid', 'ag-sag-adv-quota');
-    const qSum = doc.createElement('summary');
-    qSum.textContent = t('guardQuotaAdvSummary', 'Quota Soft Thresholds');
-    qAdv.appendChild(qSum);
-    const qBody = doc.createElement('div');
-    qBody.className = 'ag-sag-details-body';
-
-    const mkNumCtrl = (val, min, max, testId, onSave) => {
-      const inp = doc.createElement('input');
-      inp.type = 'number';
-      inp.min = String(min);
-      inp.max = String(max);
-      inp.className = 'ag-sag-select';
-      inp.setAttribute('data-testid', testId);
-      inp.value = String(val);
+    const mkNumCtrl = (val, min, max, testId, ariaLabel, onSave) => {
+      const inp = el('input', 'ag-sag-select', '', {
+        type: 'number',
+        min: String(min),
+        max: String(max),
+        'data-testid': testId,
+        'aria-label': ariaLabel || false,
+        value: String(val),
+      });
       inp.addEventListener('change', () => {
         const n = Number(inp.value);
         if (Number.isFinite(n)) onSave(n);
       });
       return inp;
     };
-    qBody.appendChild(
-      mkSuiteRow(
-        t('guardQuota5hLabel', '5h Turn Budget'),
-        '',
-        mkNumCtrl(cfg.quotaSoftTurns5h || 60, 10, 500, 'ag-sag-quota-5h-input', (n) => updateConfig({ quotaSoftTurns5h: n })),
-        { searchExtra: 'quotaSoftTurns5h' }
-      )
+    const q5Lbl = t('guardQuota5hLabel', '5h Turn Budget');
+    const q7Lbl = t('guardQuota7dLabel', '7d Turn Budget');
+    pane.appendChild(
+      el('details', 'ag-sag-details', '', { 'data-testid': 'ag-sag-adv-quota' }, [
+        el('summary', '', t('guardQuotaAdvSummary', 'Quota Soft Thresholds')),
+        el('div', 'ag-sag-details-body', '', null, [
+          mkSuiteRow(q5Lbl, '', mkNumCtrl(cfg.quotaSoftTurns5h || 60, 10, 500, 'ag-sag-quota-5h-input', q5Lbl, (n) => updateConfig({ quotaSoftTurns5h: n })), { searchExtra: 'quotaSoftTurns5h' }),
+          mkSuiteRow(q7Lbl, '', mkNumCtrl(cfg.quotaSoftTurns7d || 350, 30, 5000, 'ag-sag-quota-7d-input', q7Lbl, (n) => updateConfig({ quotaSoftTurns7d: n })), { searchExtra: 'quotaSoftTurns7d' }),
+        ]),
+      ])
     );
-    qBody.appendChild(
-      mkSuiteRow(
-        t('guardQuota7dLabel', '7d Turn Budget'),
-        '',
-        mkNumCtrl(cfg.quotaSoftTurns7d || 350, 30, 5000, 'ag-sag-quota-7d-input', (n) => updateConfig({ quotaSoftTurns7d: n })),
-        { searchExtra: 'quotaSoftTurns7d' }
-      )
-    );
-    qAdv.appendChild(qBody);
-    pane.appendChild(qAdv);
   }
 
   return { renderGuardTab };

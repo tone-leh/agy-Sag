@@ -327,8 +327,9 @@ test('1. mountSag / mountSessionGuard mounts both __agSag & __agSessionGuard wit
   });
 
   try {
+    const pkgVersion = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).version;
     assert.equal(api.brand, 'agy-Sag');
-    assert.equal(api.version, '1.7.1');
+    assert.equal(api.version, pkgVersion);
     assert.equal(win.__agSag, api);
     assert.equal(win.__agSessionGuard, api);
 
@@ -660,9 +661,13 @@ test('7. workbench/server.mjs serves HTTP 200 on ephemeral port 0 with all legac
     assert.equal(res.status, 200);
     assert.ok((res.headers.get('content-type') || '').includes('text/html'));
     const html = await res.text();
+    const coreRes = await fetch(`http://127.0.0.1:${port}/workbench-core.js`);
+    assert.equal(coreRes.status, 200);
+    const coreJs = await coreRes.text();
+    const combined = `${html}\n${coreJs}`;
 
     for (const marker of SMOKE_REQUIRED_MARKERS) {
-      assert.ok(html.includes(marker), `Workbench HTML missing required marker: ${marker}`);
+      assert.ok(combined.includes(marker), `Workbench HTML/script missing required marker: ${marker}`);
     }
 
     const demoMarkers = [
@@ -794,4 +799,35 @@ test('9. mountSag retries sag:ext_pack when bridgeConnected becomes true and des
     assert.equal(packsMod.hasExtendedPack('zh-CN'), false, 'api.destroy() must clear module EXTENDED_PACKS');
     packsMod.clearExtendedPacks();
   }
+});
+
+test('10. mountSag survives SecurityError getters on opaque-origin localStorage/sessionStorage', () => {
+  const { win, doc } = createFullMockDom();
+  Object.defineProperty(win, 'localStorage', {
+    configurable: true,
+    get() {
+      const err = new Error("Failed to read the 'localStorage' property from 'Window': Access is denied.");
+      err.name = 'SecurityError';
+      throw err;
+    },
+  });
+  Object.defineProperty(win, 'sessionStorage', {
+    configurable: true,
+    get() {
+      const err = new Error("Failed to read the 'sessionStorage' property from 'Window': Access is denied.");
+      err.name = 'SecurityError';
+      throw err;
+    },
+  });
+
+  const api = core.mountSag({
+    win,
+    doc,
+    autoObserve: false,
+    autoPoll: false,
+  });
+  assert.ok(api && typeof api.destroy === 'function');
+  assert.ok(win.__agSag);
+  api.destroy();
+  assert.equal('__agSag' in win, false);
 });

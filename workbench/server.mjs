@@ -14,8 +14,9 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { readCoreSources } from '../cli/bundle.mjs';
+import { CORE_FILES, buildInjectExpression, readCoreSources } from '../cli/bundle.mjs';
 import { isCliEntry } from '../cli/platform-utils.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -46,12 +47,358 @@ export const SMOKE_REQUIRED_MARKERS = Object.freeze([
   'ag-sag-ambient-glow',
   'ag-sag-smooth-caret',
   'detectConvStateFromDom',
+  'auxiliary-pane',
+  'artifact-view',
+  'data-has-browser-hole',
+  'nov:disconnected',
+  'hostI18nConflictPolicy',
 ]);
 
-export function buildHtmlPage() {
-  const coreScript = readCoreSources()
+let coreScriptCache = null;
+let bundleScriptCache = null;
+
+export function resetWorkbenchScriptCaches() {
+  coreScriptCache = null;
+  bundleScriptCache = null;
+}
+
+export function computeCoreSourcesSignature() {
+  return CORE_FILES.map((file) => {
+    try {
+      const st = fs.statSync(path.join(REPO_ROOT, 'packages', 'core', file));
+      return `${file}:${st.dev || 0}:${st.ino || 0}:${st.ctimeMs || 0}:${st.mtimeMs}:${st.size}`;
+    } catch {
+      return `${file}:0`;
+    }
+  }).join('|');
+}
+
+export function getWorkbenchCoreScript() {
+  const sig = `core:${computeCoreSourcesSignature()}`;
+  if (coreScriptCache?.key === sig) return coreScriptCache.code;
+  const code = readCoreSources()
     .map((p) => `/* ${p.file} */\n${p.code}`)
     .join('\n;\n');
+  coreScriptCache = { key: sig, code };
+  return code;
+}
+
+export function getBundleInjectScript() {
+  const sig = `bundle:${computeCoreSourcesSignature()}`;
+  if (bundleScriptCache?.key === sig) return bundleScriptCache.code;
+  const code = buildInjectExpression(null, { source: 'standalone', deferExtPack: true });
+  bundleScriptCache = { key: sig, code };
+  return code;
+}
+
+export function registerWorkbenchScenarios(ctx) {
+  const {
+    doc,
+    win,
+    guard,
+    hostLangSel,
+    themeStudioSel,
+    simMainPane,
+    simNov,
+    renderConversation,
+    pushSimNovState,
+    refreshModuleHuds,
+    appendLog,
+    getActiveCid,
+    getSimPrismCoexistOn,
+    simDispatchedQueueIds,
+    triggerStreamThought,
+  } = ctx;
+
+  const results = (win.__agSagScenarioResults = win.__agSagScenarioResults || {});
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  let novScenarioPhase = 0;
+
+  async function runI18n9Scenario() {
+    const targetLangs = ['de', 'ru', 'es', 'fr', 'pt-BR', 'ja', 'ko', 'zh-CN', 'zh-TW'];
+    const cur = guard.getConfig();
+    if (!cur.modules?.hostI18n) {
+      guard.updateConfig({ modules: { ...cur.modules, hostI18n: true } });
+    }
+    const syncExt = doc.getElementById('sim-ui-sync-ext');
+    // Reset to English first so each locale starts from the original text baseline
+    if (hostLangSel) {
+      hostLangSel.value = 'en';
+      hostLangSel.dispatchEvent(new Event('change'));
+    } else {
+      guard.setHostLocale('en');
+    }
+    for (let i = 0; i < 20; i += 1) {
+      await sleep(25);
+      const t = syncExt ? String(syncExt.textContent || '').trim() : '';
+      if (t === 'Compact conversation history to free up context' || guard.hostI18n?.getDebugState?.()?.locale === 'en') break;
+    }
+
+    const perLang = {};
+    const timedOutLocales = [];
+    for (const loc of targetLangs) {
+      const prevTxt = syncExt ? String(syncExt.textContent || '').trim() : '';
+      if (hostLangSel) {
+        hostLangSel.value = loc;
+        hostLangSel.dispatchEvent(new Event('change'));
+      } else {
+        guard.setHostLocale(loc);
+      }
+      let txt = '';
+      let matched = false;
+      for (let i = 0; i < 40; i += 1) {
+        await sleep(25);
+        const dbg = guard.hostI18n?.getDebugState?.();
+        txt = syncExt ? String(syncExt.textContent || '').trim() : '';
+        if (
+          dbg?.locale === loc &&
+          dbg?.extendedPackLoaded !== false &&
+          txt &&
+          txt !== prevTxt &&
+          txt !== 'Compact conversation history to free up context'
+        ) {
+          matched = true;
+          break;
+        }
+      }
+      perLang[loc] = matched ? txt : '';
+      if (!matched) {
+        timedOutLocales.push(loc);
+        // Reset back to English baseline so next locale never inherits an un-reset stale label
+        if (hostLangSel) {
+          hostLangSel.value = 'en';
+          hostLangSel.dispatchEvent(new Event('change'));
+        } else {
+          guard.setHostLocale('en');
+        }
+        await sleep(25);
+      }
+    }
+
+    if (hostLangSel) {
+      hostLangSel.value = 'de';
+      hostLangSel.dispatchEvent(new Event('change'));
+    } else {
+      guard.setHostLocale('de');
+    }
+    for (let i = 0; i < 30; i += 1) {
+      await sleep(25);
+      const dbg = guard.hostI18n?.getDebugState?.();
+      const t = syncExt ? String(syncExt.textContent || '').trim() : '';
+      if (dbg?.locale === 'de' && dbg?.extendedPackLoaded !== false && t && t !== 'Compact conversation history to free up context') {
+        break;
+      }
+    }
+    results.i18nLong = perLang;
+    results.i18nLongMeta = {
+      perLang,
+      timedOutLocales,
+      allReady: timedOutLocales.length === 0,
+    };
+    appendLog(
+      timedOutLocales.length > 0
+        ? '[SCENARIO 1 · 9 LANGS TIMEOUT] timedOut=' + timedOutLocales.join(',') + ' | ' + JSON.stringify(perLang)
+        : '[SCENARIO 1 · 9 LANGS] 已依次实测 9 国长文案翻译（停驻 de）: ' + JSON.stringify(perLang)
+    );
+    return perLang;
+  }
+
+  async function runNarrowCodeThoughtScenario() {
+    const btn360 = doc.querySelector?.('[data-pane-w="360"]');
+    if (btn360) btn360.click();
+    renderConversation?.('11111111-2222-4333-8444-555555555555');
+    const cur = guard.getConfig();
+    guard.updateConfig({
+      modules: { ...cur.modules, readingNav: true, thoughtTranslate: true },
+      readingCollapseLines: 40,
+    });
+    guard.readingNav?.sync?.();
+    await guard.evaluateNow?.();
+    if (typeof triggerStreamThought === 'function') await triggerStreamThought();
+    else doc.getElementById('btn-sim-stream-thought')?.click();
+    for (let i = 0; i < 35; i += 1) {
+      const card = doc.querySelector?.('[data-ag-sag-thought-card="1"], [data-testid="thinking-panel"]');
+      if (card && String(card.textContent || '').includes('避免流式输出期间触发布局重算')) break;
+      await sleep(40);
+    }
+    const mainRect = simMainPane?.getBoundingClientRect?.() || { width: 360 };
+    const thoughtCard = doc.querySelector?.('[data-ag-sag-thought-card="1"], [data-testid="thinking-panel"]');
+    const thoughtFinalRendered = Boolean(thoughtCard && String(thoughtCard.textContent || '').includes('避免流式输出期间触发布局重算'));
+    results.narrowCodeThought = {
+      paneWidthPx: Math.round(mainRect.width),
+      mainPaneOverflow: simMainPane ? simMainPane.scrollWidth > simMainPane.clientWidth + 2 : false,
+      activeCid: typeof getActiveCid === 'function' ? getActiveCid() : '',
+      collapsedBlocks: doc.querySelectorAll?.('[data-ag-sag-code-folded="1"]')?.length || 0,
+      thoughtTranslated: thoughtFinalRendered,
+      thoughtFinalRendered,
+    };
+    appendLog('[SCENARIO 2 · 360px CODE+THOUGHT] ' + JSON.stringify(results.narrowCodeThought));
+    return results.narrowCodeThought;
+  }
+
+  async function runPrismHotScenario() {
+    if (themeStudioSel) {
+      themeStudioSel.value = 'obsidian-prism';
+      themeStudioSel.dispatchEvent(new Event('change'));
+    } else {
+      const cur = guard.getConfig();
+      guard.updateConfig({ themePreset: 'obsidian-prism', modules: { ...cur.modules, themeStudio: true } });
+    }
+    doc.getElementById('btn-toggle-prism-coexist')?.click();
+    for (let i = 0; i < 15; i += 1) {
+      await sleep(30);
+      const coexistOnNow = typeof getSimPrismCoexistOn === 'function' ? Boolean(getSimPrismCoexistOn()) : false;
+      const hasShadow = Boolean(doc.getElementById('ag-prism-pulse-bar')?.shadowRoot?.querySelector?.('[data-testid="ag-sg-pv-sec"]'));
+      const hasOutsidePill = Boolean(doc.querySelector?.('[data-testid="ag-sg-status-pill"]'));
+      if ((coexistOnNow && hasShadow) || (!coexistOnNow && hasOutsidePill && !hasShadow)) break;
+    }
+    const sec = doc.getElementById('ag-cs-settings-sec');
+    const shadowBar = doc.getElementById('ag-prism-pulse-bar');
+    const coexistOnNow = typeof getSimPrismCoexistOn === 'function' ? Boolean(getSimPrismCoexistOn()) : false;
+    results.prismHot = {
+      coexistOn: coexistOnNow,
+      shadowBarMounted: Boolean(shadowBar),
+      sagEmbeddedInShadow: Boolean(shadowBar?.shadowRoot?.querySelector?.('[data-testid="ag-sg-pv-sec"]')),
+      settingsSecMounted: Boolean(sec),
+      sagEmbeddedInSettings: Boolean(sec?.querySelector?.('[data-testid="ag-sag-suite-panel"], .ag-sag-suite-panel')),
+      pillRestoredOutside: !coexistOnNow && Boolean(doc.querySelector?.('[data-testid="ag-sg-status-pill"]')),
+    };
+    appendLog('[SCENARIO 3 · PRISM HOT] ' + JSON.stringify(results.prismHot));
+    return results.prismHot;
+  }
+
+  async function runNovFaultScenario() {
+    novScenarioPhase = novScenarioPhase === 1 ? 2 : 1;
+    if (novScenarioPhase === 1) {
+      simNov.bridgeOffline = false;
+      simNov.installed = false;
+      pushSimNovState?.('场景 4-A：切换至未安装 agy-NOV');
+      const feedRes = await guard.novSynergy.fetchFeed();
+      results.novUninstalled = {
+        installed: simNov.installed,
+        feedOk: Boolean(feedRes?.ok),
+        error: feedRes?.error || null,
+        feedStale: Boolean(feedRes?.feed?.stale),
+      };
+      appendLog('[SCENARIO 4-A · NOV UNINSTALLED] ' + JSON.stringify(results.novUninstalled));
+      return results.novUninstalled;
+    }
+
+    simNov.bridgeOffline = false;
+    simNov.installed = true;
+    pushSimNovState?.('场景 4-B：恢复安装并模拟 writeLockActive=true + 断连');
+    win.__agSagBridgeReceiver?.onPush?.({
+      event: 'nov:feed',
+      available: true,
+      feed: { spec: { available: true, writeLockActive: true, activeSpecId: 'sim-spec', activeSpecTitle: 'WriteLock Guard' } },
+    });
+    simNov.bridgeOffline = true;
+    win.__agSagBridgeReceiver?.onPush?.({ event: 'nov:disconnected', error: 'Simulated bridge disconnected' });
+
+    const cur = guard.getConfig();
+    if (!cur.modules?.promptQueue) guard.updateConfig({ modules: { ...cur.modules, promptQueue: true } });
+    const hadPaused = Boolean(guard.promptQueue?.getDebugState?.()?.paused);
+    const existingIdsBefore = new Set((guard.promptQueue?.getItems?.() || []).map((x) => x.id));
+
+    // Probe queue capacity BEFORE unpausing so a full (20/20) paused user queue never gets unpaused or drained
+    const blockedItem = guard.promptQueue?.enqueue?.('[Scenario4] WriteLock blocked smoke item');
+    if (!blockedItem?.id) {
+      const feedNow = guard?.novSynergy?.getFeed?.();
+      results.novDisconnected = {
+        connected: Boolean(guard?.novSynergy?.isConnected?.()),
+        stale: Boolean(feedNow?.stale),
+        writeLockActive: Boolean(feedNow?.spec?.writeLockActive),
+        queueBlocked: null,
+        unlockedDispatched: null,
+        queueFullSkipped: true,
+        preservedUserItems: true,
+        skipReason: 'queue-full',
+      };
+      refreshModuleHuds?.();
+      appendLog('[SCENARIO 4-B · NOV DISCONNECT LOCK] queue full (20/20), skipped without altering paused user queue');
+      return results.novDisconnected;
+    }
+
+    guard.promptQueue?.setPaused?.(false);
+    guard.promptQueue?.sync?.();
+    await sleep(460);
+
+    const feedWhileLocked = guard?.novSynergy?.getFeed?.();
+    const connectedWhileLocked = Boolean(guard?.novSynergy?.isConnected?.());
+    const pqDbg = guard?.promptQueue?.getDebugState?.();
+    const queueBlocked = Boolean(
+      !pqDbg?.paused &&
+        pqDbg?.lastSkipReason === 'spec-write-lock' &&
+        !simDispatchedQueueIds.has(blockedItem.id)
+    );
+    guard.promptQueue?.remove?.(blockedItem.id);
+
+    // Enqueue positive-control item BEFORE clearing writeLock so a failed enqueue never unblocks user items
+    const ctrlItem = guard.promptQueue?.enqueue?.('[Scenario4] Unlocked dispatch control');
+    let unlockedDispatched = false;
+    let queueFullSkipped = false;
+    if (!ctrlItem?.id) {
+      queueFullSkipped = true;
+      if (hadPaused) guard.promptQueue?.setPaused?.(true);
+    } else {
+      guard.promptQueue?.moveToTop?.(ctrlItem.id);
+      simNov.bridgeOffline = false;
+      win.__agSagBridgeReceiver?.onPush?.({
+        event: 'nov:feed',
+        available: true,
+        feed: { spec: { available: true, writeLockActive: false, activeSpecId: 'sim-spec', activeSpecTitle: 'Unlocked' } },
+      });
+      guard.promptQueue?.sync?.();
+
+      for (let i = 0; i < 65; i += 1) {
+        if (simDispatchedQueueIds.has(ctrlItem.id)) {
+          unlockedDispatched = true;
+          break;
+        }
+        await sleep(20);
+      }
+      if (hadPaused) guard.promptQueue?.setPaused?.(true);
+      if (!unlockedDispatched) guard.promptQueue?.remove?.(ctrlItem.id);
+    }
+
+    const remainingIdsAfter = new Set((guard.promptQueue?.getItems?.() || []).map((x) => x.id));
+    let preservedUserItems = true;
+    for (const uid of existingIdsBefore) {
+      if (!remainingIdsAfter.has(uid)) preservedUserItems = false;
+    }
+
+    results.novDisconnected = {
+      connected: connectedWhileLocked,
+      stale: Boolean(feedWhileLocked?.stale),
+      writeLockActive: Boolean(feedWhileLocked?.spec?.writeLockActive),
+      queueBlocked,
+      unlockedDispatched: queueFullSkipped ? null : unlockedDispatched,
+      queueFullSkipped,
+      preservedUserItems,
+      skipReason: pqDbg?.lastSkipReason || null,
+    };
+    refreshModuleHuds?.();
+    appendLog('[SCENARIO 4-B · NOV DISCONNECT LOCK] ' + JSON.stringify(results.novDisconnected));
+    return results.novDisconnected;
+  }
+
+  doc.getElementById?.('btn-scenario-i18n-9')?.addEventListener?.('click', runI18n9Scenario);
+  doc.getElementById?.('btn-scenario-narrow-code-thought')?.addEventListener?.('click', runNarrowCodeThoughtScenario);
+  doc.getElementById?.('btn-scenario-prism-hot')?.addEventListener?.('click', runPrismHotScenario);
+  doc.getElementById?.('btn-scenario-nov-fault')?.addEventListener?.('click', runNovFaultScenario);
+
+  return {
+    runI18n9Scenario,
+    runNarrowCodeThoughtScenario,
+    runPrismHotScenario,
+    runNovFaultScenario,
+  };
+}
+
+export function buildHtmlPage({ bundleMode = false } = {}) {
+  const coreScriptTag = bundleMode
+    ? '<script src="/bundle-inject.js"></script>'
+    : '<script src="/workbench-core.js"></script>';
 
   return `<!doctype html>
 <html lang="zh-CN" data-ag-cs-lang="zh-CN" data-color-scheme="dark">
@@ -81,7 +428,14 @@ export function buildHtmlPage() {
       --border:rgba(242,237,228,.16); --warning:#f59e0b; --error:#f87171; --success:#34d399;
     }
     *{box-sizing:border-box}
-    body{margin:0;background:var(--background);color:var(--foreground);font:13px/1.55 Inter,system-ui,-apple-system,sans-serif;display:grid;grid-template-columns:255px 330px 1fr;min-height:100vh;}
+    body{margin:0;background:var(--background);color:var(--foreground);font:13px/1.55 Inter,system-ui,-apple-system,sans-serif;display:grid;grid-template-columns:255px 330px minmax(0,1fr);min-height:100vh;overflow-x:hidden;}
+    .sidebar-sim,aside.controls,main,.ctl-group{min-width:0;max-width:100%;}
+    @media (max-width:980px){body{grid-template-columns:minmax(0,1fr);} .sidebar-sim,aside.controls{max-height:none;border-right:0;border-bottom:1px solid var(--border);} main{padding:12px;}}
+    .sim-split-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 10px;border:1px solid var(--border);border-radius:10px;background:var(--card);font-size:11.5px;color:var(--muted-foreground);}
+    .sim-dlg-nav{display:flex;gap:6px;align-items:center;margin-bottom:6px;}
+    .sim-dlg-active-tab{padding:4px 10px;border-radius:7px;border:1px solid rgba(148,163,184,.32);background:#ffffff;font:600 12px/1.3 inherit;cursor:pointer;}
+    [data-testid="thinking-panel"]{margin:6px 0;padding:8px 10px;border-radius:9px;border:1px dashed var(--border);background:color-mix(in srgb,var(--background) 60%,transparent);font-size:12px;}
+    [data-testid="thinking-collapsible-trigger"]{appearance:none;border:0;background:transparent;color:var(--muted-foreground);font:600 11.5px/1.3 inherit;cursor:pointer;padding:0;margin-bottom:4px;}
     .sidebar-sim{border-right:1px solid var(--border);padding:12px;background:color-mix(in srgb,var(--card) 94%,var(--background));display:flex;flex-direction:column;gap:8px;}
     .sim-hint{font-size:11px;line-height:1.45;color:var(--muted-foreground);margin:0 0 2px 0;}
     .conv-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 9px;border-radius:8px;border:1px solid var(--border);background:var(--card);font-size:12px;cursor:pointer;transition:border-color 120ms ease,background 120ms ease;}
@@ -97,12 +451,13 @@ export function buildHtmlPage() {
     .ctl-group{border:1px solid var(--border);border-radius:10px;padding:9px 10px;background:color-mix(in srgb,var(--background) 55%,var(--card));display:flex;flex-direction:column;gap:7px;}
     .ctl-row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;}
     main{padding:18px 22px;display:flex;flex-direction:column;max-width:920px;width:100%;margin:0 auto;gap:12px;}
+    pre{max-width:100%;overflow-x:auto;}
     .chat-header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-bottom:8px;border-bottom:1px solid var(--border);font-size:12.5px;font-weight:600;}
     .host-ui-zone{border:1px solid var(--border);border-radius:12px;padding:12px 14px;background:var(--card);display:flex;flex-direction:column;gap:9px;}
     .host-ui-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--muted-foreground);}
     .host-nav-row{display:flex;flex-wrap:wrap;gap:6px;}
-    .host-pill{padding:4px 9px;border-radius:8px;border:1px solid var(--border);background:var(--secondary);font-size:12px;font-weight:500;}
-    .host-meta-row{display:flex;flex-wrap:wrap;gap:10px;font-size:12px;color:var(--muted-foreground);}
+    .host-pill{padding:4px 9px;border-radius:8px;border:1px solid var(--border);background:var(--secondary);font-size:12px;font-weight:500;max-width:100%;overflow-wrap:anywhere;word-break:break-word;}
+    .host-meta-row{display:flex;flex-wrap:wrap;gap:10px;font-size:12px;color:var(--muted-foreground);overflow-wrap:anywhere;}
     .host-immunity-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding-top:6px;border-top:1px dashed var(--border);font-size:12px;}
     .slash-cmd{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;padding:2px 6px;border-radius:6px;background:color-mix(in srgb,var(--primary) 16%,transparent);color:var(--primary);font-weight:600;}
     .host-immunity-row code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;padding:2px 6px;border-radius:6px;background:var(--background);border:1px solid var(--border);}
@@ -136,7 +491,7 @@ export function buildHtmlPage() {
     textarea{width:100%;min-height:58px;background:transparent;border:0;outline:none;color:var(--foreground);font:inherit;resize:vertical;}
     .composer-foot{display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--muted-foreground);}
     pre.md-out{margin:0;padding:9px;border-radius:9px;border:1px solid var(--border);background:var(--background);color:var(--foreground);font:11px/1.45 ui-monospace,SFMono-Regular,monospace;max-height:190px;overflow:auto;white-space:pre-wrap;}
-    .nov-mirror-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;}
+    .nov-mirror-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(84px,1fr));gap:4px;}
     .nov-mirror-pill{display:flex;align-items:center;justify-content:space-between;gap:4px;padding:3px 6px;border-radius:6px;border:1px solid var(--border);background:var(--background);font-size:10.5px;color:var(--muted-foreground);transition:border-color 140ms ease,background 140ms ease,color 140ms ease;}
     .nov-mirror-pill[data-on="1"]{border-color:color-mix(in srgb,var(--success) 55%,transparent);background:color-mix(in srgb,var(--success) 12%,var(--background));color:var(--foreground);font-weight:600;}
     .nov-mirror-pill[data-net="1"][data-on="1"]{border-color:color-mix(in srgb,var(--warning) 60%,transparent);background:color-mix(in srgb,var(--warning) 14%,var(--background));color:var(--warning);}
@@ -144,7 +499,13 @@ export function buildHtmlPage() {
     .sim-settings-dialog .p-6{padding:14px 16px;}
     .sim-settings-dialog .space-y-2{display:flex;flex-direction:column;gap:6px;}
     .sim-settings-dialog h2{font-size:13px;text-transform:none;letter-spacing:-.01em;color:var(--foreground);font-weight:600;}
+    .sim-settings-dialog[hidden]{display:none!important;}
     .sim-settings-sub{font-size:11px;color:var(--muted-foreground);}
+    .sim-aux-pane{border:1px dashed var(--border);border-radius:12px;padding:10px 12px;background:color-mix(in srgb,var(--card) 82%,var(--background));display:flex;flex-direction:column;gap:8px;}
+    .sim-aux-pane[hidden]{display:none!important;}
+    .sim-artifact-view{border:1px solid var(--border);border-radius:9px;padding:8px 10px;background:var(--background);font-size:12px;}
+    .browser-hole-frame{border:1px solid color-mix(in srgb,var(--primary) 45%,transparent);border-radius:8px;padding:8px 10px;background:color-mix(in srgb,var(--primary) 8%,var(--card));font-size:11.5px;color:var(--foreground);}
+    .browser-hole-frame[hidden]{display:none!important;}
   </style>
 </head>
 <body>
@@ -198,6 +559,7 @@ export function buildHtmlPage() {
         <button class="ctl approve" id="btn-ext-nov-power">模拟外部 agy-NOV 切到 power 预设</button>
         <button class="ctl danger" id="btn-ext-nov-guard-off">模拟外部关闭 guard</button>
         <button class="ctl" id="btn-ext-nov-toggle-install">切换已安装/未安装态</button>
+        <button class="ctl danger" id="btn-ext-nov-disconnect">模拟桥接断连 (nov:disconnected)</button>
       </div>
     </div>
 
@@ -219,6 +581,19 @@ export function buildHtmlPage() {
       </label>
       <div class="ctl-row">
         <button class="ctl" id="btn-demo-custom-pack">加载示例自定义语言包</button>
+        <button class="ctl" id="btn-toggle-i18n-conflict">冲突策略：礼让 Prism</button>
+      </div>
+      <div class="ctl-row" data-testid="sim-lang-pills">
+        <button class="ctl" data-sim-lang="zh-CN">中</button>
+        <button class="ctl" data-sim-lang="zh-TW">繁</button>
+        <button class="ctl" data-sim-lang="ja">日</button>
+        <button class="ctl" data-sim-lang="ko">한</button>
+        <button class="ctl" data-sim-lang="ru">RU</button>
+        <button class="ctl" data-sim-lang="de">DE</button>
+        <button class="ctl" data-sim-lang="fr">FR</button>
+        <button class="ctl" data-sim-lang="es">ES</button>
+        <button class="ctl" data-sim-lang="pt-BR">PT</button>
+        <button class="ctl" data-sim-lang="en">EN</button>
       </div>
       <div class="hud-box" id="host-i18n-hud">Host i18n：就绪</div>
     </div>
@@ -263,7 +638,7 @@ export function buildHtmlPage() {
           <option value="matcha-journal">matcha-journal (抹茶手帐)</option>
           <option value="phantom-crimson">phantom-crimson (怪盗猩红)</option>
           <option value="doodle-sketch">doodle-sketch (线稿素描)</option>
-          <option value="pixel-terminal">pixel-terminal (像素极客)</option>
+          <option value="pixel-terminal">pixel-terminal (像素终端)</option>
           <option value="aurora-glass">aurora-glass (极光玻璃)</option>
         </select>
       </label>
@@ -364,17 +739,41 @@ export function buildHtmlPage() {
         <button class="ctl" id="btn-open-pl">打开提示词库 (Ctrl+Alt+P)</button>
         <button class="ctl" id="btn-remount">卸载重挂 (0 残留)</button>
       </div>
+      <div class="ctl-row">
+        <button class="ctl" id="btn-toggle-prism-coexist">模拟 Prism 共存态 (Shadow HUD)</button>
+        <button class="ctl" id="btn-sim-stream-thought">▶ 实时流式思考翻译</button>
+        <button class="ctl danger" id="btn-sim-translate-err">⚠ 思考翻译失败态 (401)</button>
+        <button class="ctl" id="btn-sim-stream-race">🔀 流式切会话串台防护</button>
+      </div>
     </div>
 
     <h2>实时事件 / 审计与脱敏导出预览</h2>
     <pre class="md-out" id="log-out">就绪！上方可体验 10 国原生热译、一键预设、提示词队列、安全自动审批与配额脉冲。</pre>
   </aside>
 
-  <main>
+  <main id="sim-main-pane">
+    <div class="sim-split-bar" data-testid="sim-pane-width-bar" data-ag-no-i18n="1">
+      <span>分屏与宿主布局模拟：</span>
+      <div class="ctl-row">
+        <button class="ctl active" data-pane-w="full">全宽</button>
+        <button class="ctl" data-pane-w="720">720px</button>
+        <button class="ctl" data-pane-w="440">440px (分屏)</button>
+        <button class="ctl" data-pane-w="360">360px (极窄)</button>
+        <button class="ctl" id="btn-toggle-native-dlg">隐藏原生设置弹窗 (测降级抽屉)</button>
+        <button class="ctl" id="btn-toggle-browser-hole">开关浏览器嵌洞 (browser-hole)</button>
+        <button class="ctl" id="btn-toggle-aux-pane">开关辅助产物窗格</button>
+      </div>
+      <div class="ctl-row" data-testid="sim-combo-scenarios" style="margin-top:6px">
+        <button class="ctl" id="btn-scenario-i18n-9" data-scenario="i18n-long">场景 1: 9 语种长文案</button>
+        <button class="ctl" id="btn-scenario-narrow-code-thought" data-scenario="narrow-code-thought">场景 2: 360px 长代码+流式思考</button>
+        <button class="ctl" id="btn-scenario-prism-hot" data-scenario="prism-hot">场景 3: Prism 共存热切</button>
+        <button class="ctl" id="btn-scenario-nov-fault" data-scenario="nov-fault">场景 4: NOV 未装与断连写锁</button>
+      </div>
+    </div>
     <!-- 模拟 Antigravity 原生英文 UI 区块（供 Host i18n 实时热译与物理免疫验证） -->
     <section class="host-ui-zone" id="sim-host-ui-zone" data-testid="sim-host-ui-zone">
       <div class="host-ui-head" data-ag-no-i18n="1">
-        <strong>模拟 Antigravity 原生英文 UI 区块 · Host i18n 热译与物理免疫演练</strong>
+        <strong>模拟 Antigravity 原生英文 UI 区块 · Host i18n 热译与长文案折行</strong>
         <span id="host-i18n-badge" class="badge ok">10 Locales Live</span>
       </div>
       <div class="host-nav-row">
@@ -382,6 +781,9 @@ export function buildHtmlPage() {
         <span class="host-pill" id="sim-ui-appearance">Appearance</span>
         <span class="host-pill" id="sim-ui-new-conv">New Conversation</span>
         <span class="host-pill" id="sim-ui-mcp">MCP Servers</span>
+        <span class="host-pill" id="sim-ui-shortcuts">Keyboard Shortcuts</span>
+        <span class="host-pill" id="sim-ui-sync-ext">Compact conversation history to free up context</span>
+        <span class="host-pill" id="sim-ui-long-term">Waiting for Approval to Run Command</span>
       </div>
       <div class="host-meta-row">
         <span id="sim-ui-files-changed">3 files changed</span>
@@ -406,13 +808,32 @@ export function buildHtmlPage() {
       </div>
     </section>
 
-    <!-- 模拟 Antigravity 原生 Settings -> Appearance 面板（供 prism-bridge 直接挂载类 Prism 原生质感 agy-Sag 控制中心 + agy-NOV 双星联动） -->
+    <!-- 模拟 Antigravity 原生 Settings -> Appearance 面板（供 prism-bridge 挂载 agy-Sag 设置中心与 agy-NOV 联动区） -->
     <section class="sim-settings-dialog" role="dialog" aria-label="Antigravity Settings" id="sim-native-settings">
       <div class="p-6">
         <div class="space-y-2">
+          <div class="sim-dlg-nav">
+            <button type="button" class="bg-white sim-dlg-active-tab" data-testid="sim-dialog-active-pill" data-ag-no-i18n="1">Appearance</button>
+            <button type="button" class="ctl" data-ag-no-i18n="1">Editor</button>
+          </div>
           <h2>Appearance</h2>
-          <div class="sim-settings-sub" data-ag-no-i18n="1">模拟 Antigravity 原生设置页 · 下方由 prism-bridge.js 自动注入内嵌式 agy-Sag 控制中心与 ✦ agy-NOV 双星热控区</div>
+          <div class="sim-settings-sub" data-ag-no-i18n="1">模拟原生设置页 · 下方自动嵌入 agy-Sag 与 agy-NOV 设置面板</div>
         </div>
+      </div>
+    </section>
+    <div id="sim-prism-host-stage"></div>
+
+    <!-- 模拟宿主的辅助产物窗格与内置浏览器孔洞（测试 auxiliary-pane / artifact-view / data-has-browser-hole 避让与主题联动） -->
+    <section id="sim-aux-pane" class="sim-aux-pane" data-testid="auxiliary-pane" hidden>
+      <div class="host-ui-head" data-ag-no-i18n="1">
+        <strong>辅助分栏 · auxiliary-pane & artifact-view</strong>
+        <span class="badge">Preview</span>
+      </div>
+      <div class="sim-artifact-view" data-testid="artifact-view">
+        <div>Inspecting build artifacts and keyboard navigation across panes.</div>
+      </div>
+      <div id="sim-browser-hole" class="browser-hole-frame" hidden data-ag-no-i18n="1">
+        [data-has-browser-hole="true"] 宿主内嵌浏览器视图占位（测试主题遮罩与浮层穿透安全）
       </div>
     </section>
 
@@ -431,13 +852,15 @@ export function buildHtmlPage() {
     <div class="chat" id="conv-view" data-testid="conversation-view" data-cascade-id="11111111-2222-4333-8444-555555555555"></div>
     <div class="composer-wrap">
       <div data-testid="agent-input-box">
-        <textarea id="composer" placeholder="在此输入草稿可测试“草稿零覆盖保护”与提示词队列防抢占互锁..."></textarea>
+        <textarea id="composer" placeholder="在此输入草稿可测试“草稿零覆盖保护”、// 触发提示词库与提示词队列防抢占互锁..."></textarea>
         <div class="rich-caret-box" data-side-panel-focus-scope="true" data-ag-no-i18n="1">
           <div id="sim-rich-composer" class="rich-caret-ed" contenteditable="true" spellcheck="false">在此富文本预览槽输入或移动光标，可实时体验 FastDOM Smooth Caret（中文 IME 组词自动避让）</div>
         </div>
         <div class="composer-foot" data-ag-no-i18n="1">
           <span id="ctx-status">Context: 82% (420K / 512K)</span>
-          <div style="display:flex;gap:8px;align-items:center">
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <button type="button" id="btn-composer-slash" class="ctl">// 触发词库</button>
+            <button type="button" id="btn-composer-ime" class="ctl">IME 组词防抢占</button>
             <button id="stop-btn" class="ctl" data-testid="stop-button" hidden>Stop</button>
             <button id="send-btn" class="ctl" data-testid="send-button">Send</button>
           </div>
@@ -445,9 +868,7 @@ export function buildHtmlPage() {
       </div>
     </div>
   </main>
-  <script>
-${coreScript}
-  </script>
+  ${coreScriptTag}
   <script>
     const slider = document.getElementById('pct-slider');
     const pctVal = document.getElementById('pct-val');
@@ -630,10 +1051,52 @@ ${coreScript}
           pre.style.borderRadius = '8px';
           pre.style.background = 'rgba(2,6,23,0.45)';
           pre.style.fontSize = '11px';
-          pre.textContent = Array.from({ length: t.codeLines }, (_, i) =>
+          const lines = Array.from({ length: t.codeLines }, (_, i) =>
             '  // line ' + String(i + 1).padStart(2, '0') + ': telemetry.record({ turn: ' + (i + 1) + ', zeroHas: true });'
-          ).join('\\n');
+          );
+          lines[1] = '  const veryLongUnbrokenTokenChain = "alpha/beta/gamma/delta/epsilon/zeta/eta/theta/iota/kappa/lambda/mu/nu/xi/omicron/pi/rho/sigma/tau/upsilon/phi/chi/psi/omega";';
+          pre.textContent = lines.join('\\n');
           ba.appendChild(pre);
+
+          const tp = document.createElement('div');
+          tp.setAttribute('data-testid', 'thinking-panel');
+          const tb = document.createElement('button');
+          tb.type = 'button';
+          tb.setAttribute('data-testid', 'thinking-collapsible-trigger');
+          tb.setAttribute('aria-expanded', 'true');
+          tb.textContent = 'Thought for 4s';
+          const tpTxt = document.createElement('div');
+          tpTxt.textContent = 'Inspecting MutationObserver debouncing across split composer panes to prevent ResizeObserver feedback loops during streaming.';
+          tp.appendChild(tb);
+          tp.appendChild(tpTxt);
+          ba.appendChild(tp);
+
+          const mmWrap = document.createElement('div');
+          mmWrap.className = 'mermaid';
+          mmWrap.style.marginTop = '8px';
+          const svgNs = 'http://www.w3.org/2000/svg';
+          const svg = document.createElementNS(svgNs, 'svg');
+          svg.setAttribute('id', 'mermaid-1');
+          svg.setAttribute('viewBox', '0 0 180 42');
+          svg.setAttribute('width', '180');
+          svg.setAttribute('height', '42');
+          const r1 = document.createElementNS(svgNs, 'rect');
+          r1.setAttribute('x', '2'); r1.setAttribute('y', '4'); r1.setAttribute('width', '60'); r1.setAttribute('height', '32'); r1.setAttribute('rx', '6');
+          r1.setAttribute('fill', 'rgba(49,134,255,0.16)'); r1.setAttribute('stroke', '#3186ff');
+          const t1 = document.createElementNS(svgNs, 'text');
+          t1.setAttribute('x', '32'); t1.setAttribute('y', '24'); t1.setAttribute('text-anchor', 'middle'); t1.setAttribute('fill', 'currentColor'); t1.setAttribute('font-size', '11');
+          t1.textContent = 'Prompt';
+          const l1 = document.createElementNS(svgNs, 'line');
+          l1.setAttribute('x1', '62'); l1.setAttribute('y1', '20'); l1.setAttribute('x2', '114'); l1.setAttribute('y2', '20'); l1.setAttribute('stroke', 'currentColor');
+          const r2 = document.createElementNS(svgNs, 'rect');
+          r2.setAttribute('x', '114'); r2.setAttribute('y', '4'); r2.setAttribute('width', '62'); r2.setAttribute('height', '32'); r2.setAttribute('rx', '6');
+          r2.setAttribute('fill', 'rgba(16,185,129,0.16)'); r2.setAttribute('stroke', '#10b981');
+          const t2 = document.createElementNS(svgNs, 'text');
+          t2.setAttribute('x', '145'); t2.setAttribute('y', '24'); t2.setAttribute('text-anchor', 'middle'); t2.setAttribute('fill', 'currentColor'); t2.setAttribute('font-size', '11');
+          t2.textContent = 'Guard';
+          svg.appendChild(r1); svg.appendChild(t1); svg.appendChild(l1); svg.appendChild(r2); svg.appendChild(t2);
+          mmWrap.appendChild(svg);
+          ba.appendChild(mmWrap);
         }
 
         convView.appendChild(bu);
@@ -703,8 +1166,8 @@ ${coreScript}
       if (aa) {
         autoAcceptChk.checked = Boolean(aa.enabled);
         autoAcceptHud.textContent = aa.enabled
-          ? '已开启 (' + aa.policy + ') · 放行 ' + aa.totalAccepted + ' | 铁壁拦截 ' + aa.totalDeniedHard + ' | 跳过 ' + aa.totalSkippedPolicy
-          : '关闭态（勾选上方开关启用 dev-flow 演练）';
+          ? '已开启 (' + aa.policy + ') · 已确认 ' + aa.totalAccepted + ' | 已拦截高危 ' + aa.totalDeniedHard + ' | 已跳过 ' + aa.totalSkippedPolicy
+          : '关闭态（勾选上方开关启用规则演练）';
       }
 
       // Quota Pulse HUD
@@ -779,7 +1242,7 @@ ${coreScript}
         if (!isSafe && res.deniedHard > 0) {
           card.setAttribute('data-demo-result', 'denied');
           statusBadge.className = 'badge err';
-          statusBadge.textContent = '铁壁黑名单已强制拦截';
+          statusBadge.textContent = '高危命令已拦截';
         }
       }
       refreshModuleHuds();
@@ -790,6 +1253,7 @@ ${coreScript}
     const novMirrorGrid = document.getElementById('nov-mirror-grid');
     const simNov = {
       installed: true,
+      bridgeOffline: false,
       version: '0.5.0',
       config: {
         schemaVersion: 1,
@@ -836,12 +1300,12 @@ ${coreScript}
       const snap = getSimNovSnapshot();
       const metas = window.__agSagNovSynergy?.NOV_MODULES_META || [];
       if (!snap.installed) {
-        novMirrorHud.textContent = '模拟状态：未安装 agy-NOV（右侧面板展示搭档推荐卡片）';
+        novMirrorHud.textContent = '模拟状态：未安装 agy-NOV（右侧面板展示安装引导卡片）';
       } else {
         novMirrorHud.textContent =
           'agy-NOV v' + snap.version +
-          ' · preset=' + snap.config.preset +
-          ' · ' + snap.enabledCount + '/13 模块 · ' + snap.toolCount + ' 工具';
+          ' · 预设：' + snap.config.preset +
+          ' · 已开启 ' + snap.enabledCount + ' 项 · ' + snap.toolCount + ' 个工具';
       }
       while (novMirrorGrid.firstChild) novMirrorGrid.removeChild(novMirrorGrid.firstChild);
       for (const m of metas) {
@@ -870,6 +1334,9 @@ ${coreScript}
 
     function simNovTransport(req) {
       const { reqId, type, payload = {} } = req || {};
+      if (simNov.bridgeOffline) {
+        return { ok: false, reqId, error: 'Simulated bridge disconnected' };
+      }
       const modApi = window.__agSagNovSynergy;
       if (type === 'sag:storage_audit') {
         return {
@@ -937,11 +1404,23 @@ ${coreScript}
         };
       }
       if (type === 'sag:nov_feed') {
+        if (!simNov.installed) {
+          return {
+            ok: true,
+            reqId,
+            data: {
+              available: false,
+              installed: false,
+              feed: null,
+            },
+          };
+        }
         return {
           ok: true,
           reqId,
           data: {
-            available: Boolean(simNov.installed),
+            available: true,
+            installed: true,
             feed: {
               guard: { blockedCount: 2, snapshotCount: 5, latestSnapshotId: 'snap-demo-05', latestBlocked: { ts: '2026-11-27T08:00:00Z', tool: 'bash', reason: 'Blocked .env secret read' } },
               radar: { awaitingCount: 1, runningCount: 1, headline: '1 awaiting approval' },
@@ -1003,6 +1482,9 @@ ${coreScript}
       return { ok: true, reqId, state: getSimNovSnapshot() };
     }
 
+    const simPendingTranslates = new Map();
+    const simDispatchedQueueIds = new Set();
+
     function mountGuard() {
       const mountFn = window.__agSagCore?.mountSag || window.__agSgCore?.mountSag || window.__agSgCore.mountSessionGuard;
       return mountFn({
@@ -1013,6 +1495,21 @@ ${coreScript}
         now: () => Date.now() + clockOffsetMs,
         promptQueueDispatchDelayMs: 400,
         autoAcceptCooldownMs: 250,
+        onTranslatorBridge: (type, payload) => {
+          if (type === 'sag:translate_text' && payload?.requestId) {
+            return new Promise((resolve) => {
+              const reqId = payload.requestId;
+              simPendingTranslates.set(reqId, resolve);
+              const timer = setTimeout(() => {
+                if (!simPendingTranslates.has(reqId)) return;
+                simPendingTranslates.delete(reqId);
+                resolve({ ok: true, data: { translated: '正在检查跨分屏输入框的监听防抖机制，避免流式输出期间触发布局重算。', engine: 'mt' } });
+              }, 3600);
+            });
+          }
+          if (type === 'sag:translate_status') return { ok: true, data: { engine: 'mt', configured: true } };
+          return { ok: true, data: {} };
+        },
         extendedPackLoader: async (loc) => {
           try {
             const resp = await fetch('/ext/' + encodeURIComponent(loc) + '.json');
@@ -1080,8 +1577,9 @@ ${coreScript}
           appendLog('[BLURRED OS ALERT] ' + ev.notifTitle + '\\n→ ' + ev.notifBody);
         },
         onPromptQueueDispatch: (item) => {
+          if (item?.id) simDispatchedQueueIds.add(item.id);
           const sess = SIM_SESSIONS[activeCid];
-          if (sess) {
+          if (sess && !String(item?.text || '').startsWith('[Scenario')) {
             sess.turns.push({ u: item.text, a: '（已由 Prompt Queue 自动出队发送并收到模拟回复）' });
             renderConversation(activeCid);
           }
@@ -1111,6 +1609,7 @@ ${coreScript}
 
     document.getElementById('btn-ext-nov-power').addEventListener('click', () => {
       simNov.installed = true;
+      simNov.bridgeOffline = false;
       const powerDef = window.__agSagNovSynergy?.NOV_PRESETS_MAP?.power;
       if (powerDef) {
         simNov.config.modules = { ...powerDef.modules };
@@ -1121,13 +1620,37 @@ ${coreScript}
 
     document.getElementById('btn-ext-nov-guard-off').addEventListener('click', () => {
       simNov.installed = true;
+      simNov.bridgeOffline = false;
       simNov.config.modules.guard = false;
-      pushSimNovState('外部 agy-NOV 关闭 guard（若开启 Auto-Accept 将触发双层护盾推荐）');
+      pushSimNovState('外部 agy-NOV 已关闭后台保护（开启自动确认时将推荐开启）');
     });
 
     document.getElementById('btn-ext-nov-toggle-install').addEventListener('click', () => {
+      simNov.bridgeOffline = false;
       simNov.installed = !simNov.installed;
-      pushSimNovState(simNov.installed ? '恢复模拟本地已安装 agy-NOV v0.5.0' : '切换为未安装 agy-NOV（展示双星搭档推荐卡片）');
+      pushSimNovState(simNov.installed ? '恢复模拟本地已安装 agy-NOV v0.5.0' : '切换为未安装 agy-NOV（展示配套插件推荐）');
+    });
+
+    document.getElementById('btn-ext-nov-disconnect').addEventListener('click', () => {
+      simNov.bridgeOffline = true;
+      window.__agSagBridgeReceiver?.onPush?.({
+        event: 'nov:feed',
+        available: true,
+        feed: { spec: { writeLockActive: true, activeSpecId: 'sim-spec', activeSpecTitle: 'Auth Harden Spec' } },
+      });
+      window.__agSagBridgeReceiver?.onPush?.({ event: 'nov:disconnected', error: 'Simulated bridge disconnected' });
+      const feed = guard?.novSynergy?.getFeed?.();
+      refreshModuleHuds();
+      appendLog('[AGY-NOV DISCONNECTED] 已触发 nov:disconnected · stale=' + Boolean(feed?.stale) + ' · writeLock=' + Boolean(feed?.spec?.writeLockActive));
+    });
+
+    document.getElementById('btn-toggle-i18n-conflict').addEventListener('click', (ev) => {
+      const cur = guard.getConfig();
+      const nextPolicy = cur.hostI18nConflictPolicy === 'takeover' ? 'yield' : 'takeover';
+      guard.updateConfig({ hostI18nConflictPolicy: nextPolicy });
+      ev.currentTarget.textContent = '冲突策略：' + (nextPolicy === 'takeover' ? 'ag-Sag 接管' : '礼让 Prism');
+      guard.hostI18n?.scanNow?.();
+      appendLog('[HOST I18N POLICY] hostI18nConflictPolicy -> ' + nextPolicy);
     });
 
     document.querySelectorAll('[data-preset-btn]').forEach((btn) => {
@@ -1270,7 +1793,7 @@ ${coreScript}
     compactGuardChk.addEventListener('change', () => {
       const cur = guard.getConfig();
       guard.updateConfig({
-        modules: { ...cur.modules, compactGuard: compactGuardChk.checked, themeStudio: true },
+        modules: { ...cur.modules, compactGuard: compactGuardChk.checked },
       });
       refreshModuleHuds();
       appendLog('[COMPACT GUARD] 已' + (compactGuardChk.checked ? '开启（环境光复用 onEvaluated）' : '关闭（ThemeStudio 独立兜底环境光检测器已接管）'));
@@ -1444,6 +1967,263 @@ ${coreScript}
       guard.evaluateNow().then(refreshModuleHuds);
       appendLog('[TEARDOWN TEST] Leftover owned nodes after destroy(): ' + leftover + ' -> Re-mounted cleanly.');
     });
+
+    // Split / narrow pane ResizeObserver simulation
+    const simMainPane = document.getElementById('sim-main-pane');
+    const simComposerWrap = document.querySelector('.composer-wrap');
+    document.querySelectorAll('[data-pane-w]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const w = btn.getAttribute('data-pane-w');
+        document.querySelectorAll('[data-pane-w]').forEach((b) => b.classList.toggle('active', b === btn));
+        if (w === 'full') {
+          simMainPane.style.maxWidth = '920px';
+          simMainPane.style.width = '';
+          simComposerWrap.style.maxWidth = '';
+          simComposerWrap.style.width = '';
+        } else {
+          simMainPane.style.maxWidth = w + 'px';
+          simMainPane.style.width = w + 'px';
+          simComposerWrap.style.maxWidth = '100%';
+          simComposerWrap.style.width = '';
+        }
+        try { window.dispatchEvent(new Event('resize')); } catch {}
+        guard?.statusPill?.sync?.();
+        appendLog('[PANE WIDTH] 切换对话窗格模拟宽度 -> ' + w + (w === 'full' ? '' : 'px'));
+      });
+    });
+
+    // Host dialog / browser-hole / auxiliary-pane / composer slash & IME toggles
+    const simNativeDlg = document.getElementById('sim-native-settings');
+    const simAuxPane = document.getElementById('sim-aux-pane');
+    const simBrowserHole = document.getElementById('sim-browser-hole');
+    document.getElementById('btn-toggle-native-dlg').addEventListener('click', (ev) => {
+      const hideNext = !simNativeDlg.hidden;
+      simNativeDlg.hidden = hideNext;
+      ev.currentTarget.classList.toggle('active', hideNext);
+      ev.currentTarget.textContent = hideNext ? '显示原生设置弹窗' : '隐藏原生设置弹窗 (测降级抽屉)';
+      guard?.prismBridge?.sync?.();
+      appendLog('[SETTINGS MODE] ' + (hideNext ? '已隐藏原生设置弹窗，降级采用独立设置抽屉 (Ctrl+Alt+,)' : '已恢复原生设置弹窗'));
+    });
+
+    document.getElementById('btn-toggle-aux-pane').addEventListener('click', (ev) => {
+      const showNext = simAuxPane.hidden;
+      simAuxPane.hidden = !showNext;
+      ev.currentTarget.classList.toggle('active', showNext);
+      guard?.hostI18n?.scanNow?.();
+      appendLog('[AUXILIARY PANE] auxiliary-pane & artifact-view -> ' + (showNext ? 'VISIBLE' : 'HIDDEN'));
+    });
+
+    document.getElementById('btn-toggle-browser-hole').addEventListener('click', (ev) => {
+      const active = document.body.getAttribute('data-has-browser-hole') === 'true';
+      if (active) {
+        document.body.removeAttribute('data-has-browser-hole');
+        simBrowserHole.hidden = true;
+      } else {
+        document.body.setAttribute('data-has-browser-hole', 'true');
+        simAuxPane.hidden = false;
+        simBrowserHole.hidden = false;
+      }
+      ev.currentTarget.classList.toggle('active', !active);
+      document.getElementById('btn-toggle-aux-pane').classList.toggle('active', !simAuxPane.hidden);
+      appendLog('[BROWSER HOLE] data-has-browser-hole=' + (!active ? 'true' : 'unset'));
+    });
+
+    document.getElementById('btn-composer-slash').addEventListener('click', () => {
+      composer.focus();
+      composer.value = '//';
+      if (typeof composer.setSelectionRange === 'function') composer.setSelectionRange(2, 2);
+      composer.dispatchEvent(new Event('input', { bubbles: true }));
+      appendLog('[PROMPT LIBRARY] 已在输入框填入 "//" 并派发 input 事件触发斜杠速填');
+    });
+
+    document.getElementById('btn-composer-ime').addEventListener('click', () => {
+      const ed = document.getElementById('sim-rich-composer');
+      ed.focus();
+      try {
+        ed.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: 'zhong' }));
+      } catch {
+        ed.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+      }
+      setTimeout(() => {
+        try {
+          ed.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '中文组词' }));
+        } catch {
+          ed.dispatchEvent(new Event('compositionend', { bubbles: true }));
+        }
+        appendLog('[IME GUARD] 已模拟 compositionstart -> compositionend 中文组词避让完成');
+      }, 280);
+    });
+
+    // Quick 10-language switcher buttons
+    document.querySelectorAll('[data-sim-lang]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const loc = btn.getAttribute('data-sim-lang');
+        hostLangSel.value = loc;
+        hostLangSel.dispatchEvent(new Event('change'));
+      });
+    });
+
+    // Live streaming thought translation (streaming marker -> completion -> chunks) + error retry demo
+    document.getElementById('btn-sim-stream-thought').addEventListener('click', async () => {
+      const cur = guard.getConfig();
+      if (!cur.modules?.thoughtTranslate) {
+        guard.updateConfig({ modules: { ...cur.modules, thoughtTranslate: true } });
+      }
+      const tp = document.querySelector('[data-testid="thinking-panel"]');
+      const tb = tp?.querySelector?.('[data-testid="thinking-collapsible-trigger"]');
+      if (!tp || !guard.thoughtTranslator) return;
+      if (tb) {
+        tb.textContent = 'Thinking...';
+        guard.thoughtTranslator.scanNow();
+        await new Promise((r) => setTimeout(r, 120));
+        tb.textContent = 'Thought for 5s';
+        guard.thoughtTranslator.scanNow();
+      }
+      const translatePromise = guard.thoughtTranslator.translatePanel(tp, { force: true });
+      await new Promise((r) => setTimeout(r, 60));
+      const reqId = Array.from(simPendingTranslates.keys()).pop();
+      if (reqId) {
+        guard.thoughtTranslator.applyStreamChunk(reqId, '正在检查跨分屏输入框的…');
+        await new Promise((r) => setTimeout(r, 120));
+        guard.thoughtTranslator.applyStreamChunk(reqId, '正在检查跨分屏输入框的监听防抖机制…');
+        await new Promise((r) => setTimeout(r, 120));
+        const res = simPendingTranslates.get(reqId);
+        simPendingTranslates.delete(reqId);
+        res?.({ ok: true, data: { translated: '正在检查跨分屏输入框的监听防抖机制，避免流式输出期间触发布局重算。', engine: 'mt' } });
+      }
+      await translatePromise;
+      appendLog('[STREAM THOUGHT] 思考链由 Thinking... 转入 Thought for 5s，分段流式译文渲染完成');
+    });
+
+    document.getElementById('btn-sim-translate-err').addEventListener('click', async () => {
+      const cur = guard.getConfig();
+      if (!cur.modules?.thoughtTranslate) {
+        guard.updateConfig({ modules: { ...cur.modules, thoughtTranslate: true } });
+      }
+      const tp = document.querySelector('[data-testid="thinking-panel"]');
+      if (!tp || !guard.thoughtTranslator) return;
+      const before = new Set(simPendingTranslates.keys());
+      const translatePromise = guard.thoughtTranslator.translatePanel(tp, { force: true });
+      await new Promise((r) => setTimeout(r, 40));
+      const reqId = Array.from(simPendingTranslates.keys()).find((k) => !before.has(k));
+      if (reqId) {
+        const res = simPendingTranslates.get(reqId);
+        simPendingTranslates.delete(reqId);
+        res?.({ ok: false, error: 'HTTP 401 Unauthorized: invalid API key' });
+      }
+      await translatePromise;
+      appendLog('[THOUGHT TRANSLATE ERROR] 已触发 401 本土化错误提示卡片（支持一键重试）');
+    });
+
+    document.getElementById('btn-sim-stream-race').addEventListener('click', async () => {
+      const cur = guard.getConfig();
+      if (!cur.modules?.thoughtTranslate) {
+        guard.updateConfig({ modules: { ...cur.modules, thoughtTranslate: true } });
+      }
+      const tp = document.querySelector('[data-testid="thinking-panel"]');
+      if (!tp || !guard.thoughtTranslator) return;
+      const beforeKeys = new Set(simPendingTranslates.keys());
+      const pendingPromise = guard.thoughtTranslator.translatePanel(tp, { force: true });
+      await new Promise((r) => setTimeout(r, 40));
+      const staleReqId = Array.from(simPendingTranslates.keys()).find((k) => !beforeKeys.has(k)) || '';
+      const appliedBeforeSwitch = staleReqId
+        ? guard.thoughtTranslator.applyStreamChunk(staleReqId, '切前合法分片 · ')
+        : false;
+      // Switch to another session while same requestId is still pending!
+      renderConversation('aaaaaaaa-1111-4111-8111-111111111111');
+      await guard.evaluateNow();
+      const appliedAfterSwitch = staleReqId ? guard.thoughtTranslator.applyStreamChunk(staleReqId, '旧会话迟到分片不应污染此处') : false;
+      const res = staleReqId ? simPendingTranslates.get(staleReqId) : null;
+      if (staleReqId) simPendingTranslates.delete(staleReqId);
+      res?.({ ok: true, data: { translated: 'stale', engine: 'mt' } });
+      await pendingPromise;
+      window.__agSagStreamRaceResult = { staleReqId, appliedBeforeSwitch, appliedAfterSwitch };
+      appendLog(
+        '[STREAM RACE GUARD] 切会话前接收=' + appliedBeforeSwitch +
+        ' -> 切会话后推入同 reqId 分片=' + appliedAfterSwitch + ' (期望 true -> false)'
+      );
+    });
+
+    // Obsidian Prism full coexistence simulation (Open Shadow DOM #ag-prism-pulse-bar -> #context-card + #ag-cs-settings-sec + .ag-cs-nav-outline-trigger)
+    let simPrismCoexistOn = false;
+    document.getElementById('btn-toggle-prism-coexist').addEventListener('click', async () => {
+      const stage = document.getElementById('sim-prism-host-stage');
+      simPrismCoexistOn = !simPrismCoexistOn;
+      if (simPrismCoexistOn) {
+        document.documentElement.setAttribute('data-ag-cs-style', '1');
+        document.documentElement.setAttribute('data-ag-cs-theme', 'obsidian');
+        while (stage.firstChild) stage.removeChild(stage.firstChild);
+
+        const prismSet = document.createElement('div');
+        prismSet.id = 'ag-cs-settings-sec';
+        const modGrp = document.createElement('div');
+        modGrp.setAttribute('data-ag-cs-group', 'modules');
+        const h = document.createElement('div');
+        h.textContent = 'Obsidian Prism Modules Host';
+        modGrp.appendChild(h);
+        prismSet.appendChild(modGrp);
+        stage.appendChild(prismSet);
+
+        const pulseBar = document.createElement('div');
+        pulseBar.id = 'ag-prism-pulse-bar';
+        const sr = pulseBar.attachShadow({ mode: 'open' });
+        const st = document.createElement('style');
+        st.textContent = '#context-card{border:1px solid rgba(148,163,184,.28);border-radius:10px;padding:8px 10px;background:rgba(17,24,39,.9);color:#eef1f7;font-size:11.5px;margin:8px 0;}';
+        const ctxCard = document.createElement('div');
+        ctxCard.id = 'context-card';
+        const qTxt = document.createElement('div');
+        qTxt.id = 'ag-prism-quota-5h';
+        qTxt.textContent = 'Prism 5h 86% · Weekly 91%';
+        ctxCard.appendChild(qTxt);
+        sr.appendChild(st);
+        sr.appendChild(ctxCard);
+        stage.appendChild(pulseBar);
+
+        const navTrig = document.createElement('button');
+        navTrig.type = 'button';
+        navTrig.className = 'ag-cs-nav-outline-trigger ctl';
+        navTrig.textContent = 'Prism Outline ☰';
+        stage.appendChild(navTrig);
+
+        window.__agPrismMetricsBridge = {
+          readSnapshot: () => ({
+            usedFraction: Number(slider.value) / 100,
+            usedTokens: Math.round((Number(slider.value) / 100) * 512000),
+            maxTokens: 512000,
+            quota: { groups: [{ id: 'gemini', fiveHour: { remainingPct: 86, resetInMs: 4200000 }, weekly: { remainingPct: 91, resetInMs: 360000000 } }] },
+          }),
+        };
+      } else {
+        document.documentElement.removeAttribute('data-ag-cs-style');
+        document.documentElement.removeAttribute('data-ag-cs-theme');
+        delete window.__agPrismMetricsBridge;
+        while (stage.firstChild) stage.removeChild(stage.firstChild);
+      }
+      document.getElementById('btn-toggle-prism-coexist').classList.toggle('active', simPrismCoexistOn);
+      guard.readingNav?.sync?.();
+      guard.prismBridge?.sync?.();
+      await guard.evaluateNow();
+      refreshModuleHuds();
+      appendLog('[PRISM COEXIST] ' + (simPrismCoexistOn ? '已开启 Prism 共存态：胶囊嵌入 Shadow DOM，设置嵌入 #ag-cs-settings-sec，阅读导轨已让位' : '已退出 Prism 共存态，恢复独立界面'));
+    });
+
+    // 4-Scenario Combo Verification Controls (shared with Node regression suite)
+    (${registerWorkbenchScenarios.toString()})({
+      doc: document,
+      win: window,
+      guard,
+      hostLangSel,
+      themeStudioSel,
+      simMainPane,
+      simNov,
+      renderConversation,
+      pushSimNovState,
+      refreshModuleHuds,
+      appendLog,
+      getActiveCid: () => activeCid,
+      getSimPrismCoexistOn: () => simPrismCoexistOn,
+      simDispatchedQueueIds,
+    });
   </script>
 </body>
 </html>`;
@@ -1453,32 +2233,62 @@ const EXT_LOCALE_ALLOWLIST = new Set(['zh-CN', 'zh-TW', 'ja', 'ko', 'es', 'fr', 
 
 export function startWorkbenchServer(port = DEFAULT_PORT) {
   const server = http.createServer((req, res) => {
-    const urlPath = String(req.url || '/').split('?')[0];
-    if (urlPath === '/' || urlPath === '/index.html') {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(buildHtmlPage());
-      return;
-    }
-    const extMatch = urlPath.match(/^\/ext\/([A-Za-z-]+)\.json$/);
-    if (extMatch && req.method === 'GET') {
-      const loc = extMatch[1];
-      if (!EXT_LOCALE_ALLOWLIST.has(loc)) {
-        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ ok: false, error: 'Unsupported locale' }));
+    try {
+      const rawUrl = String(req.url || '/');
+      const [urlPath, queryStr = ''] = rawUrl.split('?');
+      if (urlPath === '/' || urlPath === '/index.html') {
+        const bundleMode = /(?:^|&)mode=bundle(?:&|$)/.test(queryStr);
+        const html = buildHtmlPage({ bundleMode });
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(html);
         return;
       }
-      const extPath = path.join(REPO_ROOT, 'packages', 'core', 'locales', 'ext', `${loc}.json`);
-      if (!fs.existsSync(extPath)) {
-        res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ ok: false, error: 'Extended pack not found' }));
+      if (urlPath === '/workbench-core.js' && req.method === 'GET') {
+        const script = getWorkbenchCoreScript();
+        res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+        res.end(script);
         return;
       }
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(fs.readFileSync(extPath, 'utf8'));
-      return;
+      if (urlPath === '/bundle-inject.js' && req.method === 'GET') {
+        const script = getBundleInjectScript();
+        res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+        res.end(script);
+        return;
+      }
+      const extMatch = urlPath.match(/^\/ext\/([A-Za-z-]+)\.json$/);
+      if (extMatch && req.method === 'GET') {
+        const loc = extMatch[1];
+        if (!EXT_LOCALE_ALLOWLIST.has(loc)) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: false, error: 'Unsupported locale' }));
+          return;
+        }
+        const extPath = path.join(REPO_ROOT, 'packages', 'core', 'locales', 'ext', `${loc}.json`);
+        let extBody;
+        try {
+          extBody = fs.readFileSync(extPath, 'utf8');
+        } catch (readErr) {
+          if (readErr?.code === 'ENOENT') {
+            res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: false, error: 'Extended pack not found' }));
+            return;
+          }
+          throw readErr;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(extBody);
+        return;
+      }
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not found');
+    } catch (err) {
+      if (!res.headersSent) {
+        res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end(`Internal error: ${err?.message || 'unknown'}`);
+      } else {
+        try { res.destroy(); } catch {}
+      }
     }
-    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Not found');
   });
   return new Promise((resolve, reject) => {
     const onError = (err) => reject(err);
@@ -1496,13 +2306,86 @@ export async function runWorkbenchSmoke() {
     const { port } = srv.address();
     const res = await fetch(`http://127.0.0.1:${port}/`);
     const html = await res.text();
-    const missing = SMOKE_REQUIRED_MARKERS.filter((m) => !html.includes(m));
-    if (res.status !== 200 || missing.length > 0) {
-      throw new Error(`Unexpected smoke response: status=${res.status}, missing=[${missing.join(', ')}]`);
+    const coreRes = await fetch(`http://127.0.0.1:${port}/workbench-core.js`);
+    const coreJs = await coreRes.text();
+    const combined = `${html}\n${coreJs}`;
+    const missing = SMOKE_REQUIRED_MARKERS.filter((m) => !combined.includes(m));
+    if (res.status !== 200 || coreRes.status !== 200 || !html.includes('/workbench-core.js') || missing.length > 0) {
+      throw new Error(`Unexpected smoke response: status=${res.status}, coreStatus=${coreRes.status}, missing=[${missing.join(', ')}]`);
+    }
+    const bundleHtmlRes = await fetch(`http://127.0.0.1:${port}/?mode=bundle`);
+    const bundleHtml = await bundleHtmlRes.text();
+    if (bundleHtmlRes.status !== 200 || !bundleHtml.includes('auxiliary-pane') || !bundleHtml.includes('/bundle-inject.js')) {
+      throw new Error(`Unexpected /?mode=bundle response: status=${bundleHtmlRes.status}`);
+    }
+    const ruExtRes = await fetch(`http://127.0.0.1:${port}/ext/ru.json`);
+    if (ruExtRes.status !== 200) {
+      throw new Error(`Unexpected /ext/ru.json response: status=${ruExtRes.status}`);
+    }
+    const bRes = await fetch(`http://127.0.0.1:${port}/bundle-inject.js`);
+    const bundleJs = await bRes.text();
+    const bundleBytes = Buffer.byteLength(bundleJs, 'utf8');
+    if (bRes.status !== 200 || bundleBytes < 100000 || bundleBytes >= 960000 || !bundleJs.includes('agy-Sag')) {
+      throw new Error(`Unexpected /bundle-inject.js response: status=${bRes.status}, bytes=${bundleBytes}`);
+    }
+    const noop = () => {};
+    const mkNode = (tag) => ({
+      tagName: String(tag || 'DIV').toUpperCase(),
+      nodeType: 1,
+      style: {},
+      attributes: [],
+      children: [],
+      setAttribute() {},
+      getAttribute() { return null; },
+      removeAttribute() {},
+      appendChild(c) { this.children.push(c); return c; },
+      remove() {},
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      addEventListener: noop,
+      removeEventListener: noop,
+      closest() { return null; },
+      contains() { return false; },
+    });
+    const doc = {
+      documentElement: { ...mkNode('html'), lang: 'en', getAttribute: () => null },
+      head: mkNode('head'),
+      body: mkNode('body'),
+      createElement: mkNode,
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener: noop,
+      removeEventListener: noop,
+    };
+    const sandbox = {
+      document: doc,
+      navigator: { language: 'en' },
+      addEventListener: noop,
+      removeEventListener: noop,
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      console,
+    };
+    sandbox.window = sandbox;
+    sandbox.self = sandbox;
+    sandbox.top = sandbox;
+    sandbox.globalThis = sandbox;
+    const mountRes = vm.runInNewContext(bundleJs, sandbox, { timeout: 5000 });
+    if (!mountRes?.ok || !sandbox.__agSag) {
+      throw new Error(`Workbench /bundle-inject.js failed to mount cleanly in smoke VM`);
+    }
+    sandbox.__agSag.destroy?.();
+    if ('__agSag' in sandbox) {
+      throw new Error('Workbench /bundle-inject.js destroy() left __agSag global behind');
     }
     const bytes = Buffer.byteLength(html, 'utf8');
-    console.log(`[agy-Sag] Workbench smoke OK (HTTP ${res.status}, ${bytes} B, ${SMOKE_REQUIRED_MARKERS.length} markers verified)`);
-    return { ok: true, status: res.status, bytes, markers: SMOKE_REQUIRED_MARKERS };
+    console.log(
+      `[agy-Sag] Workbench smoke OK (HTTP ${res.status}, ${bytes} B, ${SMOKE_REQUIRED_MARKERS.length} markers, bundle=${bundleBytes} B mounted+destroyed)`
+    );
+    return { ok: true, status: res.status, bytes, bundleBytes, markers: SMOKE_REQUIRED_MARKERS };
   } finally {
     srv.close();
   }

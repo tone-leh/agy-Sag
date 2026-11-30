@@ -17,8 +17,35 @@
   function createOutlineBookmarksController(options = {}) {
     const win = options.win || globalRoot;
     const doc = options.doc || win?.document || null;
-    const storage = options.storage !== undefined ? options.storage : win?.localStorage || null;
     const coexist = options.coexist || resolveDep('__agSgCoexist', './coexist.js');
+    const uiEl = (tag, cls, txt, attrs, ch) => {
+      if (coexist?.el) return coexist.el(doc, tag, cls, txt, attrs, ch);
+      const n = doc.createElement(tag || 'div');
+      if (cls) n.className = cls;
+      if (txt != null && txt !== '') n.textContent = String(txt);
+      for (const k in attrs) {
+        const v = attrs[k];
+        if (v == null || v === false) continue;
+        if (k === 'disabled' || k === 'hidden') n[k] = true;
+        else if (k === 'title' || k === 'value' || k === 'type' || k === 'placeholder') n[k] = String(v);
+        n.setAttribute?.(k, v === true ? '' : String(v));
+      }
+      if (Array.isArray(ch)) for (let i = 0; i < ch.length; i += 1) if (ch[i]) n.appendChild(ch[i]);
+      return n;
+    };
+    const uiBtn = (cls, txt, attrs, fn, stop, ch) => {
+      if (coexist?.btn) return coexist.btn(doc, cls, txt, attrs, fn, stop, ch);
+      const n = uiEl('button', cls, txt, attrs, ch);
+      if (!attrs || attrs.type === undefined) n.type = 'button';
+      if (typeof fn === 'function') n.addEventListener?.('click', (e) => { if (stop) { e?.preventDefault?.(); e?.stopPropagation?.(); } return fn(e); });
+      return n;
+    };
+    const storage =
+      typeof coexist?.getSafeStorage === 'function'
+        ? coexist.getSafeStorage(options, win)
+        : options.storage !== undefined
+          ? options.storage
+          : (() => { try { return win?.localStorage || null; } catch { return null; } })();
     const ctxSrc = options.contextSource || resolveDep('__agSgContextSource', './context-source.js');
     const exporter = options.exporter || resolveDep('__agSgPrecompactExport', './precompact-export.js');
     const handoff = options.handoff || resolveDep('__agSgRecoveryHandoff', './recovery-handoff.js');
@@ -54,22 +81,9 @@
     const ownedNodes = new Set();
     const listeners = [];
 
-    const safeAppend = (parent, node) => {
-      if (typeof coexist?.safeAppendChild === 'function') return coexist.safeAppendChild(parent, node);
-      try { parent?.appendChild?.(node); return true; } catch { return false; }
-    };
-    const safeInsert = (parent, node, ref) => {
-      if (typeof coexist?.safeInsertBefore === 'function') return coexist.safeInsertBefore(parent, node, ref);
-      try {
-        if (ref && ref.parentElement === parent && typeof parent.insertBefore === 'function') parent.insertBefore(node, ref);
-        else parent?.appendChild?.(node);
-        return true;
-      } catch { return false; }
-    };
-    const safeRemove = (node) => {
-      if (typeof coexist?.safeRemoveNode === 'function') return coexist.safeRemoveNode(node);
-      try { node?.remove?.(); return true; } catch { return false; }
-    };
+    const safeAppend = (parent, node) => coexist.safeAppendChild(parent, node);
+    const safeInsert = (parent, node, ref) => coexist.safeInsertBefore(parent, node, ref);
+    const safeRemove = (node) => coexist.safeRemoveNode(node);
 
     function clearVaultSyncTimer() {
       if (vaultSyncTimer) {
@@ -248,11 +262,36 @@
     }
 
     let lastCascadeChanged = false;
+    const pendingBookmarksByScope = new WeakMap();
     function refreshCascade() {
-      const nextCid = ctxSrc.detectCascadeId(doc, win, getScope());
+      const scope = getScope();
+      const nextCid = ctxSrc.detectCascadeId(doc, win, scope);
+      if (!nextCid) {
+        if (currentCid !== '') {
+          currentCid = '';
+          onlyBookmarkedFilter = false;
+          drawerOpen = false;
+          lastVaultBubbleCount = -1;
+          vaultSyncDirty = false;
+          clearVaultSyncTimer();
+          clearIdleDecorate();
+          lastCascadeChanged = true;
+        } else {
+          lastCascadeChanged = false;
+        }
+        const pend = pendingBookmarksByScope.get(scope);
+        bookmarks = pend ? new Set(pend) : new Set();
+        return '';
+      }
       if (nextCid !== currentCid) {
         currentCid = nextCid;
         bookmarks = exporter.loadBookmarks(storage, currentCid);
+        const pend = pendingBookmarksByScope.get(scope);
+        if (pend && pend.size > 0) {
+          for (const n of pend) bookmarks.add(n);
+          pendingBookmarksByScope.delete(scope);
+          exporter.saveBookmarks(storage, currentCid, bookmarks);
+        }
         onlyBookmarkedFilter = false;
         drawerOpen = false;
         lastVaultBubbleCount = -1;
@@ -269,7 +308,8 @@
     function toggleBookmark(turnNum) {
       const n = Number(turnNum);
       if (!Number.isInteger(n) || n <= 0) return false;
-      refreshCascade();
+      const scope = getScope();
+      const cid = refreshCascade();
       let active = false;
       if (bookmarks.has(n)) {
         bookmarks.delete(n);
@@ -278,17 +318,25 @@
         active = true;
       }
       if (bookmarks.size === 0) drawerOpen = false;
-      exporter.saveBookmarks(storage, currentCid, bookmarks);
+      if (!cid) {
+        pendingBookmarksByScope.set(scope, new Set(bookmarks));
+        sync();
+        if (typeof options.onBookmarksChange === 'function') {
+          try { options.onBookmarksChange({ cascadeId: '', bookmarks: [...bookmarks], pendingIdentity: true }); } catch {}
+        }
+        return active;
+      }
+      exporter.saveBookmarks(storage, cid, bookmarks);
       if (vault) {
         clearVaultSyncTimer();
         const turns = exporter.extractConversationTurns(doc, getScope());
-        const title = vault.detectConversationTitle(doc, currentCid);
-        vault.syncSessionMeta({ storage, cascadeId: currentCid, bookmarks, turns, title });
+        const title = vault.detectConversationTitle(doc, cid);
+        vault.syncSessionMeta({ storage, cascadeId: cid, bookmarks, turns, title });
         lastVaultBubbleCount = getUserBubbles().length;
       }
       sync();
       if (typeof options.onBookmarksChange === 'function') {
-        try { options.onBookmarksChange({ cascadeId: currentCid, bookmarks: [...bookmarks] }); } catch {}
+        try { options.onBookmarksChange({ cascadeId: cid, bookmarks: [...bookmarks] }); } catch {}
       }
       return active;
     }
@@ -299,15 +347,30 @@
       return Array.from(conv.querySelectorAll('[data-testid="user-message-bubble"]'));
     }
 
+    function resolveTurnBubble(turnNum, bubbles) {
+      const n = Number(turnNum);
+      if (!Number.isInteger(n) || n <= 0 || !bubbles.length) return null;
+      const direct = bubbles[n - 1] || null;
+      const meta = vault?.loadSessionMeta?.(storage, currentCid);
+      const savedSnip = String(meta?.items?.[String(n)]?.snippet || '').trim();
+      if (!savedSnip) return direct;
+      const norm = (el) =>
+        exporter.redactSecrets(exporter.extractNodeTextWithoutOwned(el)).replace(/\s+/g, ' ').trim();
+      if (direct && norm(direct).startsWith(savedSnip.slice(0, 32))) return direct;
+      const probe = savedSnip.slice(0, 32);
+      return bubbles.find((b) => norm(b).startsWith(probe)) || direct;
+    }
+
     function jumpToTurn(turnNum) {
       const n = Number(turnNum);
       if (!Number.isInteger(n) || n <= 0) return false;
       const bubbles = getUserBubbles();
-      const target = bubbles[n - 1];
+      const target = resolveTurnBubble(n, bubbles);
       if (!target) return false;
+      const actualTurn = bubbles.indexOf(target) + 1 || n;
       if (enabled && !destroyed) {
         const ctx = getDecorationContext();
-        ensureBubbleDecorated(target, n, ctx);
+        ensureBubbleDecorated(target, actualTurn, ctx);
       }
       clearPulse();
       try {
@@ -419,32 +482,14 @@
           safeRemove(dockEl);
           ownedNodes.delete(dockEl);
         }
-        dockEl = coexist.markOwnedNoTranslate(doc.createElement('div'));
-        dockEl.className = 'ag-sg-bm-dock';
-        dockEl.setAttribute('data-testid', 'ag-sg-bm-dock');
-
-        const inner = doc.createElement('div');
-        inner.className = 'ag-sg-bm-dock-inner';
-
-        chipBtn = doc.createElement('button');
-        chipBtn.type = 'button';
-        chipBtn.className = 'ag-sg-bm-chip';
-        chipBtn.setAttribute('data-ag-sg-act', 'bm-drawer-toggle');
-        chipBtn.addEventListener('click', (ev) => {
-          ev?.preventDefault?.();
-          ev?.stopPropagation?.();
+        chipBtn = uiBtn('ag-sg-bm-chip', '', { 'data-ag-sg-act': 'bm-drawer-toggle' }, () => {
           drawerOpen = !drawerOpen;
           renderNativeJumpDock(getUserBubbles());
-        });
-
-        drawerEl = doc.createElement('div');
-        drawerEl.className = 'ag-sg-bm-drawer';
-        drawerEl.setAttribute('data-testid', 'ag-sg-bm-drawer');
-        drawerEl.hidden = true;
-
-        inner.appendChild(chipBtn);
-        inner.appendChild(drawerEl);
-        dockEl.appendChild(inner);
+        }, 1);
+        drawerEl = uiEl('div', 'ag-sg-bm-drawer', '', { 'data-testid': 'ag-sg-bm-drawer', hidden: true });
+        dockEl = uiEl('div', 'ag-sg-bm-dock', '', { 'data-testid': 'ag-sg-bm-dock' }, [
+          uiEl('div', 'ag-sg-bm-dock-inner', '', null, [chipBtn, drawerEl]),
+        ]);
 
         const mountedDock = dockHost.firstChild
           ? safeInsert(dockHost, dockEl, dockHost.firstChild)
@@ -467,30 +512,20 @@
 
       while (drawerEl.firstChild) drawerEl.removeChild(drawerEl.firstChild);
 
-      const head = doc.createElement('div');
-      head.className = 'ag-sg-bm-drawer-head';
-      const headTitle = doc.createElement('span');
-      headTitle.textContent = i18n.formatTemplate(strings.bmDrawerTitle, { n: sorted.length });
-      head.appendChild(headTitle);
-      if (typeof options.onOpenVault === 'function') {
-        const vaultBtn = doc.createElement('button');
-        vaultBtn.type = 'button';
-        vaultBtn.className = 'ag-sg-btn';
-        vaultBtn.setAttribute('data-ag-sg-act', 'bm-open-vault');
-        vaultBtn.textContent = strings.bmOpenVaultBtn;
-        vaultBtn.addEventListener('click', (ev) => {
-          ev?.preventDefault?.();
-          ev?.stopPropagation?.();
-          drawerOpen = false;
-          renderNativeJumpDock(getUserBubbles());
-          options.onOpenVault();
-        });
-        head.appendChild(vaultBtn);
-      }
-      drawerEl.appendChild(head);
+      drawerEl.appendChild(
+        uiEl('div', 'ag-sg-bm-drawer-head', '', null, [
+          uiEl('span', '', i18n.formatTemplate(strings.bmDrawerTitle, { n: sorted.length })),
+          typeof options.onOpenVault === 'function'
+            ? uiBtn('ag-sg-btn', strings.bmOpenVaultBtn, { 'data-ag-sg-act': 'bm-open-vault' }, () => {
+                drawerOpen = false;
+                renderNativeJumpDock(getUserBubbles());
+                options.onOpenVault();
+              }, 1)
+            : null,
+        ])
+      );
 
-      const list = doc.createElement('div');
-      list.className = 'ag-sg-bm-list';
+      const list = uiEl('div', 'ag-sg-bm-list');
 
       for (const turnNum of sorted) {
         const bubble = bubbles[turnNum - 1];
@@ -498,36 +533,22 @@
         const cleanSnippet = exporter.redactSecrets(rawSnippet).replace(/\s+/g, ' ').trim();
         const snippet = cleanSnippet.length > 56 ? `${cleanSnippet.slice(0, 56)}…` : cleanSnippet || '—';
 
-        const row = doc.createElement('div');
-        row.className = 'ag-sg-bm-item';
-        row.setAttribute('role', 'button');
-        row.setAttribute('tabindex', '0');
-        row.setAttribute('data-ag-sg-jump', String(turnNum));
+        const row = uiEl('div', 'ag-sg-bm-item', '', {
+          role: 'button',
+          tabindex: '0',
+          'data-ag-sg-jump': String(turnNum),
+        });
         row.addEventListener('click', (ev) => {
           ev?.preventDefault?.();
           ev?.stopPropagation?.();
           if (ctxSrc.sameConversation(owner, ctxSrc.conversationOwner(doc, win))) jumpToTurn(turnNum);
         });
-
-        const num = doc.createElement('span');
-        num.className = 'ag-sg-bm-num';
-        num.textContent = i18n.formatTemplate(strings.bmTurnPrefix, { n: turnNum });
-
-        const txt = doc.createElement('span');
-        txt.className = 'ag-sg-bm-snippet';
-        txt.textContent = snippet;
-
-        const rm = doc.createElement('button');
-        rm.type = 'button';
-        rm.className = 'ag-sg-bm-unstar';
-        rm.setAttribute('data-ag-sg-unstar', String(turnNum));
-        rm.title = strings.bmUnstarTitle;
-        rm.textContent = '×';
-        rm.addEventListener('click', (ev) => {
-          ev?.preventDefault?.();
-          ev?.stopPropagation?.();
-          toggleBookmark(turnNum);
-        });
+        const num = uiEl('span', 'ag-sg-bm-num', i18n.formatTemplate(strings.bmTurnPrefix, { n: turnNum }));
+        const txt = uiEl('span', 'ag-sg-bm-snippet', snippet);
+        const rm = uiBtn('ag-sg-bm-unstar', '×', {
+          'data-ag-sg-unstar': String(turnNum),
+          title: strings.bmUnstarTitle,
+        }, () => toggleBookmark(turnNum), 1);
 
         row.appendChild(num);
         row.appendChild(txt);
@@ -551,31 +572,16 @@
       });
 
       const handoffBtn = doc.createElement('button');
-      handoffBtn.type = 'button';
-      handoffBtn.className = 'ag-sg-btn';
-      handoffBtn.setAttribute('data-ag-sg-act', 'bm-copy-handoff');
-      handoffBtn.textContent = strings.btnCopyHandoff;
-      handoffBtn.title = strings.btnCopyHandoffTitle;
-      handoffBtn.addEventListener('click', (ev) => {
-        ev?.preventDefault?.();
-        ev?.stopPropagation?.();
-        void copyNewSessionHandoff();
-      });
-
-      const dlBtn = doc.createElement('button');
-      dlBtn.type = 'button';
-      dlBtn.className = 'ag-sg-btn ag-sg-btn-primary';
-      dlBtn.setAttribute('data-ag-sg-act', 'bm-download-md');
-      dlBtn.textContent = strings.bmDownloadStars;
-      dlBtn.addEventListener('click', (ev) => {
-        ev?.preventDefault?.();
-        ev?.stopPropagation?.();
-        void exportBookmarked({ download: true });
-      });
-
       foot.appendChild(copyBtn);
-      foot.appendChild(handoffBtn);
-      foot.appendChild(dlBtn);
+      foot.appendChild(
+        uiBtn('ag-sg-btn', strings.btnCopyHandoff, {
+          'data-ag-sg-act': 'bm-copy-handoff',
+          title: strings.btnCopyHandoffTitle,
+        }, () => void copyNewSessionHandoff(), 1)
+      );
+      foot.appendChild(
+        uiBtn('ag-sg-btn ag-sg-btn-primary', strings.bmDownloadStars, { 'data-ag-sg-act': 'bm-download-md' }, () => void exportBookmarked({ download: true }), 1)
+      );
       drawerEl.appendChild(foot);
     }
 
@@ -943,11 +949,13 @@
       }
       pruneDetachedOwnedNodes();
       refreshCascade();
-      bookmarks = exporter.loadBookmarks(storage, currentCid);
+      if (currentCid) {
+        bookmarks = exporter.loadBookmarks(storage, currentCid);
+      }
       if (bookmarks.size === 0) drawerOpen = false;
       const bubbleCount = decorateUserTurns();
       decoratePrismOutlinePopover();
-      if (vault && bookmarks.size > 0) {
+      if (vault && currentCid && bookmarks.size > 0) {
         if (lastCascadeChanged) {
           lastCascadeChanged = false;
           syncVaultMetaNow(bubbleCount);

@@ -9,7 +9,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : typeof window !== 'undefined' ? window : this, function (globalRoot) {
   'use strict';
 
-  const VERSION = '1.7.1';
+  const VERSION = '1.7.2';
 
   function resolveDep(globalKey, relPath) {
     if (globalRoot && globalRoot[globalKey]) return globalRoot[globalKey];
@@ -73,9 +73,15 @@
     }
 
     // Migrate legacy agSessionGuard.* keys to agSag.* before sub-modules initialize
-    try { coexist.migrateLegacyStorage?.(win?.localStorage); } catch {}
-    try { coexist.migrateLegacyStorage?.(win?.sessionStorage); } catch {}
-    if (options.storage && options.storage !== win?.localStorage && options.storage !== win?.sessionStorage) {
+    const safeWinStorage = (kind) => {
+      if (typeof coexist.getSafeStorage === 'function') return coexist.getSafeStorage(null, win, kind);
+      try { return win?.[kind] || null; } catch { return null; }
+    };
+    const winLocalStorage = safeWinStorage('localStorage');
+    const winSessionStorage = safeWinStorage('sessionStorage');
+    try { coexist.migrateLegacyStorage?.(winLocalStorage); } catch {}
+    try { coexist.migrateLegacyStorage?.(winSessionStorage); } catch {}
+    if (options.storage && options.storage !== winLocalStorage && options.storage !== winSessionStorage) {
       try { coexist.migrateLegacyStorage?.(options.storage); } catch {}
     }
 
@@ -95,6 +101,10 @@
     let quotaPulse = null;
     let novSynergy = null;
     let thoughtTranslator = null;
+    let lastConfiguredHostLocale = null;
+    let novLocaleInFlightCount = 0;
+    let lastDispatchedNovLocale = null;
+    let desiredNovLocale = null;
     const quotaBySession = new Map();
 
     let quotaSummary = null;
@@ -174,6 +184,30 @@
       }
     };
 
+    const dispatchNovLocale = (targetLoc) => {
+      if (destroyed) return;
+      const novAllowedLocs = novSynergyMod?.ALLOWED_NOV_LOCALES || ['auto', 'en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de'];
+      if (!novAllowedLocs.includes(targetLoc)) return;
+      if (!novSynergy?.isConnected?.() || typeof novSynergy.setLocale !== 'function') {
+        desiredNovLocale = targetLoc;
+        return;
+      }
+      const knownNovLoc = novLocaleInFlightCount > 0 ? lastDispatchedNovLocale : novSynergy.getState?.()?.config?.locale;
+      if (knownNovLoc === targetLoc) {
+        desiredNovLocale = null;
+        return;
+      }
+      desiredNovLocale = null;
+      lastDispatchedNovLocale = targetLoc;
+      novLocaleInFlightCount += 1;
+      Promise.resolve(novSynergy.setLocale(targetLoc))
+        .catch(() => {})
+        .finally(() => {
+          novLocaleInFlightCount = Math.max(0, novLocaleInFlightCount - 1);
+          if (novLocaleInFlightCount === 0) lastDispatchedNovLocale = null;
+        });
+    };
+
     const syncSubModulesFromConfig = (nextCfg) => {
       draftGuard?.setEnabled?.(Boolean(nextCfg.modules?.draftGuard));
       outlineBookmarks?.setEnabled?.(Boolean(nextCfg.modules?.outlineBookmarks));
@@ -184,23 +218,22 @@
 
       if (hostI18n) {
         syncExtPacks();
-        const prevHostLoc = hostI18n.getDebugState?.()?.locale || '';
+        const prevConfiguredLoc = lastConfiguredHostLocale;
         hostI18n.setConflictPolicy?.(nextCfg.hostI18nConflictPolicy || 'yield');
         hostI18n.setCollectMissing?.(Boolean(nextCfg.hostI18nCollectMissing));
         hostI18n.setLocale?.(nextCfg.hostI18nLocale || 'auto');
         hostI18n.setEnabled?.(Boolean(nextCfg.modules?.hostI18n));
-        // Optional dual-star 8-locale sync: when host locale changes inside agy-NOV's supported set, sync NOV too
+        // Optional dual-star 8-locale sync: track in-flight target so rapid round-trips (en -> ja -> en) converge and unsupported switches clear pending target
         const nextLoc = nextCfg.hostI18nLocale || 'auto';
+        lastConfiguredHostLocale = nextLoc;
         const novAllowedLocs = novSynergyMod?.ALLOWED_NOV_LOCALES || ['auto', 'en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de'];
-        if (
-          prevHostLoc &&
-          nextLoc !== prevHostLoc &&
-          novAllowedLocs.includes(nextLoc) &&
-          novSynergy?.isConnected?.() &&
-          typeof novSynergy.setLocale === 'function' &&
-          novSynergy.getState?.()?.config?.locale !== nextLoc
-        ) {
-          void novSynergy.setLocale(nextLoc).catch?.(() => {});
+        if (prevConfiguredLoc !== null && nextLoc !== prevConfiguredLoc) {
+          if (novAllowedLocs.includes(nextLoc)) {
+            dispatchNovLocale(nextLoc);
+          } else {
+            desiredNovLocale = null;
+            novSynergy?.clearQueuedLocale?.('Unsupported host locale');
+          }
         }
       }
 
@@ -221,6 +254,7 @@
         safeAutoAccept.setPolicy?.(nextCfg.autoAcceptPolicy || 'readonly-safe');
         safeAutoAccept.setCustomAllowPatterns?.(nextCfg.autoAcceptCustomPatterns || []);
         safeAutoAccept.setDryRun?.(Boolean(nextCfg.autoAcceptDryRun));
+        safeAutoAccept.setPaused?.(Boolean(nextCfg.autoAcceptPaused));
         safeAutoAccept.setEnabled?.(Boolean(nextCfg.modules?.safeAutoAccept));
       }
 
@@ -361,6 +395,7 @@
       },
     });
     const cfg = compactGuard.getConfig();
+    lastConfiguredHostLocale = cfg.hostI18nLocale || 'auto';
 
     const stopComposition = coexist.watchComposition?.(doc);
     draftGuard = draftMod?.createDraftGuardController
@@ -475,7 +510,7 @@
         })
       : null;
 
-    const customPackStorage = options.storage || win?.localStorage || null;
+    const customPackStorage = options.storage || safeWinStorage('localStorage') || null;
     const customPacksStorageKey = coexist.CUSTOM_PACKS_STORAGE_KEY || 'agSag.hostI18n.customPacks.v1';
 
     function readStoredCustomPacks() {
@@ -589,7 +624,10 @@
           dispatchDelayMs: options.promptQueueDispatchDelayMs,
           getLang: options.getLang,
           isStreaming: () => Boolean(compactGuard.getDebugState()?.lastSnapshot?.streaming),
-          isSpecWriteLocked: () => Boolean(novSynergy?.isConnected?.() && novSynergy?.getFeed?.()?.spec?.writeLockActive),
+          isSpecWriteLocked: () => {
+            const feed = novSynergy?.getFeed?.();
+            return Boolean(feed?.spec?.writeLockActive);
+          },
           onDispatch: options.onPromptQueueDispatch,
           onQueueChange: (ev) => {
             syncStatusPill();
@@ -607,6 +645,7 @@
           policy: cfg.autoAcceptPolicy || 'readonly-safe',
           customAllowPatterns: cfg.autoAcceptCustomPatterns || [],
           dryRun: Boolean(cfg.autoAcceptDryRun),
+          paused: Boolean(cfg.autoAcceptPaused),
           autoObserve: options.autoObserve,
           now: options.now,
           cooldownMs: options.autoAcceptCooldownMs,
@@ -649,16 +688,20 @@
       ? quotaPulseMod.createQuotaPulseController({
           win,
           doc,
+          coexist,
           storage: options.storage,
           enabled: Boolean(cfg.modules?.quotaPulse),
           softTurns5h: cfg.quotaSoftTurns5h || 60,
           softTurns7d: cfg.quotaSoftTurns7d || 350,
+          autoObserve: options.autoObserve,
           now: options.now,
+          onChange: () => syncStatusPill(),
         })
       : null;
 
     let novFeedFetched = false;
     let novFeedInFlight = false;
+    let novFeedReqGen = 0;
     let localTelemetryFetched = false;
     const ctxSourceMod = options.contextSource || resolveDep('__agSgContextSource', './context-source.js');
     novSynergy = novSynergyMod?.createNovSynergyController
@@ -691,7 +734,12 @@
             }
             return false;
           },
-          onStateChange: (novState) => {
+          onStateChange: (novState, meta) => {
+            if (!novState?.bridgeConnected || meta?.initial) {
+              novFeedFetched = false;
+              novFeedInFlight = false;
+              novFeedReqGen += 1;
+            }
             if (novState?.bridgeConnected && !localTelemetryFetched && ctxSourceMod?.setLocalTelemetrySnapshot && !options.novTransport) {
               localTelemetryFetched = true;
               const t = setTimeout(() => {
@@ -717,15 +765,23 @@
               }
             }
             if (novState?.bridgeConnected && !novFeedFetched && !novFeedInFlight) {
+              const myFeedReqGen = novFeedReqGen;
               novFeedInFlight = true;
               Promise.resolve(novSynergy?.fetchFeed?.())
                 .then((res) => {
-                  if (res?.ok) novFeedFetched = true;
+                  if (myFeedReqGen === novFeedReqGen && res?.ok) {
+                    novFeedFetched = true;
+                  }
                 })
                 .catch(() => {})
                 .finally(() => {
-                  novFeedInFlight = false;
+                  if (myFeedReqGen === novFeedReqGen) {
+                    novFeedInFlight = false;
+                  }
                 });
+            }
+            if (novState?.bridgeConnected && desiredNovLocale !== null) {
+              dispatchNovLocale(desiredNovLocale);
             }
             if (novState?.bridgeConnected && promptLibrary?.getDebugState?.()?.enabled) {
               void promptLibrary.refreshNovTemplates?.();
@@ -780,6 +836,7 @@
           autoObserve: options.autoObserve,
           getLang: options.getLang,
           onCopyCode: options.onCopyText,
+          onNavigateScroll: () => compactGuard?.releaseScrollShield?.(),
           isStreaming: () => Boolean(compactGuard?.getDebugState?.()?.lastSnapshot?.streaming),
           getStarredTurns: () => {
             const st = outlineBookmarks?.getDebugState?.();
@@ -861,7 +918,12 @@
         return { ok: false, reason: 'bridge-offline', error: errMsg };
       }
       try {
-        const res = await novSynergy.requestRaw(type, payload);
+        const isLongReq =
+          type === 'sag:translate_text' ||
+          type === 'sag:translate_batch_titles' ||
+          type === 'sag:translate_diagnose';
+        const reqOpts = isLongReq ? { timeoutMs: Math.max(30000, Number(options.translatorTimeoutMs) || 35000) } : {};
+        const res = await novSynergy.requestRaw(type, payload, reqOpts);
         const data = res?.raw?.data ?? res?.data ?? null;
         if (res?.ok) return { ok: true, data };
         return { ok: false, error: res?.error || res?.raw?.error || 'Translator request failed' };
@@ -910,7 +972,11 @@
           onExportMissingTemplate: (loc) => hostI18n?.exportMissingTemplate?.(loc) || null,
           getHostI18nState: () => hostI18n?.getDebugState?.() || null,
           getAutoAcceptState: () => safeAutoAccept?.getDebugState?.() || null,
-          onPauseAutoAccept: (paused) => safeAutoAccept?.setPaused?.(paused),
+          onPauseAutoAccept: (paused) => {
+            const nextPaused = Boolean(paused);
+            safeAutoAccept?.setPaused?.(nextPaused);
+            api.updateConfig({ autoAcceptPaused: nextPaused });
+          },
           getAutoAcceptHistory: () => safeAutoAccept?.getAuditLog?.() || [],
           getQuotaSummary: () => quotaPulse?.getSummary?.() || null,
           getQueueState: () => promptQueue?.getDebugState?.() || null,
@@ -1004,12 +1070,9 @@
         return compactGuard.updateConfig(patch);
       },
       applyPreset: (presetId) => {
-        const patch = coexist.resolvePresetPatch?.(presetId);
-        if (!patch) return null;
         const cur = api.getConfig();
-        if (String(presetId || '').toLowerCase() === 'essential' && cur?.modules?.themeStudio && cur.themePreset && cur.themePreset !== 'native') {
-          patch.modules.themeStudio = true;
-        }
+        const patch = coexist.resolvePresetPatch?.(presetId, cur);
+        if (!patch) return null;
         return api.updateConfig(patch);
       },
       setHostLocale: (locale) => {
@@ -1076,6 +1139,9 @@
       destroy(destroyOpts = {}) {
         if (destroyed) return;
         destroyed = true;
+        desiredNovLocale = null;
+        lastDispatchedNovLocale = null;
+        novLocaleInFlightCount = 0;
         const isReplacing = Boolean(destroyOpts && destroyOpts.replacing);
         statusPill?.destroy?.();
         prismBridge?.destroy?.();
@@ -1095,8 +1161,16 @@
         outlineBookmarks.destroy();
         bookmarkVault?.destroy?.();
         sessionRadar.destroy();
-        try { doc?.getElementById?.('ag-sg-core-css')?.remove?.(); } catch {}
-        try { doc?.getElementById?.('ag-sag-theme-css')?.remove?.(); } catch {}
+        try {
+          if (!coexist.hasActiveStyleSheet?.(doc, 'ag-sg-core-css')) {
+            const st = doc?.getElementById?.('ag-sg-core-css');
+            if (st && coexist.isOwnedNode?.(st)) st.remove?.();
+          }
+          if (!coexist.hasActiveStyleSheet?.(doc, 'ag-sag-theme-css')) {
+            const st = doc?.getElementById?.('ag-sag-theme-css');
+            if (st && coexist.isOwnedNode?.(st)) st.remove?.();
+          }
+        } catch {}
         try {
           if (win && win[coexist.INSTANCE_GLOBAL] === api) delete win[coexist.INSTANCE_GLOBAL];
           if (win && coexist.LEGACY_INSTANCE_GLOBAL && win[coexist.LEGACY_INSTANCE_GLOBAL] === api) {

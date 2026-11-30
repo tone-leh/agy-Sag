@@ -353,3 +353,24 @@ test('ThemeStudio: dark dialog .bg-white contrast, self-heal on stripped style/a
   assert.ok(doc.getElementById(themeStudio.STYLE_ID));
   ctl.destroy();
 });
+
+test('ThemeStudio: look presets keep user streamFade & smoothCaret choices, and Browser Hole shields descendants', () => {
+  const patch = themeStudio.resolveLookPresetPatch('prism-obsidian');
+  assert.equal(patch.themeStreamFade, undefined);
+  assert.equal(patch.themeSmoothCaret, undefined);
+  assert.equal(themeStudio.matchesLookPreset({
+    ...patch,
+    modules: { themeStudio: true },
+    themeStreamFade: false,
+    themeSmoothCaret: false,
+  }, 'prism-obsidian'), true);
+
+  const doc = createMockDocument();
+  doc.body.setAttribute('data-has-browser-hole', 'true');
+  const ctl = themeStudio.createThemeStudioController({ doc, enabled: true, preset: 'obsidian-prism' });
+  const css = doc.getElementById(themeStudio.STYLE_ID)?.textContent || '';
+  assert.ok(css.includes('[data-has-browser-hole="true"] :is(.bg-background,.bg-card'));
+  assert.ok(css.includes('backdrop-filter:none!important'));
+  ctl.destroy();
+  assert.equal(ctl.getDebugState().styleMounted, false);
+});
