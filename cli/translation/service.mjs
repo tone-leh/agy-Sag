@@ -349,7 +349,6 @@ export class TranslatorService {
           if (idx >= 0) this.waitQueue.splice(idx, 1);
           reject(new Error('Translator queue wait timed out'));
         }, waitTimeoutMs);
-        entry.timer?.unref?.();
         this.waitQueue.push(entry);
       });
     }

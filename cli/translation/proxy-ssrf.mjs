@@ -347,7 +347,6 @@ export function requestViaHttpProxy(
       timedOut = true;
       fail(new Error('Request timed out'));
     }, Math.max(1, Number(timeoutMs) || DEFAULT_TIMEOUT_MS));
-    timer?.unref?.();
 
     const wrapIncomingResponse = (res) => {
       const status = Number(res.statusCode || 0);
@@ -456,96 +455,94 @@ export function requestViaHttpProxy(
       });
     };
 
-    const proxyPort = Number(proxy.port || (proxy.protocol === 'https:' ? 443 : 80));
-    const proxyTransport = proxy.protocol === 'https:' ? https : http;
+    try {
+      const proxyPort = Number(proxy.port || (proxy.protocol === 'https:' ? 443 : 80));
+      const proxyTransport = proxy.protocol === 'https:' ? https : http;
 
-    if (target.protocol === 'http:') {
-      const reqHeaders = { ...headers, Host: target.host };
-      if (proxyAuth) reqHeaders['Proxy-Authorization'] = proxyAuth;
-      upstreamReq = proxyTransport.request(
-        {
-          host: proxy.hostname.replace(/^\[|\]$/g, ''),
-          port: proxyPort,
-          method,
-          path: target.toString(),
-          headers: reqHeaders,
-          ...(tlsOptions && proxy.protocol === 'https:' ? tlsOptions : {}),
-        },
-        wrapIncomingResponse
-      );
-      upstreamReq.on('error', fail);
-      if (bodyBuf) upstreamReq.write(bodyBuf);
-      upstreamReq.end();
-      return;
-    }
-
-    // HTTPS target via HTTP CONNECT tunnel
-    const targetPort = Number(target.port || 443);
-    const targetHostBare = target.hostname.replace(/^\[|\]$/g, '');
-    const authority = `${targetHostBare.includes(':') ? `[${targetHostBare}]` : targetHostBare}:${targetPort}`;
-    const connectHeaders = { Host: authority };
-    if (proxyAuth) connectHeaders['Proxy-Authorization'] = proxyAuth;
-
-    proxyReq = proxyTransport.request({
-      host: proxy.hostname.replace(/^\[|\]$/g, ''),
-      port: proxyPort,
-      method: 'CONNECT',
-      path: authority,
-      headers: connectHeaders,
-      ...(tlsOptions && proxy.protocol === 'https:' ? tlsOptions : {}),
-    });
-
-    proxyReq.on('connect', (res, socket, head) => {
-      tunnelSocket = socket;
-      if (res.statusCode !== 200) {
-        fail(new Error(`Proxy CONNECT failed with HTTP ${res.statusCode}`));
-        return;
-      }
-      if (head && head.length > 0) {
-        socket.unshift(head);
-      }
-      try {
-        tlsSocket = tls.connect({
-          socket,
-          servername: net.isIP(targetHostBare) ? undefined : targetHostBare,
-          ...(tlsOptions || {}),
-        });
-      } catch (err) {
-        fail(err);
-        return;
-      }
-      tlsSocket.on('error', fail);
-      let tunnelConsumed = false;
-      const tunnelAgent = new https.Agent({ keepAlive: false });
-      tunnelAgent.createConnection = () => {
-        if (tunnelConsumed) {
-          throw new Error('Proxy tunnel socket already consumed');
-        }
-        tunnelConsumed = true;
-        return tlsSocket;
-      };
-      try {
-        upstreamReq = https.request(
+      if (target.protocol === 'http:') {
+        const reqHeaders = { ...headers, Host: target.host };
+        if (proxyAuth) reqHeaders['Proxy-Authorization'] = proxyAuth;
+        upstreamReq = proxyTransport.request(
           {
-            agent: tunnelAgent,
-            hostname: targetHostBare,
-            port: targetPort,
-            path: `${target.pathname}${target.search}`,
+            host: proxy.hostname.replace(/^\[|\]$/g, ''),
+            port: proxyPort,
             method,
-            headers: { ...headers, Host: target.host },
+            path: target.toString(),
+            headers: reqHeaders,
+            ...(tlsOptions && proxy.protocol === 'https:' ? tlsOptions : {}),
           },
           wrapIncomingResponse
         );
-      } catch (err) {
-        fail(err);
+        upstreamReq.on('error', fail);
+        if (bodyBuf) upstreamReq.write(bodyBuf);
+        upstreamReq.end();
         return;
       }
-      upstreamReq.on('error', fail);
-      if (bodyBuf) upstreamReq.write(bodyBuf);
-      upstreamReq.end();
-    });
 
-    proxyReq.on('error', fail);
-    proxyReq.end();
+      // HTTPS target via HTTP CONNECT tunnel
+      const targetPort = Number(target.port || 443);
+      const targetHostBare = target.hostname.replace(/^\[|\]$/g, '');
+      const authority = `${targetHostBare.includes(':') ? `[${targetHostBare}]` : targetHostBare}:${targetPort}`;
+      const connectHeaders = { Host: authority };
+      if (proxyAuth) connectHeaders['Proxy-Authorization'] = proxyAuth;
+
+      proxyReq = proxyTransport.request({
+        host: proxy.hostname.replace(/^\[|\]$/g, ''),
+        port: proxyPort,
+        method: 'CONNECT',
+        path: authority,
+        headers: connectHeaders,
+        ...(tlsOptions && proxy.protocol === 'https:' ? tlsOptions : {}),
+      });
+
+      proxyReq.on('connect', (res, socket, head) => {
+        try {
+          tunnelSocket = socket;
+          if (res.statusCode !== 200) {
+            fail(new Error(`Proxy CONNECT failed with HTTP ${res.statusCode}`));
+            return;
+          }
+          if (head && head.length > 0) {
+            socket.unshift(head);
+          }
+          tlsSocket = tls.connect({
+            socket,
+            servername: net.isIP(targetHostBare) ? undefined : targetHostBare,
+            ...(tlsOptions || {}),
+          });
+          tlsSocket.on('error', fail);
+          let tunnelConsumed = false;
+          const tunnelAgent = new https.Agent({ keepAlive: false });
+          tunnelAgent.createConnection = () => {
+            if (tunnelConsumed) {
+              throw new Error('Proxy tunnel socket already consumed');
+            }
+            tunnelConsumed = true;
+            return tlsSocket;
+          };
+          upstreamReq = https.request(
+            {
+              agent: tunnelAgent,
+              hostname: targetHostBare,
+              port: targetPort,
+              path: `${target.pathname}${target.search}`,
+              method,
+              headers: { ...headers, Host: target.host },
+            },
+            wrapIncomingResponse
+          );
+          upstreamReq.on('error', fail);
+          if (bodyBuf) upstreamReq.write(bodyBuf);
+          upstreamReq.end();
+        } catch (err) {
+          fail(err);
+        }
+      });
+
+      proxyReq.on('error', fail);
+      proxyReq.end();
+    } catch (syncErr) {
+      fail(syncErr);
+    }
   });
 }

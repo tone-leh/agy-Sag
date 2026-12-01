@@ -231,7 +231,28 @@ test('4. platform-utils: atomicRenameWithRetry retries Windows EPERM/EACCES/EBUS
   assert.equal(delays.length, 2);
   assert.ok(delays.reduce((a, b) => a + b, 0) < 200);
 
-  // Real bounded wait timing check (<200ms even when exhausting all 4 retries)
+  let exhaustedAttempts = 0;
+  const exhaustedDelays = [];
+  assert.throws(
+    () =>
+      atomicRenameWithRetry('ex.tmp', 'ex.json', {
+        platform: 'win32',
+        maxRetries: 4,
+        renameSyncFn: () => {
+          exhaustedAttempts += 1;
+          const err = new Error('still locked');
+          err.code = 'EACCES';
+          throw err;
+        },
+        waitFn: (ms) => exhaustedDelays.push(ms),
+      }),
+    /still locked/
+  );
+  assert.equal(exhaustedAttempts, 5);
+  assert.equal(exhaustedDelays.length, 4);
+  assert.ok(exhaustedDelays.reduce((a, b) => a + b, 0) < 200);
+
+  // Real bounded wait sanity check (tolerant of shared CI runner scheduling jitter)
   const t0 = Date.now();
   assert.throws(
     () =>
@@ -247,7 +268,7 @@ test('4. platform-utils: atomicRenameWithRetry retries Windows EPERM/EACCES/EBUS
     /still locked/
   );
   const elapsed = Date.now() - t0;
-  assert.ok(elapsed < 400, `Bounded retry took too long: ${elapsed}ms`);
+  assert.ok(elapsed < 1500, `Bounded retry took too long: ${elapsed}ms`);
 
   // Non-retryable error throws immediately on attempt 1
   let nonRetryCalls = 0;

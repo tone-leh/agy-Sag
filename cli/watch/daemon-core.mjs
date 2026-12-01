@@ -150,10 +150,11 @@ export class SagWatchDaemon {
     this._storageAuditCache = new Map();
     this._quotaSummaryCache = null;
     this._quotaInFlight = null;
+    this._quotaControllers = new Set();
     this.fetchQuotaSummary =
       typeof options.fetchQuotaSummary === 'function'
         ? options.fetchQuotaSummary
-        : () => fetchLocalQuotaSummary({ nowFn: this.now });
+        : (opts = {}) => fetchLocalQuotaSummary({ nowFn: this.now, ...opts });
     this._novConfigStatCache = null;
     this.extPacksRepoRoot = options.extPacksRepoRoot || undefined;
     this.buildInject =
@@ -464,38 +465,7 @@ export class SagWatchDaemon {
         }
         if (parsed && typeof parsed === 'object' && parsed.type === 'sag:quota_summary') {
           const reqId = typeof parsed.reqId === 'string' && parsed.reqId.length <= 128 ? parsed.reqId : null;
-          const nowMs = this.now();
-          if (this._quotaSummaryCache && this._quotaSummaryCache.expiresAt > nowMs) {
-            return { reqId, ok: true, data: this._quotaSummaryCache.data };
-          }
-          if (!this._quotaInFlight) {
-            let fetchPromise;
-            try {
-              fetchPromise = Promise.resolve(this.fetchQuotaSummary());
-            } catch (syncErr) {
-              fetchPromise = Promise.reject(syncErr);
-            }
-            this._quotaInFlight = fetchPromise
-              .then((summary) => {
-                const data =
-                  summary && typeof summary === 'object'
-                    ? summary
-                    : { available: false, fetchedAt: this.now(), groups: [] };
-                const ttl = data.available ? QUOTA_SUMMARY_CACHE_TTL_MS : 15000;
-                this._quotaSummaryCache = { expiresAt: this.now() + ttl, data };
-                return data;
-              })
-              .catch(() => ({
-                available: false,
-                reason: 'fetch-failed',
-                fetchedAt: this.now(),
-                groups: [],
-              }))
-              .finally(() => {
-                this._quotaInFlight = null;
-              });
-          }
-          return this._quotaInFlight.then((data) => ({ reqId, ok: true, data }));
+          return this._fetchQuotaSummaryCoalesced().then((data) => ({ reqId, ok: true, data }));
         }
         if (parsed && typeof parsed === 'object' && parsed.type === 'sag:telemetry_snapshot') {
           const reqId = typeof parsed.reqId === 'string' && parsed.reqId.length <= 128 ? parsed.reqId : null;
@@ -1091,6 +1061,139 @@ export class SagWatchDaemon {
     void tick();
   }
 
+  _fetchQuotaSummaryCoalesced() {
+    const safeNow = () => {
+      try {
+        return this.now();
+      } catch {
+        return Date.now();
+      }
+    };
+    const nowMs = this.now();
+    if (this._quotaSummaryCache && this._quotaSummaryCache.expiresAt > nowMs) {
+      return Promise.resolve(this._quotaSummaryCache.data);
+    }
+    if (this._stopped) {
+      return Promise.resolve({
+        available: false,
+        reason: 'stopped',
+        fetchedAt: safeNow(),
+        groups: [],
+      });
+    }
+    const reqGen = this._runGen;
+    if (this._quotaInFlight && this._quotaInFlight.gen === reqGen) {
+      return this._quotaInFlight.promise;
+    }
+
+    const controller = new AbortController();
+    const entry = { gen: reqGen, controller, promise: null };
+    let settled = false;
+    let settleResolve = null;
+
+    const finishWithResult = (data, ttlMs) => {
+      if (settled) return;
+      if (controller.signal.aborted || this._stopped || this._runGen !== reqGen) {
+        settled = true;
+        settleResolve?.({
+          available: false,
+          reason: 'stopped',
+          fetchedAt: safeNow(),
+          groups: [],
+        });
+        return;
+      }
+      const expiresAt = safeNow() + ttlMs;
+      // Re-check generation and abort state after safeNow() in case the clock hook re-entered stop/start.
+      if (settled || controller.signal.aborted || this._stopped || this._runGen !== reqGen) {
+        if (!settled) {
+          settled = true;
+          settleResolve?.({
+            available: false,
+            reason: 'stopped',
+            fetchedAt: safeNow(),
+            groups: [],
+          });
+        }
+        return;
+      }
+      settled = true;
+      this._quotaSummaryCache = { expiresAt, data };
+      settleResolve?.(data);
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      settleResolve?.({
+        available: false,
+        reason: 'stopped',
+        fetchedAt: safeNow(),
+        groups: [],
+      });
+    };
+
+    const racedPromise = new Promise((resolve) => {
+      settleResolve = resolve;
+    }).finally(() => {
+      controller.signal.removeEventListener('abort', onAbort);
+      this._quotaControllers.delete(controller);
+      if (this._quotaInFlight === entry) {
+        this._quotaInFlight = null;
+      }
+    });
+
+    entry.promise = racedPromise;
+    this._quotaControllers.add(controller);
+    this._quotaInFlight = entry;
+    controller.signal.addEventListener('abort', onAbort, { once: true });
+
+    let rawFetch;
+    try {
+      rawFetch = Promise.resolve(this.fetchQuotaSummary({ signal: controller.signal }));
+    } catch (syncErr) {
+      rawFetch = Promise.reject(syncErr);
+    }
+    rawFetch.catch(() => {});
+
+    rawFetch.then(
+      (summary) => {
+        if (settled) return;
+        try {
+          const data =
+            summary && typeof summary === 'object'
+              ? summary
+              : { available: false, fetchedAt: safeNow(), groups: [] };
+          const ttl = Boolean(data.available) ? QUOTA_SUMMARY_CACHE_TTL_MS : 15000;
+          finishWithResult(data, ttl);
+        } catch {
+          finishWithResult(
+            {
+              available: false,
+              reason: 'fetch-failed',
+              fetchedAt: safeNow(),
+              groups: [],
+            },
+            15000
+          );
+        }
+      },
+      () => {
+        finishWithResult(
+          {
+            available: false,
+            reason: controller.signal.aborted ? 'stopped' : 'fetch-failed',
+            fetchedAt: safeNow(),
+            groups: [],
+          },
+          15000
+        );
+      }
+    );
+
+    return racedPromise;
+  }
+
   stop() {
     this._runGen += 1;
     this._stopped = true;
@@ -1099,8 +1202,16 @@ export class SagWatchDaemon {
       this.clearTimer(this.timer);
       this.timer = null;
     }
+    const pendingQuotaCtrls = Array.from(this._quotaControllers);
+    this._quotaControllers.clear();
+    this._quotaInFlight = null;
     this._closeAllBridgeSessions();
     try { this.translatorService?.close?.(); } catch {}
+    for (const ctrl of pendingQuotaCtrls) {
+      try {
+        ctrl.abort(new Error('Watch daemon stopped'));
+      } catch {}
+    }
     this.emit('stopped', { trackedTargets: this.attachedTargets.size });
   }
 

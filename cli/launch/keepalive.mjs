@@ -72,7 +72,6 @@ function defaultSpawnDetached(command, args) {
       if (typeof child.pid === 'number' && child.pid > 0) finishOk();
       else finishErr(new Error(`Timed out waiting for spawn of ${command}`));
     }, 3000);
-    timer?.unref?.();
   });
 }
 
@@ -97,19 +96,26 @@ async function spawnAndWaitVerified(spawnFn, command, args) {
         if (typeof res.pid === 'number' && res.pid > 0) resolve(res);
         else reject(new Error(`Timed out waiting for spawn of ${command}`));
       }, 3000);
-      timer?.unref?.();
-      res.once('error', (err) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        reject(err instanceof Error ? err : new Error(String(err || 'spawn failed')));
-      });
-      res.once('spawn', () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve(res);
-      });
+      try {
+        res.once('error', (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(err instanceof Error ? err : new Error(String(err || 'spawn failed')));
+        });
+        res.once('spawn', () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(res);
+        });
+      } catch (err) {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(err instanceof Error ? err : new Error(String(err || 'spawn failed')));
+        }
+      }
     });
   }
   return res;

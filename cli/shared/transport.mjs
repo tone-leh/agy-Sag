@@ -113,7 +113,6 @@ export function httpGetJson(url, timeoutMs = 2500, maxBytes = MAX_CDP_HTTP_BYTES
         finish(false, new Error('HTTP request timeout'));
         try { req?.destroy?.(); } catch {}
       }, totalMs);
-      totalTimer?.unref?.();
 
       req.on('timeout', () => {
         finish(false, new Error('HTTP timeout'));

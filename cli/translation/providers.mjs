@@ -453,7 +453,6 @@ export async function fetchRawSafe(ctx, url, init, timeoutMs = DEFAULT_TIMEOUT_M
     ctx.activeControllers?.delete?.(controller);
   };
   const timer = setTimeout(() => controller.abort(new Error('Request timed out')), effectiveTimeout);
-  timer?.unref?.();
 
   const awaitWithAbort = (invokeFn) =>
     new Promise((resolve, reject) => {

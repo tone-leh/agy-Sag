@@ -137,6 +137,7 @@ export async function fetchLocalQuotaSummary({
   nowFn = () => Date.now(),
   timeoutMs = 3000,
   maxBytes = MAX_QUOTA_RESPONSE_BYTES,
+  signal = null,
 } = {}) {
   const nowMs = nowFn();
   const addr = String(lsAddress || '').trim();
@@ -156,22 +157,68 @@ export async function fetchLocalQuotaSummary({
   if (typeof fetchFn !== 'function') {
     return { available: false, reason: 'no-fetch', fetchedAt: nowMs, groups: [] };
   }
+  if (signal?.aborted) {
+    return { available: false, reason: 'aborted', fetchedAt: nowMs, groups: [] };
+  }
 
   const ac = new AbortController();
   const clampedTimeout = Math.max(500, Math.min(8000, Number(timeoutMs) || 3000));
   const timer = setTimeout(() => ac.abort(new Error('Quota fetch timed out')), clampedTimeout);
-  timer?.unref?.();
+  const onExternalAbort = () => {
+    ac.abort(signal?.reason instanceof Error ? signal.reason : new BoundedIoError('Quota fetch aborted', { code: 'ERR_SAG_ABORTED' }));
+  };
+  if (signal && typeof signal.addEventListener === 'function') {
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
 
   try {
-    const res = await fetchFn(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-codeium-csrf-token': token,
-      },
-      body: '{}',
-      redirect: 'error',
-      signal: ac.signal,
+    const res = await new Promise((resolve, reject) => {
+      let settled = false;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        reject(new BoundedIoError(signal?.aborted ? 'Quota fetch aborted' : 'Quota fetch timed out', { code: 'ERR_SAG_TIMEOUT' }));
+      };
+      if (ac.signal.aborted) {
+        onAbort();
+        return;
+      }
+      ac.signal.addEventListener('abort', onAbort, { once: true });
+      Promise.resolve()
+        .then(() => {
+          if (settled || ac.signal.aborted || signal?.aborted) {
+            onAbort();
+            return null;
+          }
+          return fetchFn(url, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-codeium-csrf-token': token,
+            },
+            body: '{}',
+            redirect: 'error',
+            signal: ac.signal,
+          });
+        })
+        .then(
+          (val) => {
+            ac.signal.removeEventListener('abort', onAbort);
+            if (settled || ac.signal.aborted || signal?.aborted) {
+              if (val) disposeResponseBody(val);
+              onAbort();
+              return;
+            }
+            settled = true;
+            resolve(val);
+          },
+          (err) => {
+            ac.signal.removeEventListener('abort', onAbort);
+            if (settled) return;
+            settled = true;
+            reject(err);
+          }
+        );
     });
     if (!res || !res.ok) {
       await disposeResponseBody(res);
@@ -184,11 +231,17 @@ export async function fetchLocalQuotaSummary({
     const parsed = JSON.parse(text);
     return normalizeLocalQuotaSummary(parsed, nowMs, { redactTokens: [token] });
   } catch (err) {
+    if (signal?.aborted) {
+      return { available: false, reason: 'aborted', fetchedAt: nowMs, groups: [] };
+    }
     if (err instanceof BoundedIoError && err.code === 'ERR_SAG_OVERSIZE') {
       return { available: false, reason: 'oversize', fetchedAt: nowMs, groups: [] };
     }
     return { available: false, reason: 'fetch-failed', fetchedAt: nowMs, groups: [] };
   } finally {
     clearTimeout(timer);
+    if (signal && typeof signal.removeEventListener === 'function') {
+      try { signal.removeEventListener('abort', onExternalAbort); } catch {}
+    }
   }
 }

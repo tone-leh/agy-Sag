@@ -788,6 +788,290 @@ test('v1.8.0 P1-1: fetchLocalQuotaSummary enforces origin/redirect/streaming UTF
   assert.equal(httpErrRes.reason, 'http-503');
   assert.equal(errCancels.count, 1);
 
+  // Hanging fetchFn ignoring signal aborts at timeoutMs cleanly without dropping event loop or leaking late body
+  const neverQuotaRes = await fetchLocalQuotaSummary({
+    lsAddress: '127.0.0.1:9123',
+    csrfToken: 'tok',
+    timeoutMs: 500,
+    fetchFn: () => new Promise(() => {}),
+  });
+  assert.equal(neverQuotaRes.available, false);
+  assert.equal(neverQuotaRes.reason, 'fetch-failed');
+
+  let lateQuotaCancelled = 0;
+  let capturedSignal = null;
+  let resolveLateQuota = null;
+  const hangQuotaRes = await fetchLocalQuotaSummary({
+    lsAddress: '127.0.0.1:9123',
+    csrfToken: 'tok',
+    timeoutMs: 500,
+    fetchFn: (_u, init) => {
+      capturedSignal = init?.signal || null;
+      return new Promise((resolve) => {
+        resolveLateQuota = resolve;
+      });
+    },
+  });
+  assert.equal(capturedSignal?.aborted, true);
+  assert.equal(hangQuotaRes.available, false);
+  assert.equal(hangQuotaRes.reason, 'fetch-failed');
+  resolveLateQuota?.(
+    new Response(
+      new ReadableStream({
+        cancel() {
+          lateQuotaCancelled += 1;
+        },
+      }),
+      { status: 200 }
+    )
+  );
+  await new Promise((r) => setImmediate(r));
+  assert.equal(lateQuotaCancelled, 1);
+
+  // Daemon stop() aborts in-flight quota fetch immediately, clears active timers, short-circuits microtask fetchFn, and prevents stale cache across stop->start
+  const countTimeouts = () => process.getActiveResourcesInfo().filter((x) => x === 'Timeout').length;
+  const stopTimeoutsBefore = countTimeouts();
+  let stopCapturedSignal = null;
+  let stopResolveLate = null;
+  let stopFetchInvocations = 0;
+  const stopDaemon = new SagWatchDaemon({
+    enableHostBridge: true,
+    discoverPort: () => null,
+    novBridgeOpts: {},
+    fetchQuotaSummary: ({ signal }) => {
+      stopCapturedSignal = signal || null;
+      return fetchLocalQuotaSummary({
+        lsAddress: '127.0.0.1:9123',
+        csrfToken: 'tok',
+        timeoutMs: 8000,
+        signal,
+        fetchFn: () => {
+          stopFetchInvocations += 1;
+          return new Promise((resolve) => {
+            stopResolveLate = resolve;
+          });
+        },
+      });
+    },
+  });
+  const stopInFlightReq = stopDaemon._handleHostBridgePayload(JSON.stringify({ reqId: 'q-stop', type: 'sag:quota_summary' }));
+  stopDaemon.stop();
+  const stopReqOut = await stopInFlightReq;
+  await new Promise((r) => setImmediate(r));
+  assert.equal(stopCapturedSignal?.aborted, true);
+  assert.equal(stopReqOut.data.available, false);
+  assert.equal(stopReqOut.data.reason, 'stopped');
+  assert.equal(stopFetchInvocations, 0, 'Sync stop before microtask must prevent unstarted fetchFn invocation');
+  assert.equal(countTimeouts(), stopTimeoutsBefore, 'stop() must clear 8000ms quota timer immediately');
+  assert.equal(stopDaemon._quotaSummaryCache, null);
+  stopDaemon.start();
+  stopResolveLate?.(new Response('{"userStatus":{}}', { status: 200 }));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(stopDaemon._quotaSummaryCache, null);
+  stopDaemon.stop();
+
+  // Codex edge cases: getter throw, cross-gen re-entrancy in getter/nowFn/abort, same-gen sync re-entrancy, and sync throw cleanup in evalViaCdp + proxy-ssrf (HTTP & HTTPS CONNECT)
+  const getterErrDaemon = new SagWatchDaemon({
+    enableHostBridge: true,
+    discoverPort: () => null,
+    translatorService: { close() {} },
+    novBridgeOpts: {},
+    fetchQuotaSummary: () => ({
+      get available() {
+        throw new Error('quota accessor failure');
+      },
+    }),
+  });
+  const getterErrOut = await getterErrDaemon._handleHostBridgePayload(JSON.stringify({ reqId: 'q-err-getter', type: 'sag:quota_summary' }));
+  assert.equal(getterErrOut.data.available, false);
+  assert.equal(getterErrOut.data.reason, 'fetch-failed');
+  getterErrDaemon.stop();
+
+  let getterGenDaemon;
+  getterGenDaemon = new SagWatchDaemon({
+    enableHostBridge: true,
+    discoverPort: () => null,
+    translatorService: { close() {} },
+    novBridgeOpts: {},
+    setTimer: () => ({}),
+    clearTimer: () => {},
+    fetchQuotaSummary: () => ({
+      groups: ['old'],
+      get available() {
+        getterGenDaemon.stop();
+        getterGenDaemon.start();
+        return true;
+      },
+    }),
+  });
+  const getterGenOut = await getterGenDaemon._handleHostBridgePayload(JSON.stringify({ reqId: 'q-gen-getter', type: 'sag:quota_summary' }));
+  assert.equal(getterGenOut.data.available, false);
+  assert.equal(getterGenOut.data.reason, 'stopped');
+  assert.equal(getterGenDaemon._quotaSummaryCache, null);
+  getterGenDaemon.stop();
+
+  let clockCalls = 0;
+  let clockGenDaemon;
+  clockGenDaemon = new SagWatchDaemon({
+    enableHostBridge: true,
+    discoverPort: () => null,
+    translatorService: { close() {} },
+    novBridgeOpts: {},
+    setTimer: () => ({}),
+    clearTimer: () => {},
+    now: () => {
+      clockCalls += 1;
+      if (clockCalls === 3) {
+        clockGenDaemon.stop();
+        clockGenDaemon.start();
+      }
+      return 1000 + clockCalls;
+    },
+    fetchQuotaSummary: () => Promise.reject(new Error('upstream err')),
+  });
+  const clockGenOut = await clockGenDaemon._handleHostBridgePayload(JSON.stringify({ reqId: 'q-clock-re', type: 'sag:quota_summary' }));
+  assert.equal(clockGenOut.data.reason, 'stopped');
+  assert.equal(clockGenDaemon._quotaSummaryCache, null);
+  clockGenDaemon.stop();
+
+  let sameGenCalls = 0;
+  let nestedSameGenPromise = null;
+  let sameGenDaemon;
+  sameGenDaemon = new SagWatchDaemon({
+    enableHostBridge: true,
+    discoverPort: () => null,
+    translatorService: { close() {} },
+    novBridgeOpts: {},
+    fetchQuotaSummary: () => {
+      sameGenCalls += 1;
+      if (sameGenCalls === 1) {
+        nestedSameGenPromise = sameGenDaemon._handleHostBridgePayload(JSON.stringify({ reqId: 'q-re-inner', type: 'sag:quota_summary' }));
+      }
+      return Promise.resolve({ available: true, fetchedAt: 500, groups: [{ id: 'g', fiveHour: { remainingPct: 99, resetAt: null } }] });
+    },
+  });
+  const outerSameGen = await sameGenDaemon._handleHostBridgePayload(JSON.stringify({ reqId: 'q-re-outer', type: 'sag:quota_summary' }));
+  const innerSameGen = await nestedSameGenPromise;
+  assert.equal(sameGenCalls, 1, 'Same-generation synchronous re-entry must coalesce before invoking fetchQuotaSummary');
+  assert.equal(outerSameGen.data.groups[0].fiveHour.remainingPct, 99);
+  assert.equal(innerSameGen.data.groups[0].fiveHour.remainingPct, 99);
+  sameGenDaemon.stop();
+
+  let abortReentryCalls = 0;
+  let secondAbortReentryReq = null;
+  let abortReentrySecondCtrl = null;
+  let abortReentryDaemon;
+  abortReentryDaemon = new SagWatchDaemon({
+    enableHostBridge: true,
+    discoverPort: () => null,
+    translatorService: { close() {} },
+    novBridgeOpts: {},
+    setTimer: () => ({}),
+    clearTimer: () => {},
+    fetchQuotaSummary: ({ signal }) => {
+      abortReentryCalls += 1;
+      if (abortReentryCalls === 1) {
+        signal.addEventListener('abort', () => {
+          abortReentryDaemon.start();
+          secondAbortReentryReq = abortReentryDaemon._handleHostBridgePayload(
+            JSON.stringify({ reqId: 'q-abort-re-2', type: 'sag:quota_summary' })
+          );
+        }, { once: true });
+      } else {
+        abortReentrySecondCtrl = signal;
+      }
+      return new Promise(() => {});
+    },
+  });
+  const firstAbortReentryReq = abortReentryDaemon._handleHostBridgePayload(JSON.stringify({ reqId: 'q-abort-re-1', type: 'sag:quota_summary' }));
+  abortReentryDaemon.stop();
+  const firstAbortOut = await firstAbortReentryReq;
+  assert.equal(firstAbortOut.data.reason, 'stopped');
+  assert.equal(abortReentryDaemon._quotaControllers.size, 1, 'stop() must not wipe controllers started inside abort re-entry');
+  assert.notEqual(abortReentryDaemon._quotaInFlight, null);
+  abortReentryDaemon.stop();
+  const secondAbortOut = await secondAbortReentryReq;
+  assert.equal(abortReentrySecondCtrl?.aborted, true);
+  assert.equal(secondAbortOut.data.reason, 'stopped');
+
+  const { EventEmitter, getEventListeners } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  const httpsMod = await import('node:https');
+  const { requestViaHttpProxy } = await import('../cli/translation/proxy-ssrf.mjs');
+  const activeBeforeSyncErr = countTimeouts();
+  let badWsClosed = false;
+  class SyncThrowSocket {
+    addEventListener() {
+      throw new Error('registration failed');
+    }
+    close() {
+      badWsClosed = true;
+    }
+  }
+  await assert.rejects(
+    cdpImpl.evalViaCdp('ws://127.0.0.1:9222/devtools/page/mock', '0', 500, SyncThrowSocket),
+    /registration failed/
+  );
+  assert.equal(badWsClosed, true);
+  const proxyAbortCtrl = new AbortController();
+  await assert.rejects(
+    requestViaHttpProxy(
+      'http://127.0.0.1:4000/',
+      { method: 'BAD METHOD', signal: proxyAbortCtrl.signal },
+      { proxyUrl: 'http://127.0.0.1:3128', timeoutMs: 800 }
+    ),
+    { code: 'ERR_INVALID_HTTP_TOKEN' }
+  );
+  assert.equal(getEventListeners(proxyAbortCtrl.signal, 'abort').length, 0);
+
+  // HTTPS CONNECT tunnel sync end() throw inside 'connect' listener cleans up timers, listeners & sockets
+  const tunnelAbortCtrl = new AbortController();
+  const origHttpReq = http.request;
+  const origHttpsReq = httpsMod.default.request;
+  let connectProxyDestroyed = false;
+  let tunnelSocketDestroyed = false;
+  http.request = () => {
+    const req = Object.assign(new EventEmitter(), {
+      destroy() { connectProxyDestroyed = true; },
+      end() {
+        const sock = new PassThrough();
+        const origSockDestroy = sock.destroy.bind(sock);
+        sock.destroy = (...args) => {
+          tunnelSocketDestroyed = true;
+          return origSockDestroy(...args);
+        };
+        sock.unshift = () => {};
+        setImmediate(() => req.emit('connect', { statusCode: 200 }, sock, null));
+      },
+    });
+    return req;
+  };
+  httpsMod.default.request = () =>
+    Object.assign(new EventEmitter(), {
+      destroy() {},
+      write() {},
+      end() {
+        throw new Error('tunnel-end-sync-boom');
+      },
+    });
+  try {
+    await assert.rejects(
+      requestViaHttpProxy(
+        'https://api.openai.com/v1/chat/completions',
+        { method: 'POST', body: '{}', signal: tunnelAbortCtrl.signal },
+        { proxyUrl: 'http://127.0.0.1:3128', timeoutMs: 800 }
+      ),
+      /tunnel-end-sync-boom/
+    );
+  } finally {
+    http.request = origHttpReq;
+    httpsMod.default.request = origHttpsReq;
+  }
+  assert.equal(connectProxyDestroyed, true);
+  assert.equal(tunnelSocketDestroyed, true);
+  assert.equal(getEventListeners(tunnelAbortCtrl.signal, 'abort').length, 0);
+  assert.equal(countTimeouts(), activeBeforeSyncErr);
+
   // (c) WatchDaemon coalesces concurrent sag:quota_summary calls & guards stop->start timer generation
   let fetchCalls = 0;
   let resolveFetch;

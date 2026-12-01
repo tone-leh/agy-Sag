@@ -57,42 +57,45 @@ export function evalViaCdp(wsUrl, expression, timeoutMs = 4000, WebSocketImpl = 
     timer = setTimeout(() => {
       settle(false, new Error('CDP evaluation timeout'));
     }, timeoutMs);
-    timer?.unref?.();
 
-    ws.addEventListener('open', () => {
-      if (settled) return;
-      try {
-        ws.send(JSON.stringify({
-          id: 1,
-          method: 'Runtime.evaluate',
-          params: { expression, returnByValue: true, awaitPromise: true },
-        }));
-      } catch (err) {
-        settle(false, err instanceof Error ? err : new Error(String(err)));
-      }
-    });
-    ws.addEventListener('message', (ev) => {
-      if (settled) return;
-      try {
-        const raw = decodeWsMessageData(ev?.data ?? '{}', MAX_CDP_HTTP_BYTES);
-        const msg = JSON.parse(raw || '{}');
-        if (msg.id === 1) {
-          if (msg.error) return settle(false, new Error(msg.error.message || 'CDP error'));
-          if (msg.result?.exceptionDetails) {
-            return settle(false, new Error(formatCdpExceptionDetails(msg.result.exceptionDetails)));
-          }
-          settle(true, msg.result?.result?.value ?? null);
+    try {
+      ws.addEventListener('open', () => {
+        if (settled) return;
+        try {
+          ws.send(JSON.stringify({
+            id: 1,
+            method: 'Runtime.evaluate',
+            params: { expression, returnByValue: true, awaitPromise: true },
+          }));
+        } catch (err) {
+          settle(false, err instanceof Error ? err : new Error(String(err)));
         }
-      } catch (err) {
-        settle(false, err instanceof Error ? err : new Error(String(err)));
-      }
-    });
-    ws.addEventListener('error', (err) => {
-      settle(false, err instanceof Error ? err : new Error('WebSocket error'));
-    });
-    ws.addEventListener('close', () => {
-      settle(false, new Error('CDP WebSocket closed before response'));
-    });
+      });
+      ws.addEventListener('message', (ev) => {
+        if (settled) return;
+        try {
+          const raw = decodeWsMessageData(ev?.data ?? '{}', MAX_CDP_HTTP_BYTES);
+          const msg = JSON.parse(raw || '{}');
+          if (msg.id === 1) {
+            if (msg.error) return settle(false, new Error(msg.error.message || 'CDP error'));
+            if (msg.result?.exceptionDetails) {
+              return settle(false, new Error(formatCdpExceptionDetails(msg.result.exceptionDetails)));
+            }
+            settle(true, msg.result?.result?.value ?? null);
+          }
+        } catch (err) {
+          settle(false, err instanceof Error ? err : new Error(String(err)));
+        }
+      });
+      ws.addEventListener('error', (err) => {
+        settle(false, err instanceof Error ? err : new Error('WebSocket error'));
+      });
+      ws.addEventListener('close', () => {
+        settle(false, new Error('CDP WebSocket closed before response'));
+      });
+    } catch (err) {
+      settle(false, err instanceof Error ? err : new Error(String(err)));
+    }
   });
 }
 
