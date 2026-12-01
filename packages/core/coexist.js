@@ -790,6 +790,90 @@
     return node;
   }
 
+  function isVisibleNode(node) {
+    if (!node || node.isConnected === false) return false;
+    let cur = node;
+    while (cur) {
+      if (cur.hidden) return false;
+      if (typeof cur.getAttribute === 'function' && cur.getAttribute('hidden') !== null) return false;
+      if (cur.style && cur.style.display === 'none') return false;
+      cur = cur.parentElement;
+    }
+    return true;
+  }
+
+  function getFocusableElements(container, selector = 'button, [href], input, select, textarea, summary, [tabindex]') {
+    if (!container || typeof container.querySelectorAll !== 'function') return [];
+    const nodes = Array.from(container.querySelectorAll(selector) || []);
+    return nodes.filter((node) => {
+      if (!node || node.disabled || !isVisibleNode(node)) return false;
+      if (node.getAttribute?.('tabindex') === '-1') return false;
+      if (node.getAttribute?.('type') === 'file' && node.hidden) return false;
+      for (let cur = node.parentElement; cur && cur !== container; cur = cur.parentElement) {
+        if (String(cur.tagName || '').toUpperCase() === 'DETAILS' && !cur.open && !node.closest?.('summary')) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }
+
+  function trapDialogTab(doc, container, ev, selector) {
+    if (!container || !ev) return false;
+    const list = getFocusableElements(container, selector);
+    if (!list.length) {
+      ev.preventDefault?.();
+      return false;
+    }
+    const act = doc?.activeElement || null;
+    const inside = Boolean(act && (container === act || container.contains?.(act)));
+    const idx = inside ? list.indexOf(act) : -1;
+    const targetIdx = ev.shiftKey
+      ? (idx <= 0 ? list.length - 1 : idx - 1)
+      : (idx < 0 || idx >= list.length - 1 ? 0 : idx + 1);
+    ev.preventDefault?.();
+    ev.stopPropagation?.();
+    try { list[targetIdx]?.focus?.(); } catch {}
+    return true;
+  }
+
+  function restoreFocusSafely(doc, targetEl) {
+    if (!targetEl || targetEl.isConnected === false) return false;
+    if (doc?.body && typeof doc.body.contains === 'function' && !doc.body.contains(targetEl)) {
+      if (doc.documentElement && typeof doc.documentElement.contains === 'function' && !doc.documentElement.contains(targetEl)) {
+        return false;
+      }
+    }
+    try {
+      targetEl.focus?.();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function copyText(win, text, onCopyText) {
+    const val = String(text ?? '');
+    if (typeof onCopyText === 'function') {
+      try {
+        const res = onCopyText(val);
+        if (res && typeof res.then === 'function') return res.then((v) => v !== false, () => false);
+        return Promise.resolve(res !== false);
+      } catch {
+        return Promise.resolve(false);
+      }
+    }
+    const writeFn = win?.navigator?.clipboard?.writeText;
+    if (typeof writeFn === 'function') {
+      try {
+        return Promise.resolve(writeFn.call(win.navigator.clipboard, val)).then(() => true, () => false);
+      } catch {
+        return Promise.resolve(false);
+      }
+    }
+    return Promise.resolve(false);
+  }
+
   const domMutationBuses = new WeakMap();
   const htmlAttrBuses = new WeakMap();
 
@@ -1416,6 +1500,11 @@
     safeRemoveNode,
     el,
     btn,
+    isVisibleNode,
+    getFocusableElements,
+    trapDialogTab,
+    restoreFocusSafely,
+    copyText,
     getDomMutationBus,
     getHtmlAttrBus,
     writeComposerTextSafely,

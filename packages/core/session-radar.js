@@ -243,11 +243,12 @@
     let domObserver = null;
     let observerTimer = null;
     const nowFn = typeof options.now === 'function' ? options.now : () => Date.now();
-    const safeInsert = (parent, node, ref) => coexist.safeInsertBefore(parent, node, ref);
-    const safeRemove = (node) => coexist.safeRemoveNode(node);
+    const markOwned = (n) => (coexist?.markOwnedNoTranslate ? coexist.markOwnedNoTranslate(n) : (n?.setAttribute?.('data-ag-sag-owned', '1'), n));
+    const safeInsert = (p, n, r) => (coexist?.safeInsertBefore ? coexist.safeInsertBefore(p, n, r) : Boolean(p && n && (p.insertBefore(n, r?.parentNode === p ? r : null), 1)));
+    const safeRemove = (n) => (coexist?.safeRemoveNode ? coexist.safeRemoveNode(n) : Boolean(n && (n.remove ? n.remove() : n.parentNode?.removeChild?.(n), 1)));
 
-    const getLang = () => (typeof options.getLang === 'function' ? i18n.normalizeLang(options.getLang()) : i18n.detectLang(doc, win));
-    const S = () => i18n.getStrings(getLang());
+    const getLang = () => (typeof options.getLang === 'function' ? (i18n?.normalizeLang ? i18n.normalizeLang(options.getLang()) : String(options.getLang() || 'en')) : (i18n?.detectLang ? i18n.detectLang(doc, win) : 'en'));
+    const S = () => i18n?.getStrings?.(getLang()) || {};
 
     const clearFilterHiding = () => {
       for (const row of Array.from(hiddenRows)) {
@@ -275,7 +276,7 @@
       if (!sidebar) return null;
       if (barEl && barEl.isConnected !== false) return barEl;
 
-      const wrap = coexist.markOwnedNoTranslate(doc.createElement('div'));
+      const wrap = markOwned(doc.createElement('div'));
       wrap.className = 'ag-sg-radar-bar';
       wrap.setAttribute('data-testid', 'ag-sg-radar-bar');
       wrap.setAttribute('role', 'tablist');
@@ -347,7 +348,10 @@
       const osAllowed = notifyMode !== 'off' && (notifyMode !== 'awaiting' || ev.type === 'awaiting_decision');
       const audioAllowed = audioMode !== 'off';
       if (!osAllowed && !audioAllowed) return false;
-      if (!coexist.isWindowHibernated(doc, win, blurred)) return false;
+      const windowHidden = typeof coexist?.isWindowHibernated === 'function'
+        ? coexist.isWindowHibernated(doc, win, blurred)
+        : Boolean(blurred || doc?.hidden || doc?.visibilityState === 'hidden');
+      if (!windowHidden) return false;
 
       if (isWithinQuietHours(quietHours, nowFn())) {
         quietSuppressedCount += 1;
@@ -606,7 +610,8 @@
 
     function notifyCompactThreshold({ pct = 80, cascadeId = '' } = {}) {
       if (destroyed || !enabled) return false;
-      const body = i18n.formatTemplate(S().pillReached || 'Context at {pct}%', { pct });
+      const tpl = S().pillReached || 'Context at {pct}%';
+      const body = i18n?.formatTemplate ? i18n.formatTemplate(tpl, { pct }) : tpl.replace('{pct}', String(pct));
       return maybeNotify({ type: 'compact_warn', id: cascadeId || 'active-session', title: body, el: null });
     }
 
@@ -632,7 +637,10 @@
       if (destroyed || !enabled) return false;
       const min = Math.floor(Math.max(1, Number(stalledForSec) || 0) / 60);
       const sec = Math.max(0, Number(stalledForSec) || 0) % 60;
-      const body = i18n.formatTemplate(S().pillStallAlert, { min, sec });
+      const tpl = S().pillStallAlert || 'Stalled {min}m {sec}s';
+      const body = i18n?.formatTemplate
+        ? i18n.formatTemplate(tpl, { min, sec })
+        : tpl.replace('{min}', String(min)).replace('{sec}', String(sec));
       return maybeNotify({ type: 'stalled', id: cascadeId || 'active-session', title: body, el: null });
     }
 

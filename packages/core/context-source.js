@@ -245,8 +245,9 @@
     const normalize = (value) => String(value || '').replace(/\s+/g, ' ').trim();
     const expected = normalize(text);
     if (!expected) return false;
+    const getText = typeof extract === 'function' ? extract : (node) => node?.textContent;
     for (const turn of userTurns(owner)) {
-      if (!previous.has(turn) && normalize(extract(turn)) === expected) return true;
+      if (!previous.has(turn) && normalize(getText(turn)) === expected) return true;
     }
     return false;
   }

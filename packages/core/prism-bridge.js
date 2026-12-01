@@ -341,14 +341,33 @@
       return idx === 0 ? `${Math.round(val)} B` : `${val.toFixed(val >= 100 ? 0 : 1)} ${units[idx]}`;
     }
 
+    function copyTextSafe(text) {
+      if (typeof coexist?.copyText === 'function') {
+        return coexist.copyText(win, text, options.onCopyText);
+      }
+      const val = String(text ?? '');
+      if (typeof options.onCopyText === 'function') {
+        try {
+          const r = options.onCopyText(val);
+          return r && typeof r.then === 'function' ? r.then((v) => v !== false, () => false) : Promise.resolve(r !== false);
+        } catch {
+          return Promise.resolve(false);
+        }
+      }
+      const writeFn = win?.navigator?.clipboard?.writeText;
+      if (typeof writeFn === 'function') {
+        try {
+          return Promise.resolve(writeFn.call(win.navigator.clipboard, val)).then(() => true, () => false);
+        } catch {
+          return Promise.resolve(false);
+        }
+      }
+      return Promise.resolve(false);
+    }
+
     function downloadJsonPayload(filename, dataObj) {
       const jsonText = JSON.stringify(dataObj, null, 2);
-      try {
-        win?.navigator?.clipboard?.writeText?.(jsonText)?.catch?.(() => {});
-      } catch {}
-      if (typeof options.onCopyText === 'function') {
-        try { options.onCopyText(jsonText); } catch {}
-      }
+      void copyTextSafe(jsonText);
       const BlobCtor = win?.Blob || (typeof Blob !== 'undefined' ? Blob : null);
       const UrlApi = win?.URL || (typeof URL !== 'undefined' ? URL : null);
       if (BlobCtor && UrlApi && typeof UrlApi.createObjectURL === 'function' && doc?.createElement) {
@@ -618,6 +637,22 @@
         updateConfig,
         refreshAllViews,
         resolveDep,
+        copyTextSafe,
+        syncStatusTarget: (targetEl, testId, text, tone = 'ok') => {
+          const msg = String(text || '');
+          for (const node of new Set([
+            targetEl,
+            mountedEl?.querySelector?.(`[data-testid="${testId}"]`),
+            drawerBodyEl?.querySelector?.(`[data-testid="${testId}"]`),
+            doc.querySelector?.(`[data-testid="${testId}"]`),
+          ])) {
+            if (!node) continue;
+            node.textContent = msg;
+            if (tone) node.setAttribute?.('data-tone', tone);
+            else node.removeAttribute?.('data-tone');
+            node.hidden = !msg;
+          }
+        },
         downloadJsonPayload,
         formatStorageBytes,
         gotoTab: (tabId, key) => showSetting(tabId, key, section),
@@ -1290,15 +1325,8 @@
     }
 
     function isVisibleOverlayNode(node) {
-      if (!node || node.isConnected === false) return false;
-      let cur = node;
-      while (cur) {
-        if (cur.hidden) return false;
-        if (typeof cur.getAttribute === 'function' && cur.getAttribute('hidden') !== null) return false;
-        if (cur.style && cur.style.display === 'none') return false;
-        cur = cur.parentElement;
-      }
-      return true;
+      if (typeof coexist?.isVisibleNode === 'function') return coexist.isVisibleNode(node);
+      return Boolean(node && node.isConnected !== false && !node.hidden && node.style?.display !== 'none');
     }
 
     function hasHigherOverlayOpen() {
@@ -1329,40 +1357,19 @@
       return false;
     }
 
-    function getFocusableEls(container) {
-      if (!container || typeof container.querySelectorAll !== 'function') return [];
-      const nodes = Array.from(
-        container.querySelectorAll('button, [href], input, select, textarea, summary, [tabindex]') || []
-      );
-      return nodes.filter((el) => {
-        if (!el || el.disabled || !isVisibleOverlayNode(el)) return false;
-        const ti = el.getAttribute?.('tabindex');
-        if (ti === '-1') return false;
-        if (el.getAttribute?.('type') === 'file' && el.hidden) return false;
-        for (let cur = el.parentElement; cur && cur !== container; cur = cur.parentElement) {
-          if (String(cur.tagName || '').toUpperCase() === 'DETAILS' && !cur.open && !el.closest?.('summary')) {
-            return false;
-          }
-        }
-        return true;
-      });
-    }
-
     function trapTabKey(ev, container) {
-      if (!container) return;
-      const list = getFocusableEls(container);
-      if (!list.length) {
-        ev.preventDefault?.();
+      if (typeof coexist?.trapDialogTab === 'function') {
+        coexist.trapDialogTab(doc, container, ev);
         return;
       }
-      const act = doc?.activeElement || null;
-      const idx = act && isNodeInside(container, act) ? list.indexOf(act) : -1;
-      let targetIdx = 0;
-      if (ev.shiftKey) targetIdx = idx <= 0 ? list.length - 1 : idx - 1;
-      else targetIdx = idx < 0 || idx >= list.length - 1 ? 0 : idx + 1;
-      ev.preventDefault?.();
-      ev.stopPropagation?.();
-      try { list[targetIdx]?.focus?.(); } catch {}
+      if (!container) return;
+      const list = Array.from(container.querySelectorAll?.('button,[href],input,select,textarea,summary,[tabindex]') || [])
+        .filter((el) => el && !el.disabled && el.getAttribute?.('tabindex') !== '-1' && isVisibleOverlayNode(el));
+      if (!list.length) { ev.preventDefault?.(); return; }
+      const idx = list.indexOf(doc?.activeElement);
+      const nextIdx = ev.shiftKey ? (idx <= 0 ? list.length - 1 : idx - 1) : (idx < 0 || idx >= list.length - 1 ? 0 : idx + 1);
+      ev.preventDefault?.(); ev.stopPropagation?.();
+      try { list[nextIdx]?.focus?.(); } catch {}
     }
 
     function bindShortcuts() {

@@ -161,12 +161,14 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
 
     <div class="ctl-group" id="nov-mirror-panel" data-testid="ag-sag-synergy-mirror">
       <h2>✦ 实时 agy-NOV 运行态镜像监视器</h2>
-      <div class="hud-box" id="nov-mirror-hud">agy-NOV v0.5.0 · preset=core · 3/13 模块 · 12 工具</div>
+      <div class="hud-box" id="nov-mirror-hud">agy-NOV v1.3.3 · preset=core · 3/13 模块 · 12 工具</div>
       <div class="nov-mirror-grid" id="nov-mirror-grid"></div>
       <div class="ctl-row">
         <button class="ctl approve" id="btn-ext-nov-power">模拟外部 agy-NOV 切到 power 预设</button>
         <button class="ctl danger" id="btn-ext-nov-guard-off">模拟外部关闭 guard</button>
         <button class="ctl" id="btn-ext-nov-toggle-install">切换已安装/未安装态</button>
+        <button class="ctl" id="btn-ext-nov-needs-setup">切换待初始化/Public</button>
+        <button class="ctl" id="btn-ext-nov-config-bump">模拟外部改动(刷新提示)</button>
         <button class="ctl danger" id="btn-ext-nov-disconnect">模拟桥接断连 (nov:disconnected)</button>
       </div>
     </div>
@@ -366,7 +368,8 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
         <button class="ctl active" data-pane-w="full">全宽</button>
         <button class="ctl" data-pane-w="720">720px</button>
         <button class="ctl" data-pane-w="440">440px (分屏)</button>
-        <button class="ctl" data-pane-w="360">360px (极窄)</button>
+        <button class="ctl" data-pane-w="360">360px (窄屏)</button>
+        <button class="ctl" data-pane-w="320">320px (极窄)</button>
         <button class="ctl" id="btn-toggle-native-dlg">隐藏原生设置弹窗 (测降级抽屉)</button>
         <button class="ctl" id="btn-toggle-browser-hole">开关浏览器嵌洞 (browser-hole)</button>
         <button class="ctl" id="btn-toggle-aux-pane">开关辅助产物窗格</button>
@@ -376,6 +379,7 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
         <button class="ctl" id="btn-scenario-narrow-code-thought" data-scenario="narrow-code-thought">场景 2: 360px 长代码+流式思考</button>
         <button class="ctl" id="btn-scenario-prism-hot" data-scenario="prism-hot">场景 3: Prism 共存热切</button>
         <button class="ctl" id="btn-scenario-nov-fault" data-scenario="nov-fault">场景 4: NOV 未装与断连写锁</button>
+        <button class="ctl" id="btn-scenario-pl-queue-outline" data-scenario="pl-queue-outline">场景 5: 模板排队与320px大纲</button>
       </div>
     </div>
     <!-- 模拟 Antigravity 原生英文 UI 区块（供 Host i18n 实时热译与物理免疫验证） -->
@@ -862,7 +866,9 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
     const simNov = {
       installed: true,
       bridgeOffline: false,
-      version: '0.5.0',
+      version: '1.3.3',
+      configUpdatedAt: '2026-12-01T10:00:00.000Z',
+      needsSetupDemo: false,
       config: {
         schemaVersion: 1,
         preset: 'core',
@@ -886,6 +892,24 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
       },
     };
 
+    function getSimSetupStates() {
+      return {
+        review: simNov.config.modules.review ? 'ready' : 'off',
+        guard: simNov.config.modules.guard ? 'ready' : 'off',
+        xray: simNov.config.modules.xray ? 'ready' : 'off',
+        turbo: simNov.config.modules.turbo ? 'ready' : 'off',
+        radar: simNov.config.modules.radar ? 'ready' : 'off',
+        verify: simNov.config.modules.verify ? 'ready' : 'off',
+        worktree: simNov.config.modules.worktree ? 'ready' : 'off',
+        spec: simNov.needsSetupDemo ? 'needs_setup' : simNov.config.modules.spec ? 'ready' : 'off',
+        studio: simNov.config.modules.studio ? 'ready' : 'off',
+        canvas: simNov.config.modules.canvas ? 'ready' : 'off',
+        mem: simNov.config.modules.mem ? 'ready' : 'off',
+        ops: simNov.config.modules.ops ? 'ready' : 'off',
+        remote: simNov.needsSetupDemo ? 'needs_setup' : simNov.config.modules.remote ? 'ready' : 'off',
+      };
+    }
+
     function getSimNovSnapshot() {
       const modApi = window.__agSagNovSynergy;
       const preset = modApi?.detectNovPreset ? modApi.detectNovPreset(simNov.config.modules) : simNov.config.preset;
@@ -895,6 +919,8 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
       return {
         installed: simNov.installed,
         version: simNov.version,
+        configUpdatedAt: simNov.configUpdatedAt,
+        setupStates: getSimSetupStates(),
         enabledCount,
         toolCount,
         config: {
@@ -1023,17 +1049,32 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
             },
           };
         }
+        const setupStates = getSimSetupStates();
         return {
           ok: true,
           reqId,
           data: {
             available: true,
             installed: true,
+            configUpdatedAt: simNov.configUpdatedAt,
+            setupStates,
             feed: {
+              configUpdatedAt: simNov.configUpdatedAt,
+              setupStates,
               guard: { blockedCount: 2, snapshotCount: 5, latestSnapshotId: 'snap-demo-05', latestBlocked: { ts: '2026-11-27T08:00:00Z', tool: 'bash', reason: 'Blocked .env secret read' } },
-              radar: { awaitingCount: 1, runningCount: 1, headline: '1 awaiting approval' },
-              mem: { totalCount: 8, driftedCount: 1 },
-              spec: { writeLockActive: false, activeSpecId: 'spec-demo', activeSpecTitle: 'Stage 6 Dual-Star Feed' },
+              radar: { awaitingCount: 1, runningCount: 1, observedSessionCount: 4, headline: '1 awaiting approval' },
+              mem: { totalCount: 8, totalMemories: 8, driftedCount: 1 },
+              spec: { available: !simNov.needsSetupDemo, setupState: setupStates.spec, specsCount: 3, writeLockActive: false, activeSpecId: 'spec-demo', activeSpecTitle: 'Stage 6 Dual-Star Feed' },
+              verify: { enabledCommandsCount: 4, lastStatus: 'pass' },
+              turbo: { enabled: Boolean(simNov.config.modules.turbo), autoRtk: true, setupState: setupStates.turbo },
+              remote: {
+                enabled: Boolean(simNov.config.modules.remote),
+                running: Boolean(simNov.config.modules.remote),
+                bindMode: simNov.needsSetupDemo ? 'public' : 'local',
+                configuredChannels: 2,
+                enabledChannels: 1,
+                setupState: setupStates.remote,
+              },
             },
           },
         };
@@ -1067,9 +1108,15 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
           },
         };
       }
+      const isWriteCmd = (type === 'nov:set_module' || type === 'nov:apply_preset' || type === 'nov:set_locale') && simNov.installed;
+      if (isWriteCmd && payload.expectedUpdatedAt && payload.expectedUpdatedAt !== simNov.configUpdatedAt) {
+        renderNovMirror();
+        return { ok: false, reqId, conflict: true, error: 'Simulated config conflict', state: getSimNovSnapshot() };
+      }
       if (type === 'nov:set_module' && simNov.installed) {
         if (Object.prototype.hasOwnProperty.call(simNov.config.modules, payload.moduleId)) {
           simNov.config.modules[payload.moduleId] = Boolean(payload.enabled);
+          simNov.configUpdatedAt = new Date().toISOString();
         }
         renderNovMirror();
         appendLog('[AGY-NOV BRIDGE] agy-Sag 热切 agy-NOV.' + payload.moduleId + ' -> ' + (payload.enabled ? 'ON' : 'OFF'));
@@ -1078,11 +1125,13 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
         if (presetDef) {
           simNov.config.modules = { ...presetDef.modules };
           simNov.config.preset = presetDef.id;
+          simNov.configUpdatedAt = new Date().toISOString();
         }
         renderNovMirror();
         appendLog('[AGY-NOV BRIDGE] agy-Sag 切换 agy-NOV 预设 -> ' + payload.preset);
       } else if (type === 'nov:set_locale' && simNov.installed) {
         simNov.config.locale = String(payload.locale || 'auto');
+        simNov.configUpdatedAt = new Date().toISOString();
         renderNovMirror();
       } else {
         renderNovMirror();
@@ -1236,7 +1285,26 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
     document.getElementById('btn-ext-nov-toggle-install').addEventListener('click', () => {
       simNov.bridgeOffline = false;
       simNov.installed = !simNov.installed;
-      pushSimNovState(simNov.installed ? '恢复模拟本地已安装 agy-NOV v0.5.0' : '切换为未安装 agy-NOV（展示配套插件推荐）');
+      pushSimNovState(simNov.installed ? '恢复模拟本地已安装 agy-NOV v1.3.3' : '切换为未安装 agy-NOV（展示配套插件推荐）');
+    });
+
+    document.getElementById('btn-ext-nov-needs-setup')?.addEventListener('click', async () => {
+      simNov.installed = true;
+      simNov.bridgeOffline = false;
+      simNov.needsSetupDemo = !simNov.needsSetupDemo;
+      simNov.config.modules.remote = true;
+      simNov.config.modules.turbo = true;
+      simNov.configUpdatedAt = new Date().toISOString();
+      pushSimNovState(simNov.needsSetupDemo ? '切换至 spec/remote 待初始化 + Public 绑定态' : '恢复 spec/remote 就绪态');
+      await guard?.novSynergy?.fetchFeed?.();
+      refreshModuleHuds();
+    });
+
+    document.getElementById('btn-ext-nov-config-bump')?.addEventListener('click', () => {
+      simNov.installed = true;
+      simNov.bridgeOffline = false;
+      simNov.configUpdatedAt = new Date(Date.now() + 5000).toISOString();
+      pushSimNovState('外部窗口修改配置，已递增 configUpdatedAt 触发过期刷新条');
     });
 
     document.getElementById('btn-ext-nov-disconnect').addEventListener('click', () => {
@@ -1831,6 +1899,7 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
       getActiveCid: () => activeCid,
       getSimPrismCoexistOn: () => simPrismCoexistOn,
       simDispatchedQueueIds,
+      triggerStreamThought: () => document.getElementById('btn-sim-stream-thought')?.click?.(),
     });
   </script>
 </body>

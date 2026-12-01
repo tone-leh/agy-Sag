@@ -82,6 +82,15 @@ export function applyNovCommand(cmd, opts = {}) {
     }
   }
 
+  if (
+    Object.prototype.hasOwnProperty.call(cmd, 'expectedUpdatedAt') &&
+    cmd.expectedUpdatedAt !== undefined &&
+    cmd.expectedUpdatedAt !== null &&
+    typeof cmd.expectedUpdatedAt !== 'string'
+  ) {
+    return { ok: false, error: 'Invalid expectedUpdatedAt: expected string' };
+  }
+
   const homeDir = opts.homeDir || os.homedir();
   const currentState = readNovState(opts);
   if (!currentState.dataDir || !currentState.configPath) {
@@ -97,6 +106,18 @@ export function applyNovCommand(cmd, opts = {}) {
     };
   }
   const current = currentState.config;
+  const expectedUpdatedAt = typeof cmd.expectedUpdatedAt === 'string' ? cmd.expectedUpdatedAt.trim() : '';
+  if (
+    expectedUpdatedAt &&
+    (!currentState.configExists || !current?.updatedAt || current.updatedAt !== expectedUpdatedAt)
+  ) {
+    return {
+      ok: false,
+      conflict: true,
+      stale: true,
+      error: 'agy-NOV config.json changed concurrently on disk; reload before saving',
+    };
+  }
 
   let nextConfig;
   if (action === 'set_module') {
@@ -128,10 +149,14 @@ export function applyNovCommand(cmd, opts = {}) {
   try {
     writeNovConfigAtomic(currentState.dataDir, currentState.configPath, nextConfig, homeDir, {
       expectedSignature: currentState.signature,
+      expectedUpdatedAt: expectedUpdatedAt || undefined,
     });
     return { ok: true, state: readNovState(opts) };
   } catch (err) {
-    return { ok: false, error: err?.message || String(err) };
+    const msg = err?.message || String(err);
+    const lockBusy = /in progress|lock/i.test(msg);
+    const conflict = lockBusy || /changed concurrently|conflict/i.test(msg);
+    return { ok: false, conflict, lockBusy, error: msg };
   }
 }
 
@@ -228,7 +253,14 @@ export function handleBridgePayload(rawPayload, opts = {}) {
   const res = applyNovCommand({ ...payload, action }, opts);
   if (!res.ok) {
     return attachBridgeMeta(
-      { reqId, ok: false, error: sanitizePublicErrorText(res.error, 'Bridge command failed') },
+      {
+        reqId,
+        ok: false,
+        ...(res.conflict ? { conflict: true } : {}),
+        ...(res.lockBusy ? { lockBusy: true } : {}),
+        ...(res.stale ? { stale: true } : {}),
+        error: sanitizePublicErrorText(res.error, 'Bridge command failed'),
+      },
       { type, action, mutated: false }
     );
   }

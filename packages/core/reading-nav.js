@@ -149,10 +149,32 @@
     const modifiedDetails = new Set(); // track modified host <details> for lossless restore
     let lastRailSig = '';
 
-    const safeInsert = (p, n, r) => coexist.safeInsertBefore(p, n, r);
-    const safeRemove = (n) => coexist.safeRemoveNode(n);
-    const mk = (tag, cls, txt, attrs, owned) => coexist.el(doc, tag, cls, txt, attrs, owned);
-    const mkBtn = (cls, txt, attrs, fn, stop) => coexist.btn(doc, cls, txt, attrs, fn, stop);
+    const markOwned = (n) => (coexist?.markOwnedNoTranslate ? coexist.markOwnedNoTranslate(n) : (n?.setAttribute?.('data-ag-sag-owned', '1'), n));
+    const safeInsert = (p, n, r) => (coexist?.safeInsertBefore ? coexist.safeInsertBefore(p, n, r) : Boolean(p && n && (p.insertBefore(n, r?.parentNode === p ? r : null), 1)));
+    const safeRemove = (n) => (coexist?.safeRemoveNode ? coexist.safeRemoveNode(n) : Boolean(n && (n.remove ? n.remove() : n.parentNode?.removeChild?.(n), 1)));
+    const mk = (tag, cls, txt, attrs, owned) => {
+      if (coexist?.el) return coexist.el(doc, tag, cls, txt, attrs, owned);
+      const n = doc.createElement(tag || 'div');
+      if (owned !== false) markOwned(n);
+      if (cls) n.className = cls;
+      if (txt != null && txt !== '') n.textContent = String(txt);
+      if (attrs) for (const k in attrs) {
+        const v = attrs[k];
+        if (v == null || v === false) continue;
+        if (k === 'disabled' || k === 'hidden') n[k] = true;
+        else if (k === 'title' || k === 'value' || k === 'type' || k === 'placeholder') n[k] = String(v);
+        n.setAttribute?.(k, v === true ? '' : String(v));
+      }
+      if (Array.isArray(owned)) for (let i = 0; i < owned.length; i += 1) if (owned[i]) n.appendChild(owned[i]);
+      return n;
+    };
+    const mkBtn = (cls, txt, attrs, fn, stop) => {
+      if (coexist?.btn) return coexist.btn(doc, cls, txt, attrs, fn, stop);
+      const n = mk('button', cls, txt, attrs, true);
+      if (!attrs || attrs.type === undefined) n.type = 'button';
+      if (typeof fn === 'function') n.addEventListener?.('click', (ev) => { if (stop) { ev?.preventDefault?.(); ev?.stopPropagation?.(); } return fn(ev); });
+      return n;
+    };
 
     const pruneDetachedDetails = () => {
       for (const det of Array.from(modifiedDetails)) {
@@ -180,7 +202,9 @@
     };
 
     const getLang = () =>
-      typeof options.getLang === 'function' ? i18n.normalizeLang(options.getLang()) : i18n.detectLang(doc, win);
+      typeof options.getLang === 'function'
+        ? (i18n?.normalizeLang ? i18n.normalizeLang(options.getLang()) : String(options.getLang() || 'en'))
+        : (i18n?.detectLang ? i18n.detectLang(doc, win) : 'en');
     const t = (key, fallback = '') => {
       const sag = typeof i18n?.getSagStrings === 'function' ? i18n.getSagStrings(getLang()) : null;
       return sag?.[key] ?? fallback;
@@ -623,8 +647,9 @@
       mermaidZoomScale = 1;
       mermaidPanX = 0;
       mermaidPanY = 0;
-      if (hadFocus && ret?.isConnected) {
-        try { ret.focus?.(); } catch {}
+      if (hadFocus && ret) {
+        if (typeof coexist?.restoreFocusSafely === 'function') coexist.restoreFocusSafely(doc, ret);
+        else if (ret.isConnected !== false) { try { ret.focus?.(); } catch {} }
       }
     }
 
@@ -802,9 +827,10 @@
       outlineEl = null;
       outlineOpen = false;
       if (hadFocus) {
-        if (ret?.isConnected) {
-          try { ret.focus?.(); } catch {}
-        } else if (retAct && railEl?.isConnected) {
+        const restored = typeof coexist?.restoreFocusSafely === 'function'
+          ? coexist.restoreFocusSafely(doc, ret)
+          : Boolean(ret?.isConnected && (() => { try { ret.focus?.(); return true; } catch { return false; } })());
+        if (!restored && retAct && railEl?.isConnected) {
           try { railEl.querySelector?.(`[data-ag-sag-rnav-act="${retAct}"]`)?.focus?.(); } catch {}
         }
       }
@@ -828,9 +854,7 @@
       const starred = getStarredTurnSet();
 
       if (!outlineEl || outlineEl.isConnected === false) {
-        outlineEl = coexist?.markOwnedNoTranslate
-          ? coexist.markOwnedNoTranslate(doc.createElement('div'))
-          : doc.createElement('div');
+        outlineEl = markOwned(doc.createElement('div'));
         outlineEl.className = 'ag-sag-rnav-outline';
         outlineEl.setAttribute('role', 'dialog');
         outlineEl.setAttribute('aria-label', t('rnavOutlineBtn', 'Search Outline'));
@@ -882,6 +906,28 @@
             removeOutline();
             return;
           }
+          if (ev?.key === 'Tab' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+            if (typeof coexist?.trapDialogTab === 'function') coexist.trapDialogTab(doc, outlineEl, ev);
+            else {
+              const focusables = Array.from(outlineEl?.querySelectorAll?.('button,input,[tabindex]') || []).filter((n) => !n.disabled && !n.hidden && n.getAttribute?.('tabindex') !== '-1');
+              if (focusables.length) {
+                const cur = focusables.indexOf(doc.activeElement);
+                const next = ev.shiftKey ? (cur <= 0 ? focusables.length - 1 : cur - 1) : (cur < 0 || cur >= focusables.length - 1 ? 0 : cur + 1);
+                ev.preventDefault?.(); ev.stopPropagation?.();
+                try { focusables[next]?.focus?.(); } catch {}
+              }
+            }
+            return;
+          }
+          if (ev?.key === 'Home' || ev?.key === 'End') {
+            if (ev?.target === inp) return;
+            const rows = Array.from(listBox.querySelectorAll?.('[data-ag-sag-outline-idx]') || []);
+            if (rows.length) {
+              ev.preventDefault?.();
+              updateOutlineHighlight(ev.key === 'Home' ? 0 : rows.length - 1);
+            }
+            return;
+          }
           if (ev?.key === 'ArrowDown') {
             ev.preventDefault?.();
             updateOutlineHighlight(outlineSelectedRowIdx + 1);
@@ -897,6 +943,10 @@
           }
         };
         inp.addEventListener('keydown', onOutlineKey);
+        outlineEl.addEventListener('keydown', (ev) => {
+          if (ev?.target === inp || ev?.target === listBox) return;
+          onOutlineKey(ev);
+        });
 
         starBtn = mkBtn('ag-sag-code-btn', undefined, { 'data-testid': 'ag-sag-rnav-outline-star' }, () => {
           outlineStarOnly = !outlineStarOnly;
@@ -906,7 +956,7 @@
         });
         const foldStepsBtn = mkBtn('ag-sag-code-btn', undefined, { 'data-testid': 'ag-sag-rnav-outline-fold' }, () => toggleFoldAllStepsAndCode());
         foldStepsBtn.title = t('rnavFoldAllBtn', 'Toggle fold all code blocks & steps');
-        const closeBtn = mkBtn('ag-sag-code-btn', '×', { 'aria-label': t('rnavClose', 'Close') }, removeOutline);
+        const closeBtn = mkBtn('ag-sag-code-btn', '×', { 'data-testid': 'ag-sag-rnav-outline-close', 'aria-label': t('rnavClose', 'Close') }, removeOutline);
         closeBtn.title = t('rnavClose', 'Close');
 
         head.appendChild(inp);
@@ -994,6 +1044,17 @@
         empty.className = 'ag-sag-badge-note';
         empty.textContent = t('rnavOutlineEmpty', 'No matching turns');
         listBox.appendChild(empty);
+        if (outlineQuery || outlineStarOnly) {
+          const resetBtn = mkBtn('ag-sag-chip', t('plEmptyResetBtn', 'Clear filters'), { 'data-testid': 'ag-sag-rnav-outline-clear' }, () => {
+            outlineQuery = '';
+            outlineStarOnly = false;
+            outlineSelectedRowIdx = 0;
+            const inp = outlineEl?.querySelector?.('[data-testid="ag-sag-rnav-outline-input"]');
+            if (inp) inp.value = '';
+            renderOutlinePopover(true);
+          });
+          listBox.appendChild(resetBtn);
+        }
       }
     }
 
@@ -1081,9 +1142,7 @@
         }
       }
       if (!railEl || railEl.isConnected === false) {
-        railEl = coexist?.markOwnedNoTranslate
-          ? coexist.markOwnedNoTranslate(doc.createElement('nav'))
-          : doc.createElement('nav');
+        railEl = markOwned(doc.createElement('nav'));
         railEl.className = 'ag-sag-rnav-rail';
         railEl.setAttribute('data-testid', RAIL_TESTID);
         railEl.setAttribute('aria-label', t('rnavRailLabel', 'Turn Navigation'));
@@ -1353,9 +1412,23 @@
       }
     }
 
+    function hasHigherDialogOpen() {
+      if (!doc || typeof doc.querySelectorAll !== 'function') return false;
+      const sels = ['[data-testid="ag-sag-pl-backdrop"]', '[data-testid="ag-sag-vault-backdrop"]', '[data-testid="ag-sag-shortcuts-modal"]'];
+      for (const sel of sels) {
+        const list = doc.querySelectorAll(sel) || [];
+        for (let i = 0; i < list.length; i += 1) {
+          const n = list[i];
+          if (n && n.isConnected !== false && !n.hidden && n.getAttribute?.('hidden') === null && n.style?.display !== 'none') return true;
+        }
+      }
+      return false;
+    }
+
     function onKeyDown(ev) {
       if (destroyed || !enabled) return;
       if (ev?.defaultPrevented || ev?.isComposing || ev?.keyCode === 229) return;
+      if (hasHigherDialogOpen()) return;
       const key = String(ev?.key || '');
       if (key === 'Escape') {
         if (omniPillEl) {
@@ -1379,17 +1452,21 @@
       }
       if (mermaidModalEl && mermaidModalEl.isConnected !== false) {
         if (key === 'Tab') {
-          const focusables = Array.from(
-            mermaidModalEl.querySelectorAll?.('button, input, textarea, select, [tabindex]') || []
-          ).filter((n) => !n.disabled && !n.hidden && n.getAttribute?.('tabindex') !== '-1');
-          if (focusables.length > 0) {
-            const cur = focusables.indexOf(doc.activeElement);
-            const next = ev?.shiftKey
-              ? (cur <= 0 ? focusables.length - 1 : cur - 1)
-              : (cur < 0 || cur >= focusables.length - 1 ? 0 : cur + 1);
-            ev.preventDefault?.();
-            ev.stopPropagation?.();
-            try { focusables[next]?.focus?.(); } catch {}
+          if (typeof coexist?.trapDialogTab === 'function') {
+            coexist.trapDialogTab(doc, mermaidModalEl, ev, 'button, input, textarea, select, [tabindex]');
+          } else {
+            const focusables = Array.from(
+              mermaidModalEl.querySelectorAll?.('button, input, textarea, select, [tabindex]') || []
+            ).filter((n) => !n.disabled && !n.hidden && n.getAttribute?.('tabindex') !== '-1');
+            if (focusables.length > 0) {
+              const cur = focusables.indexOf(doc.activeElement);
+              const next = ev?.shiftKey
+                ? (cur <= 0 ? focusables.length - 1 : cur - 1)
+                : (cur < 0 || cur >= focusables.length - 1 ? 0 : cur + 1);
+              ev.preventDefault?.();
+              ev.stopPropagation?.();
+              try { focusables[next]?.focus?.(); } catch {}
+            }
           }
           return;
         }

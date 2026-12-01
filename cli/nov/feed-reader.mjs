@@ -5,8 +5,10 @@
 import os from 'node:os';
 import path from 'node:path';
 import { readSafeJsonFile } from '../shared/bounded-io.mjs';
+import { defaultIsPidAlive } from '../shared/file-lock.mjs';
 import { findSymlinkViolation, probeLstat } from '../shared/paths.mjs';
 import { MAX_NOV_SNAPSHOT_BYTES, MAX_NOV_TEMPLATES_BYTES, isPlainObject } from '../shared/protocol.mjs';
+import { NOV_MODULE_IDS } from './catalog.mjs';
 import { resolveNovPaths } from './discovery.mjs';
 
 const NOV_TEMPLATES_MAX_COUNT = 100;
@@ -20,10 +22,47 @@ const NOV_FEED_FILES = Object.freeze([
   ['mem', 'memories.json'],
   ['spec', 'state.json'],
   ['verify', 'state.json'],
+  ['turbo', 'prefs.json'],
+  ['turbo', 'state.json'],
+  ['remote', 'config.json'],
+  ['remote', 'state.json'],
+  ['remote', 'runtime.json'],
 ]);
 
 const ALLOWED_PERM_MODES = new Set(['readonly-audit', 'balanced-dev', 'strict-gate']);
 const ALLOWED_VERIFY_STATUS = new Set(['pass', 'fail', 'blocked', 'warn', 'skipped', 'running', 'idle']);
+const ALLOWED_SETUP_STATES = new Set(['off', 'needs_setup', 'ready']);
+const ALLOWED_REMOTE_BIND_MODES = new Set(['local', 'loopback', 'lan', 'public']);
+
+function parseSetupState(raw, fallback = null) {
+  if (typeof raw !== 'string') return fallback;
+  const s = raw.trim().toLowerCase();
+  return ALLOWED_SETUP_STATES.has(s) ? s : fallback;
+}
+
+function parseRemoteBindMode(raw) {
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim().toLowerCase();
+  return ALLOWED_REMOTE_BIND_MODES.has(s) ? s : null;
+}
+
+function extractChannelCount(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return raw > 0 ? Math.floor(raw) : 0;
+  }
+  if (Array.isArray(raw)) {
+    let cnt = 0;
+    for (const entry of raw) {
+      if (typeof entry === 'string' && entry.trim()) cnt += 1;
+      else if (isPlainObject(entry)) cnt += 1;
+    }
+    return cnt;
+  }
+  if (isPlainObject(raw)) {
+    return toSafeNonNegInt(raw.count ?? raw.total);
+  }
+  return 0;
+}
 
 function toSafeNonNegInt(val) {
   const n = Number(val);
@@ -394,11 +433,14 @@ function parseHealthSweep(raw) {
 function emptyFeedShape(healthSweep = null) {
   return {
     configUpdatedAt: null,
+    setupStates: {},
     guard: { blockedCount: 0, askCount: 0, forceAskCount: 0, permissionMode: null, snapshotCount: 0, latestSnapshotId: null, latestBlocked: null },
     radar: { awaitingCount: 0, runningCount: 0, observedSessionCount: null, headline: '' },
-    mem: { totalCount: 0, driftedCount: 0 },
-    spec: { writeLockActive: false, activeSpecId: null, activeSpecTitle: '' },
-    verify: { enforceOnStop: false, lastStatus: null, dirtyFilesCount: 0 },
+    mem: { totalCount: 0, totalMemories: 0, driftedCount: 0 },
+    spec: { writeLockActive: false, specsCount: 0, activeSpecId: null, activeSpecTitle: '' },
+    verify: { enforceOnStop: false, enabledCommandsCount: null, lastStatus: null, dirtyFilesCount: 0 },
+    turbo: { enabled: false, autoRtk: false, setupState: null },
+    remote: { enabled: false, running: false, bindMode: null, configuredChannels: 0, enabledChannels: 0, setupState: null },
     xray: null,
     healthSweep,
     alerts: [],
@@ -446,7 +488,20 @@ export function readNovFeed(opts = {}) {
     const m = s.mem && typeof s.mem === 'object' ? s.mem : {};
     const sp = s.spec && typeof s.spec === 'object' ? s.spec : {};
     const vf = s.verify && typeof s.verify === 'object' ? s.verify : {};
+    const tb = s.turbo && typeof s.turbo === 'object' ? s.turbo : {};
+    const rm = s.remote && typeof s.remote === 'object' ? s.remote : {};
     const xr = s.xray && typeof s.xray === 'object' ? s.xray : null;
+    const rawSnapStates = snap.setupStates && typeof snap.setupStates === 'object'
+      ? snap.setupStates
+      : s.setupStates && typeof s.setupStates === 'object'
+        ? s.setupStates
+        : {};
+    const setupStates = {};
+    for (const modId of NOV_MODULE_IDS) {
+      const modObj = s[modId] && typeof s[modId] === 'object' ? s[modId] : null;
+      const st = parseSetupState(modObj?.setupState ?? rawSnapStates[modId]);
+      if (st) setupStates[modId] = st;
+    }
     const lastEv = g.lastEvent && typeof g.lastEvent === 'object' ? g.lastEvent : null;
     const lastEvDecision = typeof lastEv?.decision === 'string' ? lastEv.decision.trim().toLowerCase().slice(0, 24) : '';
     const permMode = typeof g.permissionMode === 'string' && ALLOWED_PERM_MODES.has(g.permissionMode.trim()) ? g.permissionMode.trim() : null;
@@ -472,11 +527,15 @@ export function readNovFeed(opts = {}) {
           sessionCount: toSafeNonNegInt(xr.sessionCount),
         }
       : null;
-    const specSetupState = typeof sp.setupState === 'string' && ['off', 'needs_setup', 'ready'].includes(sp.setupState)
-      ? sp.setupState
-      : null;
+    const specSetupState = parseSetupState(sp.setupState);
     const radarAwaiting = toSafeNonNegInt(r.awaitingCount);
     const configUpdatedAt = parseBoundedIsoTimestamp(snap.configUpdatedAt ?? s.configUpdatedAt);
+    const totalMemCount = toSafeNonNegInt(m.totalMemories ?? m.totalCount);
+    const verifyEnabledCmds = parseOptionalNonNegInt(
+      vf.enabledCommandsCount ?? vf.commandsCount ?? (Array.isArray(vf.commands) ? vf.commands.length : null)
+    );
+    const remoteSetupState = parseSetupState(rm.setupState);
+    const turboSetupState = parseSetupState(tb.setupState);
 
     return {
       ok: true,
@@ -485,6 +544,7 @@ export function readNovFeed(opts = {}) {
       source: 'feed-snapshot',
       feed: {
         configUpdatedAt,
+        setupStates,
         guard: {
           blockedCount: toSafeNonNegInt(g.blockedCount),
           askCount: toSafeNonNegInt(g.askCount),
@@ -508,20 +568,36 @@ export function readNovFeed(opts = {}) {
           headline: redactNovFeedText(r.headline || (radarAwaiting > 0 ? `${radarAwaiting} awaiting` : ''), 80),
         },
         mem: {
-          totalCount: toSafeNonNegInt(m.totalMemories ?? m.totalCount),
+          totalCount: totalMemCount,
+          totalMemories: totalMemCount,
           driftedCount: toSafeNonNegInt(m.staleCount ?? m.driftedCount),
         },
         spec: {
           available: Boolean(s.spec && typeof s.spec === 'object' && sp.setupState !== 'needs_setup'),
           setupState: specSetupState,
+          specsCount: toSafeNonNegInt(sp.specsCount ?? sp.count),
           writeLockActive: sp.writeLockActive === true,
           activeSpecId: typeof sp.activeSpecId === 'string' ? redactNovFeedText(sp.activeSpecId, 64) : null,
           activeSpecTitle: redactNovFeedText(sp.title || sp.activeSpecTitle, 80),
         },
         verify: {
           enforceOnStop: vf.enforceOnStop === true,
+          enabledCommandsCount: verifyEnabledCmds,
           lastStatus: verifyStatus,
           dirtyFilesCount: toSafeNonNegInt(vf.dirtyFilesCount),
+        },
+        turbo: {
+          enabled: tb.enabled === true,
+          autoRtk: tb.autoRtk === true,
+          setupState: turboSetupState,
+        },
+        remote: {
+          enabled: rm.enabled === true,
+          running: rm.running === true,
+          bindMode: parseRemoteBindMode(rm.bindMode),
+          configuredChannels: extractChannelCount(rm.configuredChannels),
+          enabledChannels: extractChannelCount(rm.enabledChannels),
+          setupState: remoteSetupState,
         },
         xray: xraySummary,
         healthSweep,
@@ -540,6 +616,11 @@ export function readNovFeed(opts = {}) {
   const memRes = readSafeNovModuleJson(paths.dataDir, homeDir, 'mem', 'memories.json');
   const specRes = readSafeNovModuleJson(paths.dataDir, homeDir, 'spec', 'state.json');
   const verifyRes = readSafeNovModuleJson(paths.dataDir, homeDir, 'verify', 'state.json');
+  const turboPrefsRes = readSafeNovModuleJson(paths.dataDir, homeDir, 'turbo', 'prefs.json');
+  const turboStateRes = readSafeNovModuleJson(paths.dataDir, homeDir, 'turbo', 'state.json');
+  const remoteCfgRes = readSafeNovModuleJson(paths.dataDir, homeDir, 'remote', 'config.json');
+  const remoteLegacyRes = readSafeNovModuleJson(paths.dataDir, homeDir, 'remote', 'state.json');
+  const remoteRuntimeRes = readSafeNovModuleJson(paths.dataDir, homeDir, 'remote', 'runtime.json');
   const cfgRootRes = readSafeNovRootJson(paths.dataDir, homeDir, 'config.json', MAX_NOV_SNAPSHOT_BYTES);
 
   const objectExpected = [
@@ -548,6 +629,11 @@ export function readNovFeed(opts = {}) {
     [boardRes, 'radar/board.json'],
     [specRes, 'spec/state.json'],
     [verifyRes, 'verify/state.json'],
+    [turboPrefsRes, 'turbo/prefs.json'],
+    [turboStateRes, 'turbo/state.json'],
+    [remoteCfgRes, 'remote/config.json'],
+    [remoteLegacyRes, 'remote/state.json'],
+    [remoteRuntimeRes, 'remote/runtime.json'],
     [cfgRootRes, 'config.json'],
   ];
   const objectOrArrayExpected = [
@@ -728,6 +814,123 @@ export function readNovFeed(opts = {}) {
     ? parseBoundedIsoTimestamp(cfgRootRes.data.updatedAt)
     : null;
 
+  const hasPolicyVerifyCmds = Array.isArray(vData.policy?.commands);
+  const rawVerifyCmds = hasPolicyVerifyCmds
+    ? vData.policy.commands
+    : Array.isArray(vData.commands)
+      ? vData.commands
+      : null;
+  const countEnabledVerifyCmds = (cmds, requireExecutable) => {
+    let cnt = 0;
+    for (const c of cmds) {
+      if (!isPlainObject(c) || c.enabled === false) continue;
+      const exec = typeof c.executable === 'string' ? c.executable.trim() : '';
+      if (exec) {
+        cnt += 1;
+      } else if (!requireExecutable) {
+        const fallbackCmd = typeof c.cmd === 'string' ? c.cmd.trim() : typeof c.command === 'string' ? c.command.trim() : '';
+        if (fallbackCmd) cnt += 1;
+      }
+    }
+    return cnt;
+  };
+  const verifyEnabledCmds = parseOptionalNonNegInt(
+    hasPolicyVerifyCmds
+      ? countEnabledVerifyCmds(rawVerifyCmds, true)
+      : (vData.enabledCommandsCount ?? vData.commandsCount ?? (rawVerifyCmds ? countEnabledVerifyCmds(rawVerifyCmds, false) : null))
+  );
+  const tPrefsData = isPlainObject(turboPrefsRes.data) ? turboPrefsRes.data : {};
+  const tStateData = isPlainObject(turboStateRes.data) ? turboStateRes.data : {};
+  const rmCfgData = isPlainObject(remoteCfgRes.data) ? remoteCfgRes.data : {};
+  const rmLegacyData = isPlainObject(remoteLegacyRes.data) ? remoteLegacyRes.data : {};
+  const rmRtData = isPlainObject(remoteRuntimeRes.data) ? remoteRuntimeRes.data : {};
+  const cfgMods = cfgRootRes.ok && isPlainObject(cfgRootRes.data?.modules) ? cfgRootRes.data.modules : {};
+
+  const rtPort = typeof rmRtData.port === 'number' ? rmRtData.port : Number.NaN;
+  const rtPid = typeof rmRtData.pid === 'number' ? rmRtData.pid : Number.NaN;
+  const validRtPort = Number.isInteger(rtPort) && rtPort >= 1 && rtPort <= 65535;
+  const validRtPid = Number.isInteger(rtPid) && rtPid > 0 && rtPid <= 2_147_483_647;
+  const rtAliveUpstream = validRtPort && validRtPid && defaultIsPidAlive(rtPid);
+  const rtAliveLegacy =
+    rmRtData.port === undefined &&
+    Boolean(rmRtData.running) &&
+    (!Number.isInteger(rtPid) || (validRtPid && defaultIsPidAlive(rtPid)));
+  const hasRemoteEnabledCfg = typeof cfgMods.remote === 'boolean';
+  const remoteEnabled = hasRemoteEnabledCfg ? cfgMods.remote === true : rmLegacyData.enabled === true;
+
+  let rtAlive = false;
+  let remoteBindMode = null;
+  let remoteConfigured = 0;
+  let remoteEnabledCh = 0;
+  let remoteSetupState = 'off';
+  if (remoteEnabled) {
+    rtAlive = Boolean(rtAliveUpstream || rtAliveLegacy);
+    const hasPublicBaseUrl =
+      typeof rmCfgData.publicBaseUrl === 'string' && /^https?:\/\//i.test(rmCfgData.publicBaseUrl.trim());
+    const rawRemoteHost =
+      rtAlive && typeof rmRtData.host === 'string' && rmRtData.host.trim()
+        ? rmRtData.host.trim()
+        : typeof rmCfgData.host === 'string' && rmCfgData.host.trim()
+          ? rmCfgData.host.trim()
+          : '';
+    const isLoopbackRemoteHost = (h) => {
+      const norm = String(h || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+      return norm === '' || norm === '127.0.0.1' || norm === 'localhost' || norm === '::1';
+    };
+    remoteBindMode = hasPublicBaseUrl
+      ? 'public'
+      : rawRemoteHost && !isLoopbackRemoteHost(rawRemoteHost)
+        ? 'lan'
+        : 'loopback';
+
+    if (Array.isArray(rmCfgData.channels)) {
+      for (const ch of rmCfgData.channels) {
+        if (!isPlainObject(ch)) continue;
+        const hasWebhook = typeof ch.webhookUrl === 'string' && ch.webhookUrl.trim().length > 0;
+        const hasTelegram =
+          typeof ch.botToken === 'string' &&
+          ch.botToken.trim().length > 0 &&
+          typeof ch.chatId === 'string' &&
+          ch.chatId.trim().length > 0;
+        if (!hasWebhook && !hasTelegram) continue;
+        remoteConfigured += 1;
+        if (ch.enabled === true) remoteEnabledCh += 1;
+      }
+    } else {
+      remoteConfigured = extractChannelCount(
+        rmCfgData.configuredChannels ?? rmLegacyData.configuredChannels ?? rmRtData.configuredChannels
+      );
+      remoteEnabledCh = extractChannelCount(
+        rmCfgData.enabledChannels ?? rmLegacyData.enabledChannels ?? rmRtData.enabledChannels
+      );
+    }
+
+    remoteSetupState =
+      parseSetupState(rmCfgData.setupState ?? rmLegacyData.setupState) ||
+      (!rtAlive
+        ? 'off'
+        : remoteBindMode === 'loopback' && remoteEnabledCh === 0
+          ? 'needs_setup'
+          : 'ready');
+  }
+
+  const hasTurboEnabledCfg = typeof cfgMods.turbo === 'boolean';
+  const turboEnabled = hasTurboEnabledCfg ? cfgMods.turbo === true : tStateData.enabled === true;
+  const hasTurboPrefsFile = Boolean(turboPrefsRes.ok && turboPrefsRes.exists);
+  const turboAutoRtk = turboEnabled
+    ? (hasTurboPrefsFile ? tPrefsData.autoRtk === true : tStateData.autoRtk === true)
+    : false;
+  const turboSetupState = turboEnabled
+    ? (parseSetupState(tPrefsData.setupState ?? tStateData.setupState) || 'ready')
+    : 'off';
+  const setupStates = {};
+  for (const modId of NOV_MODULE_IDS) {
+    if (modId === 'spec') setupStates.spec = specSetupState;
+    else if (modId === 'remote' && (remoteCfgRes.exists || remoteLegacyRes.exists || remoteRuntimeRes.exists || cfgMods.remote !== undefined)) setupStates.remote = remoteSetupState;
+    else if (modId === 'turbo' && (turboPrefsRes.exists || turboStateRes.exists || cfgMods.turbo !== undefined)) setupStates.turbo = turboSetupState;
+    else if (typeof cfgMods[modId] === 'boolean') setupStates[modId] = cfgMods[modId] ? 'ready' : 'off';
+  }
+
   const anyAvailable = Boolean(
     (auditRes.ok && auditRes.exists) ||
       (snapRes.ok && snapRes.exists) ||
@@ -736,7 +939,12 @@ export function readNovFeed(opts = {}) {
       (boardRes.ok && boardRes.exists) ||
       (memRes.ok && memRes.exists) ||
       (specRes.ok && specRes.exists) ||
-      (verifyRes.ok && verifyRes.exists)
+      (verifyRes.ok && verifyRes.exists) ||
+      (turboPrefsRes.ok && turboPrefsRes.exists) ||
+      (turboStateRes.ok && turboStateRes.exists) ||
+      (remoteCfgRes.ok && remoteCfgRes.exists) ||
+      (remoteLegacyRes.ok && remoteLegacyRes.exists) ||
+      (remoteRuntimeRes.ok && remoteRuntimeRes.exists)
   );
 
   return {
@@ -745,6 +953,7 @@ export function readNovFeed(opts = {}) {
     errors,
     feed: {
       configUpdatedAt,
+      setupStates,
       guard: {
         blockedCount: blocked.length,
         askCount: asked.length,
@@ -769,19 +978,35 @@ export function readNovFeed(opts = {}) {
       },
       mem: {
         totalCount: memArr.length,
+        totalMemories: memArr.length,
         driftedCount,
       },
       spec: {
         available: Boolean(specRes.exists && specRes.ok),
         setupState: specSetupState,
+        specsCount,
         writeLockActive,
         activeSpecId: typeof sData.activeSpecId === 'string' ? redactNovFeedText(sData.activeSpecId, 64) : null,
         activeSpecTitle: redactNovFeedText(activeSpec?.title, 80),
       },
       verify: {
         enforceOnStop: verifyEnforceOnStop,
+        enabledCommandsCount: verifyEnabledCmds,
         lastStatus: verifyLastStatus,
         dirtyFilesCount: verifyDirtyFilesCount,
+      },
+      turbo: {
+        enabled: turboEnabled,
+        autoRtk: turboAutoRtk,
+        setupState: turboSetupState,
+      },
+      remote: {
+        enabled: remoteEnabled,
+        running: rtAlive,
+        bindMode: remoteBindMode,
+        configuredChannels: remoteConfigured,
+        enabledChannels: remoteEnabledCh,
+        setupState: remoteSetupState,
       },
       xray: null,
       healthSweep,

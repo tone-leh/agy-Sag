@@ -51,8 +51,9 @@ const REGEX_PRECEDING_PUNCT = new Set([
 
 const LEX_STMT_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'with', 'catch', 'switch']);
 const BLOCK_PRECEDING_KEYWORDS = new Set(['else', 'do', 'try', 'finally', 'catch']);
-const ASI_STMT_PREFIX_KEYWORDS = new Set(['return', 'throw', 'break', 'continue']);
+const ASI_STMT_PREFIX_KEYWORDS = new Set(['return', 'throw', 'break', 'continue', 'yield', 'else', 'do', 'case', 'default', 'debugger']);
 
+export const isIdentStartChar = (ch) => Boolean(ch) && /[\p{ID_Start}$_\\]/u.test(ch);
 export const isIdentChar = (ch) => Boolean(ch) && /[\p{ID_Continue}$_\u200C\u200D]/u.test(ch);
 export function readIdentUnitAt(src, idx) {
   if (!src || idx < 0 || idx >= src.length) return null;
@@ -549,14 +550,22 @@ export function scanAndCompactJs(src) {
   } = lex;
   let lineHasCode = false;
   let pendingSpace = false;
+  let pendingNewline = false;
+  let newlineIdent = '';
+  let lastTokenStartedDigit = false;
+  let lastCharIsNumericDot = false;
+  let newlineEndedWithDigit = false;
   let lastOutChar = '';
   let lastOutIsIdent = false;
   const chunks = [];
 
   const pushRaw = (ch, isIdentOut = false) => {
+    const prevWasNumericDot = ch === '.' && !isIdentOut && lastTokenStartedDigit && lastOutIsIdent;
     chunks.push(ch);
     lastOutChar = ch;
     lastOutIsIdent = isIdentOut;
+    lastCharIsNumericDot = prevWasNumericDot;
+    if (!isIdentOut) lastTokenStartedDigit = false;
   };
 
   const flushPendingSpace = (nextCh, force = false) => {
@@ -567,17 +576,61 @@ export function scanAndCompactJs(src) {
     pendingSpace = false;
   };
 
-  const NO_ASI_AFTER = new Set([';', '{', ',', '(', '[', '=', '?', ':']);
-  const emitCodeChar = (ch, isIdentOut = false) => {
+  const peekNextSigAfter = (startIdx) => {
+    const srcLen = s.length;
+    for (let j = startIdx; j < srcLen; j += 1) {
+      const c = s[j];
+      if (isCodeSpace(c) || isLineTerminator(c)) continue;
+      if (c === '/' && s[j + 1] === '/') {
+        j += 2;
+        while (j < srcLen && !isLineTerminator(s[j])) j += 1;
+        continue;
+      }
+      if (c === '/' && s[j + 1] === '*') {
+        j += 2;
+        while (j + 1 < srcLen && !(s[j] === '*' && s[j + 1] === '/')) j += 1;
+        j += 1;
+        continue;
+      }
+      return c;
+    }
+    return '';
+  };
+
+  const flushPendingNewline = (nextCh, srcIdx = -1) => {
+    if (!pendingNewline) return;
+    pendingNewline = false;
+    let canDropBefore = Boolean(nextCh && NO_ASI_BEFORE.has(nextCh) && !ASI_STMT_PREFIX_KEYWORDS.has(newlineIdent));
+    if (canDropBefore && nextCh === '.') {
+      const prevOk = !newlineEndedWithDigit && (lastOutIsIdent || lastOutChar === ')' || lastOutChar === ']');
+      const afterDot = srcIdx >= 0 ? peekNextSigAfter(srcIdx + 1) : '';
+      canDropBefore = Boolean(prevOk && afterDot && isIdentStartChar(afterDot));
+    }
+    newlineIdent = '';
+    newlineEndedWithDigit = false;
+    if (!canDropBefore) {
+      pushRaw('\n', false);
+      pendingSpace = false;
+    }
+  };
+
+  const NO_ASI_AFTER = new Set([';', '{', ',', '(', '[', '=', '?', ':', '.', '*', '%', '^', '&', '|', '<', '>', '!', '~']);
+  const NO_ASI_BEFORE = new Set(['}', ')', ']', ',', ':', '?', '.', ';']);
+  const emitCodeChar = (ch, isIdentOut = false, srcIdx = -1) => {
     if (isLineTerminator(ch)) {
+      const identBefore = st.lastIdentIsProp ? '' : st.lastIdent;
+      const endedDigit = lastTokenStartedDigit || lastCharIsNumericDot || (!st.curIdent && lastOutIsIdent && /^[0-9]$/.test(lastOutChar));
       onSpaceOrNewline(true);
       pendingSpace = false;
       if (lineHasCode) {
-        if (!NO_ASI_AFTER.has(lastOutChar)) {
-          pushRaw('\n', false);
+        if (!NO_ASI_AFTER.has(lastOutChar) || lastCharIsNumericDot) {
+          pendingNewline = true;
+          newlineIdent = identBefore;
+          newlineEndedWithDigit = Boolean(endedDigit);
         }
         lineHasCode = false;
       }
+      lastCharIsNumericDot = false;
       return;
     }
     if (isCodeSpace(ch)) {
@@ -585,6 +638,7 @@ export function scanAndCompactJs(src) {
       if (lineHasCode) pendingSpace = true;
       return;
     }
+    flushPendingNewline(ch, srcIdx);
     flushPendingSpace(ch, isIdentOut && lastOutIsIdent);
     pushRaw(ch, isIdentOut);
     lineHasCode = true;
@@ -700,6 +754,7 @@ export function scanAndCompactJs(src) {
     if (ch === "'" || ch === '"') {
       flushIdent();
       beginStringLiteral();
+      flushPendingNewline(ch);
       flushPendingSpace(ch);
       pushRaw(ch);
       lineHasCode = true;
@@ -709,6 +764,7 @@ export function scanAndCompactJs(src) {
     if (ch === '`') {
       flushIdent();
       st.containers[st.containers.length - 1].fieldInitBreakCandidate = false;
+      flushPendingNewline(ch);
       flushPendingSpace(ch);
       pushRaw(ch);
       lineHasCode = true;
@@ -718,6 +774,7 @@ export function scanAndCompactJs(src) {
     if (ch === '/') {
       flushIdent();
       if (canStartRegex()) {
+        flushPendingNewline(ch);
         flushPendingSpace('/', lastOutIsIdent || isIdentChar(lastOutChar) || lastOutChar === '/');
         pushRaw(ch);
         lineHasCode = true;
@@ -737,6 +794,7 @@ export function scanAndCompactJs(src) {
       if (tplStack[tplStack.length - 1] === 0) {
         tplStack.pop();
         flushIdent();
+        flushPendingNewline('}');
         flushPendingSpace('}');
         pushRaw('}');
         lineHasCode = true;
@@ -755,8 +813,10 @@ export function scanAndCompactJs(src) {
     if (ch === '\\' && next === 'u') {
       const dec = readUnicodeIdentEscape(s, i);
       if (dec) {
-        if (!st.curIdent) st.curIdentIsProp = st.lastSigChar === '.';
+        const startsUnicodeIdent = !st.curIdent;
+        if (startsUnicodeIdent) st.curIdentIsProp = st.lastSigChar === '.';
         for (let k = i; k <= dec.endIdx; k += 1) emitCodeChar(s[k], true);
+        if (startsUnicodeIdent) lastTokenStartedDigit = false;
         st.curIdent += dec.ch;
         i = dec.endIdx;
         continue;
@@ -765,29 +825,31 @@ export function scanAndCompactJs(src) {
 
     const identUnit = readIdentUnitAt(s, i);
     if (identUnit) {
-      if (!st.curIdent) st.curIdentIsProp = st.lastSigChar === '.';
-      emitCodeChar(identUnit.unit, true);
+      const startsIdentToken = !st.curIdent;
+      if (startsIdentToken) st.curIdentIsProp = st.lastSigChar === '.';
+      emitCodeChar(identUnit.unit, true, i);
+      if (startsIdentToken) lastTokenStartedDigit = /^[0-9]$/.test(identUnit.unit);
       st.curIdent += identUnit.unit;
       if (identUnit.step > 1) i += identUnit.step - 1;
       continue;
     }
 
     if (isLineTerminator(ch) || isCodeSpace(ch)) {
-      emitCodeChar(ch);
+      emitCodeChar(ch, false, i);
       continue;
     }
 
     if (isSpreadAt(s, i)) {
       flushIdent();
-      emitCodeChar('.');
-      emitCodeChar('.');
-      emitCodeChar('.');
+      emitCodeChar('.', false, i);
+      emitCodeChar('.', false, i + 1);
+      emitCodeChar('.', false, i + 2);
       onPunct('...', i);
       i += 2;
       continue;
     }
 
-    emitCodeChar(ch);
+    emitCodeChar(ch, false, i);
     onPunct(ch, i);
   }
 

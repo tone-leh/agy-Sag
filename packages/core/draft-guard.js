@@ -185,7 +185,22 @@
         : options.storage !== undefined
           ? options.storage
           : (() => { try { return win?.localStorage || null; } catch { return null; } })();
-    const ctxSrc = options.contextSource || resolveDep('__agSgContextSource', './context-source.js');
+    const rawCtx = options.contextSource || resolveDep('__agSgContextSource', './context-source.js');
+    const ctxSrc = {
+      detectCascadeId: () => '',
+      findComposerEditor: () => null,
+      ownsNode: () => false,
+      readComposerDraft: () => '',
+      findMainComposerBox: () => null,
+      conversationOwner: (_d, _w, s) => ({ cid: '', view: null, scope: s || doc }),
+      sameConversation: () => false,
+      userTurns: () => [],
+      hasSentTurn: () => false,
+      resolveActivePaneScope: (d) => d,
+      findPaneRootForNode: () => null,
+      isSidebarOrAuxiliaryNode: () => false,
+      ...rawCtx,
+    };
     const exporter = options.exporter || resolveDep('__agSgPrecompactExport', './precompact-export.js');
     const i18n = options.i18n || resolveDep('__agSgI18n', './i18n.js');
     const styles = options.styles || resolveDep('__agSgStyles', './styles.js');
@@ -215,11 +230,11 @@
     const styleState = { releaseStyle: null, createdStyleEl: null };
     const listeners = [];
 
-    const getLang = () => (typeof options.getLang === 'function' ? i18n.normalizeLang(options.getLang()) : i18n.detectLang(doc, win));
-    const S = () => i18n.getStrings(getLang());
+    const getLang = () => (typeof options.getLang === 'function' ? (i18n?.normalizeLang ? i18n.normalizeLang(options.getLang()) : String(options.getLang() || 'en')) : (i18n?.detectLang ? i18n.detectLang(doc, win) : 'en'));
+    const S = () => i18n?.getStrings?.(getLang()) || {};
     const getScope = () => (ctxSrc.resolveActivePaneScope ? ctxSrc.resolveActivePaneScope(doc, activePaneEl) : doc);
-    const safeInsert = (parent, node, ref) => coexist.safeInsertBefore(parent, node, ref);
-    const safeRemove = (node) => coexist.safeRemoveNode(node);
+    const safeInsert = (p, n, r) => (coexist?.safeInsertBefore ? coexist.safeInsertBefore(p, n, r) : Boolean(p && n && (p.insertBefore(n, r?.parentNode === p ? r : null), 1)));
+    const safeRemove = (n) => (coexist?.safeRemoveNode ? coexist.safeRemoveNode(n) : Boolean(n && (n.remove ? n.remove() : n.parentNode?.removeChild?.(n), 1)));
 
     function clearHydrationTimer() {
       if (hydrationTimer) {
@@ -399,7 +414,7 @@
       const text = readOwnedDraft(scope, cid);
       if (!editor || !text || /^\/(?:compact|clear)(?:\s|$)/i.test(text)) return;
       const owner = ctxSrc.conversationOwner(doc, win, scope);
-      if (editor !== findScopedEditor(scope) || coexist.isComposing?.(editor)) return;
+      if (editor !== findScopedEditor(scope) || coexist?.isComposing?.(editor)) return;
       pendingSend = { cid, editor, text, owner, turns: ctxSrc.userTurns(owner) };
       flushNow(cid);
     }
@@ -723,10 +738,9 @@
       const strings = S();
       const safeRaw = (exporter ? exporter.redactSecrets(saved.text) : saved.text).replace(/\s+/g, ' ').trim();
       const preview = safeRaw.length > 48 ? `${safeRaw.slice(0, 48)}…` : safeRaw;
-      const baseMsg = i18n.formatTemplate(strings.draftFoundMsg, {
-        chars: saved.charCount,
-        preview,
-      });
+      const baseMsg = i18n?.formatTemplate
+        ? i18n.formatTemplate(strings.draftFoundMsg, { chars: saved.charCount, preview })
+        : `Draft (${saved.charCount}): ${preview}`;
       const attHint =
         saved.attachmentCount > 0
           ? /^zh/i.test(getLang())

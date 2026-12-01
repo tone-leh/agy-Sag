@@ -23,30 +23,32 @@
       const n = doc.createElement(tag || 'div');
       if (cls) n.className = cls;
       if (txt != null && txt !== '') n.textContent = String(txt);
-      for (const k in attrs) {
-        const v = attrs[k];
-        if (v == null || v === false) continue;
-        if (k === 'disabled' || k === 'hidden') n[k] = true;
-        else if (k === 'title' || k === 'value' || k === 'type' || k === 'placeholder') n[k] = String(v);
-        n.setAttribute?.(k, v === true ? '' : String(v));
-      }
-      if (Array.isArray(ch)) for (let i = 0; i < ch.length; i += 1) if (ch[i]) n.appendChild(ch[i]);
+      if (attrs) for (const k in attrs) { const v = attrs[k]; if (v != null && v !== false) { if (k === 'disabled' || k === 'hidden') n[k] = true; else n.setAttribute?.(k, v === true ? '' : String(v)); } }
+      if (Array.isArray(ch)) ch.forEach((c) => c && n.appendChild(c));
       return n;
     };
-    const uiBtn = (cls, txt, attrs, fn, stop, ch) => {
-      if (coexist?.btn) return coexist.btn(doc, cls, txt, attrs, fn, stop, ch);
-      const n = uiEl('button', cls, txt, attrs, ch);
-      if (!attrs || attrs.type === undefined) n.type = 'button';
+    const uiBtn = (cls, txt, attrs, fn, stop, ch) => coexist?.btn ? coexist.btn(doc, cls, txt, attrs, fn, stop, ch) : (() => {
+      const n = uiEl('button', cls, txt, { type: 'button', ...attrs }, ch);
       if (typeof fn === 'function') n.addEventListener?.('click', (e) => { if (stop) { e?.preventDefault?.(); e?.stopPropagation?.(); } return fn(e); });
       return n;
-    };
+    })();
     const storage =
       typeof coexist?.getSafeStorage === 'function'
         ? coexist.getSafeStorage(options, win)
         : options.storage !== undefined
           ? options.storage
           : (() => { try { return win?.localStorage || null; } catch { return null; } })();
-    const ctxSrc = options.contextSource || resolveDep('__agSgContextSource', './context-source.js');
+    const rawCtx = options.contextSource || resolveDep('__agSgContextSource', './context-source.js');
+    const ctxSrc = {
+      detectCascadeId: () => '',
+      conversationOwner: (_d, _w, s) => ({ cid: '', view: null, scope: s || doc }),
+      sameConversation: () => false,
+      ownsNode: () => false,
+      resolveActivePaneScope: (d) => d,
+      resolveActiveConversationView: () => null,
+      findPaneRootForNode: () => null,
+      ...rawCtx,
+    };
     const exporter = options.exporter || resolveDep('__agSgPrecompactExport', './precompact-export.js');
     const handoff = options.handoff || resolveDep('__agSgRecoveryHandoff', './recovery-handoff.js');
     const vault = options.vault || resolveDep('__agSgBookmarkVault', './bookmark-vault.js');
@@ -81,9 +83,10 @@
     const ownedNodes = new Set();
     const listeners = [];
 
-    const safeAppend = (parent, node) => coexist.safeAppendChild(parent, node);
-    const safeInsert = (parent, node, ref) => coexist.safeInsertBefore(parent, node, ref);
-    const safeRemove = (node) => coexist.safeRemoveNode(node);
+    const markOwned = (n) => (coexist?.markOwnedNoTranslate ? coexist.markOwnedNoTranslate(n) : (n?.setAttribute?.('data-ag-sag-owned', '1'), n));
+    const safeAppend = (p, n) => (coexist?.safeAppendChild ? coexist.safeAppendChild(p, n) : Boolean(p && n && (p.appendChild(n), 1)));
+    const safeInsert = (p, n, r) => (coexist?.safeInsertBefore ? coexist.safeInsertBefore(p, n, r) : Boolean(p && n && (p.insertBefore(n, r?.parentNode === p ? r : null), 1)));
+    const safeRemove = (n) => (coexist?.safeRemoveNode ? coexist.safeRemoveNode(n) : Boolean(n && (n.remove ? n.remove() : n.parentNode?.removeChild?.(n), 1)));
 
     function clearVaultSyncTimer() {
       if (vaultSyncTimer) {
@@ -147,7 +150,7 @@
       closeRewindMenu();
       const owner = ctxSrc.conversationOwner(doc, win, getScope());
       const sagStr = typeof i18n?.getSagStrings === 'function' ? i18n.getSagStrings(getLang()) : {};
-      const menu = coexist.markOwnedNoTranslate(doc.createElement('div'));
+      const menu = markOwned(doc.createElement('div'));
       menu.className = 'ag-sag-ctx-menu';
       menu.setAttribute('data-testid', 'ag-sag-rewind-menu');
       menu.setAttribute('role', 'menu');
@@ -209,10 +212,10 @@
       return true;
     }
 
-    const getLang = () => (typeof options.getLang === 'function' ? i18n.normalizeLang(options.getLang()) : i18n.detectLang(doc, win));
-    const S = () => i18n.getStrings(getLang());
-    const getScope = () => (ctxSrc.resolveActivePaneScope ? ctxSrc.resolveActivePaneScope(doc, activePaneEl) : doc);
-    const getConv = () => (ctxSrc.resolveActiveConversationView ? ctxSrc.resolveActiveConversationView(doc, getScope()) : doc?.querySelector?.('[data-testid="conversation-view"]') || null);
+    const getLang = () => (typeof options.getLang === 'function' ? (i18n?.normalizeLang ? i18n.normalizeLang(options.getLang()) : String(options.getLang() || 'en')) : (i18n?.detectLang ? i18n.detectLang(doc, win) : 'en'));
+    const S = () => (i18n?.getStrings ? i18n.getStrings(getLang()) : {});
+    const getScope = () => (ctxSrc?.resolveActivePaneScope ? ctxSrc.resolveActivePaneScope(doc, activePaneEl) : doc);
+    const getConv = () => (ctxSrc?.resolveActiveConversationView ? ctxSrc.resolveActiveConversationView(doc, getScope()) : doc?.querySelector?.('[data-testid="conversation-view"]') || null);
 
     function clearPulse() {
       if (pulseTimer) {
@@ -514,7 +517,7 @@
 
       drawerEl.appendChild(
         uiEl('div', 'ag-sg-bm-drawer-head', '', null, [
-          uiEl('span', '', i18n.formatTemplate(strings.bmDrawerTitle, { n: sorted.length })),
+          uiEl('span', '', i18n?.formatTemplate ? i18n.formatTemplate(strings.bmDrawerTitle, { n: sorted.length }) : `★ ${sorted.length}`),
           typeof options.onOpenVault === 'function'
             ? uiBtn('ag-sg-btn', strings.bmOpenVaultBtn, { 'data-ag-sg-act': 'bm-open-vault' }, () => {
                 drawerOpen = false;
@@ -543,7 +546,7 @@
           ev?.stopPropagation?.();
           if (ctxSrc.sameConversation(owner, ctxSrc.conversationOwner(doc, win))) jumpToTurn(turnNum);
         });
-        const num = uiEl('span', 'ag-sg-bm-num', i18n.formatTemplate(strings.bmTurnPrefix, { n: turnNum }));
+        const num = uiEl('span', 'ag-sg-bm-num', i18n?.formatTemplate ? i18n.formatTemplate(strings.bmTurnPrefix, { n: turnNum }) : `#${turnNum}`);
         const txt = uiEl('span', 'ag-sg-bm-snippet', snippet);
         const rm = uiBtn('ag-sg-bm-unstar', '×', {
           'data-ag-sg-unstar': String(turnNum),
@@ -709,7 +712,7 @@
       }
       let btnMounted = Boolean(btn);
       if (!btn) {
-        btn = coexist.markOwnedNoTranslate(doc.createElement('button'));
+        btn = markOwned(doc.createElement('button'));
         btn.type = 'button';
         btn.className = 'ag-sg-bm-star';
         btn.setAttribute('data-ag-sg-turn', String(turnNum));
@@ -741,12 +744,12 @@
       let rbBtn = host.querySelector?.('.ag-sag-turn-rollback') || null;
       if (rollbackEnabled) {
         if (!rbBtn) {
-          rbBtn = coexist.markOwnedNoTranslate(doc.createElement('button'));
+          rbBtn = markOwned(doc.createElement('button'));
           rbBtn.type = 'button';
           rbBtn.className = 'ag-sg-bm-star ag-sag-turn-rollback';
           rbBtn.setAttribute('data-ag-sag-rollback-turn', String(turnNum));
           rbBtn.textContent = '↺';
-          rbBtn.title = i18n.getSagStrings(getLang()).fillRollback;
+          rbBtn.title = i18n?.getSagStrings?.(getLang())?.fillRollback || 'Fill rollback';
           rbBtn.setAttribute('aria-label', rbBtn.title);
           rbBtn.addEventListener('click', (ev) => {
             ev?.preventDefault?.();
@@ -780,7 +783,7 @@
       // Per-turn 3-way Rewind / Compact / Handoff micro-menu button (works with or without agy-NOV)
       let rwBtn = host.querySelector?.('.ag-sag-turn-rewind') || null;
       if (!rwBtn) {
-        rwBtn = coexist.markOwnedNoTranslate(doc.createElement('button'));
+        rwBtn = markOwned(doc.createElement('button'));
         rwBtn.type = 'button';
         rwBtn.className = 'ag-sag-turn-rewind';
         rwBtn.setAttribute('data-ag-sag-rewind-turn', String(turnNum));
@@ -883,7 +886,7 @@
       if (head) {
         let filterBtn = head.querySelector?.('.ag-sg-outline-bm-filter');
         if (!filterBtn) {
-          filterBtn = coexist.markOwnedNoTranslate(doc.createElement('button'));
+          filterBtn = markOwned(doc.createElement('button'));
           filterBtn.type = 'button';
           filterBtn.className = 'ag-sg-btn ag-sg-outline-bm-filter';
           filterBtn.setAttribute('data-ag-sg-act', 'bm-filter');
@@ -913,7 +916,7 @@
         const starred = bookmarks.has(turnNum);
         let star = row.querySelector?.('.ag-sg-outline-star');
         if (!star) {
-          star = coexist.markOwnedNoTranslate(doc.createElement('span'));
+          star = markOwned(doc.createElement('span'));
           star.className = 'ag-sg-outline-star';
           star.setAttribute('role', 'button');
           star.setAttribute('tabindex', '0');

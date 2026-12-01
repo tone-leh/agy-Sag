@@ -32,6 +32,9 @@ export const SMOKE_REQUIRED_MARKERS = Object.freeze([
   'data-has-browser-hole',
   'nov:disconnected',
   'hostI18nConflictPolicy',
+  'data-pane-w="320"',
+  'pl-queue-outline',
+  'setupStates',
 ]);
 
 export async function runWorkbenchSmoke() {

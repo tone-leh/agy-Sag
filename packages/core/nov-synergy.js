@@ -686,46 +686,75 @@
     let latestStateSeq = 0;
     let bridgeConnected = false;
     let lastError = null;
+    let lastConflict = null;
     let lastUpdatedAt = 0;
     let currentState = normalizeNovState(options.initialState || null, false);
+    const normSetupState = (v) => (v === 'off' || v === 'needs_setup' || v === 'ready' ? v : null);
+    const chCount = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.floor(v)) : Array.isArray(v) ? v.length : 0);
+    const posInt = (v) => Math.max(0, Number(v) || 0);
+    const optInt = (v) => (v !== null && v !== undefined && Number.isFinite(Number(v)) ? Math.max(0, Math.floor(Number(v))) : null);
+    const optStr = (v) => (typeof v === 'string' ? v : null);
     const normalizeNovFeed = (raw) => {
       const f = raw && typeof raw === 'object' ? raw : {};
+      const setupStates = {};
+      if (f.setupStates && typeof f.setupStates === 'object') {
+        for (const id of NOV_MODULE_IDS) {
+          const st = normSetupState(f.setupStates[id]);
+          if (st) setupStates[id] = st;
+        }
+      }
+      const totalMem = posInt(f.mem?.totalMemories ?? f.mem?.totalCount);
+      for (const [k, src] of [['spec', f.spec], ['remote', f.remote], ['turbo', f.turbo]]) {
+        const st = normSetupState(src?.setupState);
+        if (st && !setupStates[k]) setupStates[k] = st;
+      }
+      const lb = f.guard?.latestBlocked;
       return {
+        configUpdatedAt: optStr(f.configUpdatedAt),
+        setupStates,
         guard: {
-          blockedCount: Math.max(0, Number(f.guard?.blockedCount) || 0),
-          askCount: Math.max(0, Number(f.guard?.askCount) || 0),
-          forceAskCount: Math.max(0, Number(f.guard?.forceAskCount) || 0),
-          permissionMode: typeof f.guard?.permissionMode === 'string' ? f.guard.permissionMode : null,
-          snapshotCount: Math.max(0, Number(f.guard?.snapshotCount) || 0),
-          latestSnapshotId: typeof f.guard?.latestSnapshotId === 'string' ? f.guard.latestSnapshotId : null,
-          latestBlocked: f.guard?.latestBlocked && typeof f.guard.latestBlocked === 'object'
-            ? {
-                ts: String(f.guard.latestBlocked.ts || ''),
-                tool: String(f.guard.latestBlocked.tool || ''),
-                decision: String(f.guard.latestBlocked.decision || 'deny'),
-                reason: String(f.guard.latestBlocked.reason || ''),
-              }
+          blockedCount: posInt(f.guard?.blockedCount),
+          askCount: posInt(f.guard?.askCount),
+          forceAskCount: posInt(f.guard?.forceAskCount),
+          permissionMode: optStr(f.guard?.permissionMode),
+          snapshotCount: posInt(f.guard?.snapshotCount),
+          latestSnapshotId: optStr(f.guard?.latestSnapshotId),
+          latestBlocked: lb && typeof lb === 'object'
+            ? { ts: String(lb.ts || ''), tool: String(lb.tool || ''), decision: String(lb.decision || 'deny'), reason: String(lb.reason || '') }
             : null,
         },
         radar: {
-          awaitingCount: Math.max(0, Number(f.radar?.awaitingCount) || 0),
-          runningCount: Math.max(0, Number(f.radar?.runningCount) || 0),
+          awaitingCount: posInt(f.radar?.awaitingCount),
+          runningCount: posInt(f.radar?.runningCount),
+          observedSessionCount: optInt(f.radar?.observedSessionCount),
           headline: String(f.radar?.headline || ''),
         },
-        mem: {
-          totalCount: Math.max(0, Number(f.mem?.totalCount) || 0),
-          driftedCount: Math.max(0, Number(f.mem?.driftedCount) || 0),
-        },
+        mem: { totalCount: totalMem, totalMemories: totalMem, driftedCount: posInt(f.mem?.driftedCount) },
         spec: {
+          available: typeof f.spec?.available === 'boolean' ? f.spec.available : undefined,
+          setupState: normSetupState(f.spec?.setupState),
+          specsCount: posInt(f.spec?.specsCount),
           writeLockActive: Boolean(f.spec?.writeLockActive),
-          activeSpecId: typeof f.spec?.activeSpecId === 'string' ? f.spec.activeSpecId : null,
+          activeSpecId: optStr(f.spec?.activeSpecId),
           activeSpecTitle: String(f.spec?.activeSpecTitle || ''),
         },
         verify: {
           enforceOnStop: Boolean(f.verify?.enforceOnStop),
-          lastStatus: typeof f.verify?.lastStatus === 'string' ? f.verify.lastStatus : null,
-          dirtyFilesCount: Math.max(0, Number(f.verify?.dirtyFilesCount) || 0),
+          enabledCommandsCount: optInt(f.verify?.enabledCommandsCount),
+          lastStatus: optStr(f.verify?.lastStatus),
+          dirtyFilesCount: posInt(f.verify?.dirtyFilesCount),
         },
+        turbo: { enabled: Boolean(f.turbo?.enabled), autoRtk: Boolean(f.turbo?.autoRtk), setupState: normSetupState(f.turbo?.setupState) },
+        remote: {
+          enabled: Boolean(f.remote?.enabled),
+          running: Boolean(f.remote?.running),
+          bindMode: optStr(f.remote?.bindMode),
+          configuredChannels: chCount(f.remote?.configuredChannels),
+          enabledChannels: chCount(f.remote?.enabledChannels),
+          setupState: normSetupState(f.remote?.setupState),
+        },
+        xray: f.xray && typeof f.xray === 'object' ? { ...f.xray } : null,
+        healthSweep: f.healthSweep && typeof f.healthSweep === 'object' ? { ...f.healthSweep } : null,
         alerts: Array.isArray(f.alerts) ? f.alerts.filter((a) => typeof a === 'string' && a.trim()).slice(0, 4) : [],
       };
     };
@@ -826,6 +855,7 @@
       if (markConnected) bridgeConnected = true;
       currentState = normalizeNovState(rawState, bridgeConnected);
       lastError = null;
+      lastConflict = null;
       lastUpdatedAt = typeof options.now === 'function' ? options.now() : Date.now();
       notifyStateChange(meta);
       return currentState;
@@ -843,6 +873,8 @@
       } catch {}
 
       const ok = msg.ok !== false && !msg.error;
+      const isConflict = Boolean(msg.conflict || /changed concurrently|conflict/i.test(String(msg.error || '')));
+      const isLockBusy = Boolean(msg.lockBusy || /in progress|lock/i.test(String(msg.error || '')));
       const isSupersededByPush = entry.sentStateGen !== undefined && entry.sentStateGen !== statePushGen;
       const isStaleSeq = (entry.reqSeq || 0) < latestStateSeq;
       if (!entry.skipStateApply) {
@@ -855,9 +887,18 @@
         } else if (ok && !isSupersededByPush && !isStaleSeq) {
           latestStateSeq = Math.max(latestStateSeq, entry.reqSeq || 0);
           bridgeConnected = true;
+          lastConflict = null;
           currentState = { ...currentState, bridgeConnected: true };
         } else if (!ok && !isSupersededByPush && !isStaleSeq) {
           lastError = String(msg.error || 'Bridge request failed');
+          if (isConflict || isLockBusy) {
+            lastConflict = {
+              message: lastError,
+              lockBusy: isLockBusy,
+              ts: typeof options.now === 'function' ? options.now() : Date.now(),
+            };
+            notifyStateChange({ conflict: true, lockBusy: isLockBusy });
+          }
           if (/unavailable|offline|not\s+connected|closed/i.test(lastError)) markBridgeDisconnected(lastError);
         }
       }
@@ -865,6 +906,8 @@
       entry.resolve({
         ok,
         reqId: String(msg.reqId),
+        conflict: !ok && (isConflict || isLockBusy),
+        lockBusy: !ok && isLockBusy,
         error: ok ? null : String(msg.error || 'Bridge request failed'),
         state: getState(),
         raw: msg,
@@ -1047,20 +1090,28 @@
       return sendRequest('nov:get_state', {});
     }
 
-    function setModule(moduleId, enabled) {
+    function setModule(moduleId, enabled, opts = null) {
       const id = String(moduleId || '').trim();
       if (!NOV_MODULES_MAP[id]) {
         return Promise.resolve({ ok: false, error: `Unknown agy-NOV module: ${id}`, state: getState() });
       }
-      return sendRequest('nov:set_module', { moduleId: id, enabled: Boolean(enabled) });
+      const payload = { moduleId: id, enabled: Boolean(enabled) };
+      if (typeof opts?.expectedUpdatedAt === 'string' && opts.expectedUpdatedAt.trim()) {
+        payload.expectedUpdatedAt = opts.expectedUpdatedAt.trim();
+      }
+      return sendRequest('nov:set_module', payload);
     }
 
-    function applyPreset(preset) {
+    function applyPreset(preset, opts = null) {
       const id = String(preset || '').trim().toLowerCase();
       if (!NOV_PRESETS_MAP[id]) {
         return Promise.resolve({ ok: false, error: `Unknown agy-NOV preset: ${id}`, state: getState() });
       }
-      return sendRequest('nov:apply_preset', { preset: id });
+      const payload = { preset: id };
+      if (typeof opts?.expectedUpdatedAt === 'string' && opts.expectedUpdatedAt.trim()) {
+        payload.expectedUpdatedAt = opts.expectedUpdatedAt.trim();
+      }
+      return sendRequest('nov:apply_preset', payload);
     }
 
     function dispatchSetLocale(loc) {
@@ -1079,10 +1130,13 @@
       });
     }
 
-    function setLocale(locale) {
+    function setLocale(locale, opts = null) {
       const loc = String(locale || 'auto').trim();
       if (destroyed) {
         return Promise.resolve({ ok: false, error: 'Controller destroyed', state: getState() });
+      }
+      if (typeof opts?.expectedUpdatedAt === 'string' && opts.expectedUpdatedAt.trim()) {
+        return sendRequest('nov:set_locale', { locale: loc, expectedUpdatedAt: opts.expectedUpdatedAt.trim() });
       }
       if (!localeRpcInFlight) {
         return dispatchSetLocale(loc);
@@ -1219,6 +1273,8 @@
 
     function getFeed() {
       return {
+        configUpdatedAt: currentFeed.configUpdatedAt || null,
+        setupStates: { ...(currentFeed.setupStates || {}) },
         guard: {
           ...currentFeed.guard,
           latestBlocked: currentFeed.guard.latestBlocked ? { ...currentFeed.guard.latestBlocked } : null,
@@ -1227,8 +1283,35 @@
         mem: { ...currentFeed.mem },
         spec: { ...currentFeed.spec },
         verify: { ...currentFeed.verify },
+        turbo: { ...(currentFeed.turbo || { enabled: false, autoRtk: false, setupState: null }) },
+        remote: {
+          ...(currentFeed.remote || { enabled: false, running: false, bindMode: null, setupState: null }),
+          configuredChannels: chCount(currentFeed.remote?.configuredChannels),
+          enabledChannels: chCount(currentFeed.remote?.enabledChannels),
+        },
+        xray: currentFeed.xray ? { ...currentFeed.xray } : null,
+        healthSweep: currentFeed.healthSweep ? { ...currentFeed.healthSweep } : null,
         alerts: [...(currentFeed.alerts || [])],
         stale: Boolean(currentFeed.stale),
+      };
+    }
+
+    function getConfigSyncStatus() {
+      const stateTs = Date.parse(String(currentState?.updatedAt || ''));
+      const feedTs = Date.parse(String(currentFeed?.configUpdatedAt || ''));
+      const stale = Boolean(
+        !destroyed &&
+          bridgeConnected &&
+          currentState?.installed &&
+          Number.isFinite(stateTs) &&
+          Number.isFinite(feedTs) &&
+          feedTs - stateTs > 1500
+      );
+      return {
+        stale,
+        stateUpdatedAt: currentState?.updatedAt || null,
+        feedUpdatedAt: currentFeed?.configUpdatedAt || null,
+        conflict: lastConflict ? { ...lastConflict } : null,
       };
     }
 
@@ -1242,6 +1325,7 @@
       requestRaw,
       getState,
       getFeed,
+      getConfigSyncStatus,
       getSynergyEffects,
       isBridgeAvailable,
       isConnected: () => Boolean(!destroyed && bridgeConnected && currentState.installed),

@@ -1168,6 +1168,8 @@ test('9. second-pass renderer hardening: adjacent ? ReDoS, oversize custom card 
 
   // (c) PromptQueue retains head item if send button click has zero effect on editor or streaming
   const { doc, makeEl } = createRichDom();
+  const conv = makeEl('div');
+  conv.setAttribute('data-testid', 'conversation-view');
   const box = makeEl('div');
   box.setAttribute('data-testid', 'agent-input-box');
   const ta = makeEl('textarea');
@@ -1178,6 +1180,7 @@ test('9. second-pass renderer hardening: adjacent ? ReDoS, oversize custom card 
   });
   box.appendChild(ta);
   box.appendChild(noopBtn);
+  doc.body.appendChild(conv);
   doc.body.appendChild(box);
   const pq = pqMod.createPromptQueueController({
     win: { document: doc, localStorage: createMockStorage(), Event },

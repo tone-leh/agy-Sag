@@ -4,6 +4,42 @@ All notable changes to **agy-Sag** *(formerly Antigravity Session Guard / 领航
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-01
+
+### Added & Changed
+- **Bundle Size Optimization & Build Speed (`cli/bundle/{lz-ascii,js-lexer,pack-hoist,minify-locals,injector}.mjs`)**:
+  - Replaced async inflate dependencies with synchronous zero-`eval` RFC-1951 + ASCII92 `_sagInf` decoder in `cli/bundle/lz-ascii.mjs` (supporting stored `BTYPE=0`, fixed `BTYPE=1`, and dynamic `BTYPE=2` blocks plus 4-byte UTF-8 surrogate pair decoding).
+  - Added `cli/bundle/minify-locals.mjs` (`minifyFactoryLocals`), a conservative zero-dependency scoped identifier minifier scoped strictly to UMD `factory` bodies (backing out on `eval`/`with`/`arguments`/private fields/unknown escapes, preserving property accesses, object keys/methods/shorthand, destructuring, labels, isolated object/class method function scopes & parameter lists, nested `for`/`catch`/`var` shadow safety, concise arrow params, and free references, verified via `new vm.Script` + `evalUmdModuleInSandbox` parity), and added `minify-locals.mjs` to `REQUIRED_INSTALL_FILES`.
+  - Extended non-ASI newline stripping in `js-lexer.mjs` (preserving leading decimal literals such as `.5`), added a UTF-16 code-unit verified SHA-256 + LRU `COMPACT_PART_CACHE` (`MAX_COMPACT_PART_CACHE = 128`) in `pack-hoist.mjs` speeding up full bundle test loops significantly, hoisted frozen `coexist.js` `ALLOWED_*` and `host-i18n-packs.js` arrays/maps, deduplicated identical `yue`/`zh-TW` entries, and relaxed shared literal hoisting thresholds (`length 6..800`, `costScale = 0.42`) — keeping `ruDefer` well below `960,000 B`.
+- **Dual-Star `agy-NOV v1.3.1–v1.3.3` Contract & 10-Locale Parity (`cli/nov/{catalog,config-store,feed-reader,bridge-dispatcher}.mjs`, `packages/core/{nov-synergy,i18n}.js`, `packages/core/settings/tab-{nov,advanced}.js`)**:
+  - Added full `agy-NOV v1.3.1–v1.3.3` schema support: `setupStates`, `configUpdatedAt` drift check (`> 1,500 ms` `getConfigSyncStatus().stale`), `expectedUpdatedAt` optimistic concurrency locks across `applyNovCommand` / `handleBridgePayload` / `config-store.mjs` / `tab-nov.js` (preserving empty `updatedAt` on missing/legacy timestamp-free configs to prevent false conflicts), numeric `remote.configuredChannels` / `enabledChannels` counts (compatible with legacy arrays) & `bindMode` / `turbo/prefs.json` `autoRtk` / `verify` `policy.commands` / `remote/config.json` & `remote/runtime.json` (`port`+`pid`) degraded layout, `radar.observedSessionCount`, `mem.totalMemories`, and `spec.specsCount`.
+  - Localized all 46 previously 3-locale keys across `tab-nov.js`, `tab-advanced.js`, `rnavExpandStepsBtn` / `rnavFoldStepsBtn`, and `modThoughtTranslate` into all 10 `PL_UI_COPY` languages (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `es`, `fr`, `de`, `ru`, `pt-BR`) while preserving vetted `zh-CN`/`zh-TW` phrasing, and added `xray: 'novSynActXray'` mapping in `tab-nov.js`.
+- **Offline Workbench Scenario 5 & Responsive Polish (`workbench/{page/html-builder,scenarios/combo-scenarios,checks/smoke}.mjs`, `packages/core/{styles,index,prompt-library}.js`, `test/v190-workbench-hardening.test.mjs`)**:
+  - Added ultra-narrow `320px` pane preset toggle, `agy-NOV v1.3.3` telemetry simulation controls (`#btn-ext-nov-needs-setup`, `#btn-ext-nov-config-bump`), and interactive Scenario 5 (`runPromptQueueOutlineScenario`: `PromptLibrary` enqueue -> session rebind prompt -> `320px` `ReadingNav` outline width check + clear reset), expanding `SMOKE_REQUIRED_MARKERS` to 30 checks. Fixed `index.js` `isComposerProtected` to read `compactGuard.getDebugState().visible` and bound `promptLibrary` overwrite confirmation to full payload + live draft text.
+  - Added `test/v190-workbench-hardening.test.mjs` (4 suites covering `_sagInf` vectors & bundle budgets, standalone 7-module UMD init/destroy parity, NOV `v1.3.3` telemetry/10-locale tab-nov parity, and `promptLibrary -> promptQueue` / `320px` outline integration), bringing the full suite to 322 tests across 51 test files.
+
+### Fixed
+- **320px Narrow Outline Overflow & Standalone Renderer Null-Safety (`packages/core/{styles,draft-guard,outline-bookmarks,prompt-library,prompt-queue,reading-nav,session-radar,thought-translator}.js`)**:
+  - Wrapped `.ag-sag-rnav-outline-head` (`@media (max-width:440px)`) with full-width wrapped `.ag-sag-search-input` and `flex-shrink: 0` on `.ag-sag-code-btn` so outline cards and close buttons never clip past `320px` viewports (verified via multi-viewport screenshots in isolated headless Chromium).
+  - Hardened all 7 renderer modules against standalone invocation with `{ coexist: null, contextSource: null, i18n: null, styles: null }` via safe fallbacks across `detectCascadeId`, `conversationOwner`, `ownsNode`, `i18n.formatTemplate`, `i18n.getSagStrings`, and `coexist.isComposing`.
+
+### 新增与变更
+- **打包体积深度瘦身与构建缓存提速（`cli/bundle/{lz-ascii,js-lexer,pack-hoist,minify-locals,injector}.mjs`）**：
+  - 实现同步零 `eval` 的 RFC-1951 + ASCII92 解码原语 `_sagInf`（完整支持 `BTYPE=0` 非压缩块、`BTYPE=1` 固定哈夫曼、`BTYPE=2` 动态哈夫曼及四字节 UTF-8 代理对解码）。
+  - 新增零依赖作用域级局部变量短名化器 `minify-locals.mjs`（仅限 UMD `factory` 函数体安全压缩，遇 `eval`/`with`/`arguments`/私有字段自动退让并严格保留属性访问、对象键与方法名/简写、解构、对象与类方法独立函数作用域、嵌套 `for`/`catch`/`var` 同名阴影防护及自由变量，全量经 `new vm.Script` + 沙盒等价校验），并已纳入 `REQUIRED_INSTALL_FILES`。
+  - 扩展 `js-lexer.mjs` 非 ASI 换行去除（保留 `.5` 类前导小数前换行），为 `pack-hoist.mjs` 引入按 UTF-16 编码单位校验的 SHA-256 + 128 项 LRU 压缩分片缓存（大幅缩短循环打包耗时），将 `coexist.js` 与 `host-i18n-packs.js` 常量表纳入分组提升、`yue`/`zh-TW` 相同词条去重，并下调公共字面量提取阈值，`ruDefer` 保持充足余量低于 `960,000 B` 硬门禁。
+- **双星 `agy-NOV v1.3.1–v1.3.3` 全契约同步与 10 国界面零回退补齐（`cli/nov/{catalog,config-store,feed-reader,bridge-dispatcher}.mjs`、`packages/core/{nov-synergy,i18n}.js`、`packages/core/settings/tab-{nov,advanced}.js`）**：
+  - 支持 `setupStates`、`configUpdatedAt` 配置漂移监测（超过 `1,500 ms` 自动提示过时）、`expectedUpdatedAt` 多窗口乐观锁防覆盖校验（对缺失文件或无时间戳旧配置不伪造时间戳，避免虚假冲突），以及兼容上游真实数字型 `remote.configuredChannels` / `enabledChannels`（向后兼容数组）、`bindMode`、`turbo/prefs.json` `autoRtk`、`verify` `policy.commands`、`remote/config.json` 与 `remote/runtime.json`（`port`+`pid` 存活校验）、`radar.observedSessionCount`、`mem.totalMemories` 与 `spec.specsCount` 全字段渲染。
+  - 将原先仅覆盖 3 语种的 46 个「配套插件 / 更多 / 导览步骤 / 思考翻译」核心词条同步扩译至全部 10 国语言 `PL_UI_COPY`（完整保留已校对的 `zh-CN` / `zh-TW` 去黑话文案），并在 `tab-nov.js` 补全 `xray` 动作按钮本地化映射。
+- **离线工作台场景 5 与多视口验收闭环（`workbench/{page/html-builder,scenarios/combo-scenarios,checks/smoke}.mjs`、`packages/core/{styles,index,prompt-library}.js`、`test/v190-workbench-hardening.test.mjs`）**：
+  - 工作台新增 `320px (极窄)` 视口开关、`agy-NOV v1.3.3` 遥测模拟控件及交互场景 5（`runPromptQueueOutlineScenario`：提示词库直连入队 -> 切会话触发表单重新绑定按钮 -> `320px` 大纲弹窗防溢出与空状态重置），烟雾校验扩展至 30 项关键标记；并修复 `index.js` 对接 `compactGuard` 可见状态队列暂停与提示词库覆盖确认全量文本及草稿绑定校验。
+  - 新增 `test/v190-workbench-hardening.test.mjs`（4 组端到端回归套件，全仓单测总计达到 51 个测试文件、322 项用例），并在独立无头 Chromium Shell 完成 `320px`–`1440px` 多语种深浅双主题截图实测校验。
+
+### 修复
+- **极窄分屏大纲溢出与 7 模块独立初始化兜底（`packages/core/{styles,draft-guard,outline-bookmarks,prompt-library,prompt-queue,reading-nav,session-radar,thought-translator}.js`）**：
+  - 修复 `@media (max-width:440px)` 下 `.ag-sag-rnav-outline-head` 挤压搜索框及关闭按钮向右溢出卡片边框的缺陷，并补充 `.ag-sag-code-btn` 禁止收缩约束。
+  - 为全部 7 个核心渲染控制器补全 `coexist: null` / `contextSource: null` / `i18n: null` / `styles: null` 独立挂载、同步与 `destroy()` 判空安全兜底。
+
 ## [1.8.0] - 2026-12-01
 
 ### Added & Changed

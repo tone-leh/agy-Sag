@@ -39,18 +39,13 @@
     const setCfgStatus = (msg, tone = 'ok') => {
       uiState.cfgStatusText = String(msg || '');
       uiState.cfgStatusTone = tone;
-      const { mountedEl, drawerBodyEl } = getMountedRoots();
-      for (const target of new Set([
-        cfgStatusEl,
-        mountedEl?.querySelector?.('[data-testid="ag-sag-cfg-status"]'),
-        drawerBodyEl?.querySelector?.('[data-testid="ag-sag-cfg-status"]'),
-        doc.querySelector?.('[data-testid="ag-sag-cfg-status"]'),
-      ])) {
-        if (!target) continue;
-        target.textContent = uiState.cfgStatusText;
-        target.setAttribute('data-tone', tone);
-        target.hidden = !uiState.cfgStatusText;
+      if (typeof ctx.syncStatusTarget === 'function') {
+        ctx.syncStatusTarget(cfgStatusEl, 'ag-sag-cfg-status', uiState.cfgStatusText, tone);
+        return;
       }
+      cfgStatusEl.textContent = uiState.cfgStatusText;
+      cfgStatusEl.setAttribute('data-tone', tone);
+      cfgStatusEl.hidden = !uiState.cfgStatusText;
     };
 
     pane.appendChild(
@@ -158,14 +153,14 @@
       novConnected,
       novPreset: novState?.config?.preset || null,
     };
-    const copyTextSafe = async (text) => {
+    const copyTextSafe = ctx.copyTextSafe || (async (text) => {
       if (typeof options.onCopyText === 'function') return (await Promise.resolve(options.onCopyText(text))) !== false;
       if (typeof win?.navigator?.clipboard?.writeText === 'function') {
         await win.navigator.clipboard.writeText(text);
         return true;
       }
       return false;
-    };
+    });
     const handleCopy = (text, onOk) =>
       Promise.resolve(copyTextSafe(text))
         .then((ok) => {

@@ -84,7 +84,7 @@ export function readNovState(opts = {}) {
   let configCorrupt = false;
   let configError = null;
   let signature = null;
-  let config = createDefaultNovConfig();
+  let config = normalizeNovConfig(null, { preserveMissingUpdatedAt: true });
 
   const dirCheck = paths.dataDir ? checkDirIsRealSafe(paths.dataDir, homeDir) : { safe: false, exists: false };
   if (paths.dataDir && dirCheck.safe && dirCheck.exists) {
@@ -101,11 +101,11 @@ export function readNovState(opts = {}) {
       signature = `${st.ino}:${st.mtimeMs}:${st.size}`;
       try {
         validateNovStructure(res.data);
-        config = normalizeNovConfig(res.data);
+        config = normalizeNovConfig(res.data, { preserveMissingUpdatedAt: true });
       } catch (err) {
         configCorrupt = true;
         configError = err?.message || 'Failed to parse config.json';
-        config = createDefaultNovConfig();
+        config = normalizeNovConfig(null, { preserveMissingUpdatedAt: true });
       }
     } else if (!res.ok) {
       // Never re-probe the path if the opened file descriptor's read failed; use the exact same probe/fd stat
@@ -145,7 +145,7 @@ export function writeNovConfigAtomic(
   configPath,
   configObj,
   homeDir,
-  { expectedSignature, isPidAliveFn = defaultIsPidAlive, killFn = process.kill } = {}
+  { expectedSignature, expectedUpdatedAt, isPidAliveFn = defaultIsPidAlive, killFn = process.kill } = {}
 ) {
   const resolvedDataDir = path.resolve(String(dataDir || ''));
   const resolvedConfigPath = path.resolve(String(configPath || ''));
@@ -223,6 +223,12 @@ export function writeNovConfigAtomic(
         }
         rawExisting = cfgRes.data;
         if (isPlainObject(cfgRes.data.modules)) existingModules = cfgRes.data.modules;
+      }
+      if (typeof expectedUpdatedAt === 'string' && expectedUpdatedAt.trim()) {
+        const liveUpdatedAt = typeof rawExisting?.updatedAt === 'string' ? rawExisting.updatedAt.trim() : '';
+        if (!cfgRes.exists || !liveUpdatedAt || liveUpdatedAt !== expectedUpdatedAt.trim()) {
+          throw new Error('agy-NOV config.json changed concurrently on disk; reload before saving');
+        }
       }
 
       const normalized = normalizeNovConfig({

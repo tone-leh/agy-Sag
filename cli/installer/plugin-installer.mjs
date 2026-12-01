@@ -72,6 +72,7 @@ export const REQUIRED_INSTALL_FILES = [
   'cli/watch/daemon-core.mjs',
   'cli/bundle/js-lexer.mjs',
   'cli/bundle/lz-ascii.mjs',
+  'cli/bundle/minify-locals.mjs',
   'cli/bundle/pack-hoist.mjs',
   'cli/bundle/injector.mjs',
   'cli/launch/args-and-spec.mjs',

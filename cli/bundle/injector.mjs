@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { resolveRepoRoot } from '../shared/paths.mjs';
-import { buildLzDecoderSource, deepEqualAcrossRealms, sqEsc } from './lz-ascii.mjs';
+import { buildDeflateDecoderSource, buildLzDecoderSource, deepEqualAcrossRealms, sqEsc } from './lz-ascii.mjs';
 import {
   compactCorePart,
   encodeDictLiteral,
@@ -228,18 +228,21 @@ export function readExtendedPackFile(locale, repoRoot = REPO_ROOT) {
 
 function combineCoreParts(parts, useCompact) {
   const lzFn = useCompact ? '_sagLz' : '';
+  const infFn = useCompact ? '_sagInf' : '';
   const bodyParts = parts.map((p) => {
     if (!useCompact) return `/* ${p.file} */\n${p.code}`;
-    const c = compactCorePart(p, { lzFn });
+    const c = compactCorePart(p, { lzFn, infFn });
     return stripBrowserUmdShell(c);
   });
   let body = bodyParts.join('\n;\n');
   if (!useCompact) return body;
-  const hoisted = hoistSharedStringLiterals(body, { lzFn });
+  const hoisted = hoistSharedStringLiterals(body, { lzFn, infFn });
   body = hoisted.body;
   const prelude = [];
   const needsLz = body.includes(`${lzFn}(`) || (hoisted.poolStmt && hoisted.poolStmt.includes(`${lzFn}(`));
+  const needsInf = body.includes(`${infFn}(`) || (hoisted.poolStmt && hoisted.poolStmt.includes(`${infFn}(`));
   if (needsLz) prelude.push(buildLzDecoderSource(lzFn));
+  if (needsInf) prelude.push(buildDeflateDecoderSource(infFn));
   if (hoisted.poolStmt) prelude.push(hoisted.poolStmt);
   if (body.includes('_u(') || body.includes('_d;')) {
     prelude.push(

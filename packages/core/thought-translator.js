@@ -160,8 +160,8 @@
     const win = options.win || globalRoot;
     const doc = options.doc || win?.document || null;
     const coexist = options.coexist || resolveDep('__agSgCoexist', './coexist.js');
-    const ctxSrc = resolveDep('__agSgContextSource', './context-source.js');
-    const ownerNow = () => ctxSrc.conversationOwner(doc, win);
+    const ctxSrc = options.contextSource || resolveDep('__agSgContextSource', './context-source.js');
+    const ownerNow = () => (ctxSrc?.conversationOwner ? ctxSrc.conversationOwner(doc, win) : { cid: '', view: doc, scope: doc });
     const i18n = options.i18n || resolveDep('__agSgI18n', './i18n.js');
 
     let enabled = Boolean(options.enabled);
@@ -196,9 +196,10 @@
     const titleQueuedSet = new WeakSet();
     let titleInFlight = 0;
 
-    const safeAppend = (p, n) => coexist.safeAppendChild(p, n);
-    const safeInsert = (p, n, ref) => coexist.safeInsertBefore(p, n, ref);
-    const safeRemove = (n) => coexist.safeRemoveNode(n);
+    const markOwned = (n) => (coexist?.markOwnedNoTranslate ? coexist.markOwnedNoTranslate(n) : (n?.setAttribute?.('data-ag-sag-owned', '1'), n));
+    const safeAppend = (p, n) => (coexist?.safeAppendChild ? coexist.safeAppendChild(p, n) : Boolean(p && n && (p.appendChild(n), 1)));
+    const safeInsert = (p, n, r) => (coexist?.safeInsertBefore ? coexist.safeInsertBefore(p, n, r) : Boolean(p && n && (p.insertBefore(n, r?.parentNode === p ? r : null), 1)));
+    const safeRemove = (n) => (coexist?.safeRemoveNode ? coexist.safeRemoveNode(n) : Boolean(n && (n.remove ? n.remove() : n.parentNode?.removeChild?.(n), 1)));
 
     const callWithTimeout = (fn, req) =>
       new Promise((resolve, reject) => {
@@ -228,7 +229,7 @@
       epoch === runEpoch && !destroyed && enabled && !yieldedToPrism && !isPrismThoughtActive() && node && node.isConnected !== false;
 
     const validThought = (rec) => !rec.stopped && !rec.stale && isRunValid(rec.epoch, rec.panel) &&
-      ctxSrc.sameConversation(rec.owner, ownerNow()) && extractThoughtText(rec.panel) === rec.sourceText;
+      (ctxSrc?.sameConversation ? ctxSrc.sameConversation(rec.owner, ownerNow()) : true) && extractThoughtText(rec.panel) === rec.sourceText;
 
     const getEffectiveTargetLang = () => {
       if (targetLang && targetLang !== 'auto') return targetLang;
@@ -263,7 +264,7 @@
       }
     };
 
-    const T = () => i18n.getSagStrings(i18n.detectLang(doc, win));
+    const T = () => i18n?.getSagStrings?.(i18n?.detectLang?.(doc, win) || 'en') || {};
 
     const fillBodyParagraphs = (body, text) => {
       while (body.firstChild) body.removeChild(body.firstChild);
@@ -303,7 +304,7 @@
       let box = panel.querySelector?.(`.${BOX_CLASS}[data-ag-sag-owned="1"]`) || null;
       if (!box && st.boxEl && st.boxEl.isConnected !== false && st.boxEl.parentElement === panel) box = st.boxEl;
       if (!box) {
-        box = coexist.markOwnedNoTranslate(doc.createElement('div'));
+        box = markOwned(doc.createElement('div'));
         box.className = BOX_CLASS;
         box.setAttribute('data-testid', 'ag-sag-thought-box');
         if (!safeAppend(panel, box)) return;
@@ -437,7 +438,7 @@
 
     const ensureTriggerButton = (btn, panel) => {
       if (!doc || !btn || !panel || btn.parentElement?.querySelector?.(`.${BAR_CLASS}[data-ag-sag-owned="1"]`)) return;
-      const chip = coexist.markOwnedNoTranslate(doc.createElement('button'));
+      const chip = markOwned(doc.createElement('button'));
       chip.type = 'button';
       chip.className = BAR_CLASS;
       chip.setAttribute('data-testid', 'ag-sag-thought-trigger-btn');
@@ -453,7 +454,7 @@
     const translatePanel = async (panel, { force = false } = {}) => {
       if (!isRunValid(runEpoch, panel)) return { ok: false, reason: 'disabled' };
       const owner = ownerNow();
-      if (owner.view && !ctxSrc.ownsNode(owner.view, panel)) return { ok: false, reason: 'stale-session' };
+      if (owner.view && ctxSrc?.ownsNode && !ctxSrc.ownsNode(owner.view, panel)) return { ok: false, reason: 'stale-session' };
       const text = extractThoughtText(panel);
       if (!text || text.length < 4) return { ok: false, reason: 'empty' };
       const reqEngine = engine;
@@ -691,7 +692,7 @@
       const lang = getEffectiveTargetLang();
       const owner = ownerNow();
       for (const request of activeRequests.values()) {
-        if (!ctxSrc.sameConversation(request.owner, owner)) request.stale = true;
+        if (ctxSrc?.sameConversation && !ctxSrc.sameConversation(request.owner, owner)) request.stale = true;
       }
       const root = owner.view || doc;
       const triggers = Array.from(root.querySelectorAll?.(TRIGGER_SEL) || []);

@@ -424,30 +424,32 @@
       const n = doc.createElement(tag || 'div');
       if (cls) n.className = cls;
       if (txt != null && txt !== '') n.textContent = String(txt);
-      for (const k in attrs) {
-        const v = attrs[k];
-        if (v == null || v === false) continue;
-        if (k === 'disabled' || k === 'hidden') n[k] = true;
-        else if (k === 'title' || k === 'value' || k === 'type' || k === 'placeholder') n[k] = String(v);
-        n.setAttribute?.(k, v === true ? '' : String(v));
-      }
-      if (Array.isArray(ch)) for (let i = 0; i < ch.length; i += 1) if (ch[i]) n.appendChild(ch[i]);
+      if (attrs) for (const k in attrs) { const v = attrs[k]; if (v != null && v !== false) { if (k === 'disabled' || k === 'hidden') n[k] = true; else n.setAttribute?.(k, v === true ? '' : String(v)); } }
+      if (Array.isArray(ch)) ch.forEach((c) => c && n.appendChild(c));
       return n;
     };
-    const uiBtn = (cls, txt, attrs, fn, stop, ch) => {
-      if (coexist?.btn) return coexist.btn(doc, cls, txt, attrs, fn, stop, ch);
-      const n = uiEl('button', cls, txt, attrs, ch);
-      if (!attrs || attrs.type === undefined) n.type = 'button';
+    const uiBtn = (cls, txt, attrs, fn, stop, ch) => coexist?.btn ? coexist.btn(doc, cls, txt, attrs, fn, stop, ch) : (() => {
+      const n = uiEl('button', cls, txt, { type: 'button', ...attrs }, ch);
       if (typeof fn === 'function') n.addEventListener?.('click', (e) => { if (stop) { e?.preventDefault?.(); e?.stopPropagation?.(); } return fn(e); });
       return n;
-    };
+    })();
     const storage =
       options.storage ||
       (typeof coexist?.getSafeStorage === 'function'
         ? coexist.getSafeStorage(null, win)
         : (() => { try { return win?.localStorage || null; } catch { return null; } })()) ||
       null;
-    const ctxSrc = options.contextSource || resolveDep('__agSgContextSource', './context-source.js');
+    const rawCtx = options.contextSource || resolveDep('__agSgContextSource', './context-source.js');
+    const ctxSrc = {
+      resolveActivePaneScope: (d) => d,
+      conversationOwner: (_d, _w, s) => ({ cid: '', view: null, scope: s || doc }),
+      sameConversation: () => false,
+      findComposerEditor: () => null,
+      ownsNode: () => false,
+      findMainComposerBox: () => null,
+      readComposerDraft: () => '',
+      ...rawCtx,
+    };
     const i18n = options.i18n || resolveDep('__agSgI18n', './i18n.js');
     const styles = options.styles || resolveDep('__agSgStyles', './styles.js');
 
@@ -470,6 +472,7 @@
     let novRefreshInFlight = false;
     let activePaneEl = null;
     let lastCompositionEndAt = 0;
+    let pendingOverwriteConfirm = null;
 
     let triggerBtn = null;
     let backdropEl = null;
@@ -485,7 +488,9 @@
     const checkEditable = (el) => (typeof coexist?.isEditableEl === 'function' ? coexist.isEditableEl(el) : isEditableTarget(el));
 
     const getLang = () =>
-      typeof options.getLang === 'function' ? i18n.normalizeLang(options.getLang()) : i18n.detectLang(doc, win);
+      typeof options.getLang === 'function'
+        ? (i18n?.normalizeLang ? i18n.normalizeLang(options.getLang()) : String(options.getLang() || 'en'))
+        : (i18n?.detectLang ? i18n.detectLang(doc, win) : 'en');
     const isZh = () => {
       const l = getLang();
       return l === 'zh-CN' || l === 'zh-TW' || l === 'yue';
@@ -495,9 +500,17 @@
       return sag?.[key] ?? fallback;
     };
     const getScope = () => (ctxSrc?.resolveActivePaneScope ? ctxSrc.resolveActivePaneScope(doc, activePaneEl) : doc);
-    const safeAppend = (parent, node) => coexist.safeAppendChild(parent, node);
-    const safeInsert = (parent, node, ref) => coexist.safeInsertBefore(parent, node, ref);
-    const safeRemove = (node) => coexist.safeRemoveNode(node);
+    const safeAppend = (p, n) => (coexist?.safeAppendChild ? coexist.safeAppendChild(p, n) : Boolean(p && n && (p.appendChild(n), 1)));
+    const safeInsert = (p, n, r) => (coexist?.safeInsertBefore ? coexist.safeInsertBefore(p, n, r) : Boolean(p && n && (p.insertBefore(n, r?.parentNode === p ? r : null), 1)));
+    const safeRemove = (n) => (coexist?.safeRemoveNode ? coexist.safeRemoveNode(n) : Boolean(n && (n.remove ? n.remove() : n.parentNode?.removeChild?.(n), 1)));
+    const writeComposerSafe = (ed, delta, replace) => {
+      if (coexist?.writeComposerTextSafely) return coexist.writeComposerTextSafely(doc, win, ed, delta, { replace });
+      if (!ed) return false;
+      const val = String(delta || '');
+      if (/^(TEXTAREA|INPUT)$/.test(ed.tagName)) ed.value = replace ? val : `${ed.value || ''}${val}`;
+      else ed.textContent = replace ? val : `${ed.textContent || ''}${val}`;
+      return true;
+    };
 
     function loadSnippets() {
       if (!storage || typeof storage.getItem !== 'function') return [];
@@ -571,24 +584,91 @@
       });
     }
 
+    const makeRebindToastAction = (onRebound) => ({
+      actionLabel: t('plRebindSession', 'Switch to this chat'),
+      actionTestId: 'ag-sag-pl-rebind-btn',
+      onAction: () => {
+        modalOwner = ctxSrc.conversationOwner(doc, win, getScope());
+        pendingOverwriteConfirm = null;
+        if (typeof onRebound === 'function') onRebound();
+        else if (modalOpen) renderModal();
+      },
+    });
+
     function insertIntoComposer(text, opts = {}) {
       const payload = String(text ?? '');
       if (!payload) return { ok: false, reason: 'empty' };
       const requested = (typeof opts === 'string' ? opts : opts.mode) || 'append';
       const owner = ctxSrc.conversationOwner(doc, win, getScope());
       if (opts.owner && !ctxSrc.sameConversation(opts.owner, owner)) {
-        showCtxToast(t('interactionChanged'));
+        showCtxToast(t('interactionChanged'), makeRebindToastAction(opts.onRebound));
         return { ok: false, reason: 'session-changed' };
       }
       const ed = ctxSrc.findComposerEditor(doc, owner.scope);
       if (!ed || !ctxSrc.ownsNode(owner.scope, ed)) return { ok: false, reason: 'no-editor' };
       const raw = String(/^(TEXTAREA|INPUT)$/.test(ed.tagName) ? ed.value : ed.textContent || '');
-      const mode = raw.trim() && requested !== 'replace' ? 'append' : 'replace';
+      const hasDraft = Boolean(raw.trim() && !BARE_SLASH_CMD_RE.test(raw.trim()));
+      const mode = hasDraft && requested !== 'replace' ? 'append' : requested === 'replace' ? 'replace' : raw.trim() ? 'append' : 'replace';
+      if (mode === 'replace' && hasDraft && !opts.forceOverwrite) {
+        const cid = owner.cid || '';
+        const now = Date.now();
+        if (
+          !pendingOverwriteConfirm ||
+          pendingOverwriteConfirm.cid !== cid ||
+          pendingOverwriteConfirm.payload !== payload ||
+          pendingOverwriteConfirm.draft !== raw ||
+          pendingOverwriteConfirm.ed !== ed ||
+          now - pendingOverwriteConfirm.ts > 5000
+        ) {
+          pendingOverwriteConfirm = { cid, payload, draft: raw, ed, ts: now };
+          showCtxToast(t('plDraftProtectPrompt', 'Input has text. Click again to replace.'));
+          return { ok: false, reason: 'draft-confirm-needed' };
+        }
+      }
+      pendingOverwriteConfirm = null;
       const delta = mode === 'append' ? '\n\n' + payload : payload;
-      if (!coexist.writeComposerTextSafely(doc, win, ed, delta, { replace: mode === 'replace' })) {
+      if (!writeComposerSafe(ed, delta, mode === 'replace')) {
         return { ok: false, reason: 'insert-failed' };
       }
       return { ok: true, mode, length: (mode === 'append' ? raw.length : 0) + delta.length };
+    }
+
+    function enqueueSelectedItem(item) {
+      if (!item) return { ok: false, reason: 'empty' };
+      const vars = extractVariables(item.body);
+      if (vars.length > 0 && activeVarItem?.id !== item.id) {
+        activeVarItem = item;
+        varValues = {};
+        for (const v of vars) {
+          const prefill = selectionContext && SELECTION_PREFILL_VAR_RE.test(v.name) ? selectionContext : '';
+          varValues[v.name] = prefill || v.defaultValue || '';
+        }
+        renderModal();
+        return { ok: false, reason: 'needs-variables' };
+      }
+      const rendered = vars.length > 0 ? renderTemplate(item.body, varValues) : item.body;
+      const owner = ctxSrc.conversationOwner(doc, win, getScope());
+      if (modalOwner && !ctxSrc.sameConversation(modalOwner, owner)) {
+        showCtxToast(t('interactionChanged'), makeRebindToastAction());
+        return { ok: false, reason: 'session-changed' };
+      }
+      const res = typeof options.onEnqueue === 'function'
+        ? options.onEnqueue({ item, text: rendered, owner: modalOwner || owner })
+        : { ok: false, reason: 'disabled' };
+      if (res?.ok) {
+        showCtxToast(t('plEnqueuedOk', 'Added to queue'));
+        close();
+      } else {
+        const msgMap = {
+          'too-long': t('plEnqueueTooLong', 'Over 4,000 chars; trim first.'),
+          'spec-write-lock': t('plEnqueueLocked', 'Paused by spec lock.'),
+          'queue-full': t('plEnqueueFull', 'Queue full (20 max).'),
+          'session-changed': t('interactionChanged'),
+        };
+        const reason = res?.reason || 'disabled';
+        showCtxToast(msgMap[reason] || t('plEnqueueFailed', 'Cannot queue now.'), reason === 'session-changed' ? makeRebindToastAction() : null);
+      }
+      return res;
     }
 
     function applySelectedItem(item) {
@@ -902,6 +982,9 @@
       }
 
       syncPreview();
+      const queueBtn = uiBtn('ag-sag-chip', t('plEnqueueBtn', '+ Queue'), {
+        'data-testid': 'ag-sag-pl-var-enqueue',
+      }, () => { enqueueSelectedItem(item); });
       const confirmBtn = uiBtn('ag-sag-chip', t('plInsertBtn', 'Insert into Composer'), {
         'aria-pressed': 'true',
         'data-testid': 'ag-sag-pl-var-insert',
@@ -913,8 +996,10 @@
             'data-testid': 'ag-sag-pl-insert-mode',
           }, () => {
             insertMode = insertMode === 'append' ? 'replace' : 'append';
+            pendingOverwriteConfirm = null;
             renderModal();
           }),
+          queueBtn,
           confirmBtn,
         ])
       );
@@ -1130,6 +1215,26 @@
       if (items.length === 0) {
         searchInputEl?.removeAttribute?.('aria-activedescendant');
         listHost.appendChild(uiEl('div', 'ag-sag-badge-note', t('plEmptyText', 'No matching prompts found'), { 'data-testid': 'ag-sag-pl-empty' }));
+        const emptyActs = [];
+        if (queryText || activeFilter !== 'all') {
+          emptyActs.push(
+            uiBtn('ag-sag-chip', t('plEmptyResetBtn', 'Clear filters'), { 'data-testid': 'ag-sag-pl-reset-filter' }, () => {
+              queryText = '';
+              activeFilter = 'all';
+              selectedIndex = 0;
+              renderModal();
+              try { searchInputEl?.focus?.(); } catch {}
+            })
+          );
+        }
+        emptyActs.push(
+          uiBtn('ag-sag-chip', t('plNewBtn', '+ New'), { 'data-testid': 'ag-sag-pl-empty-new' }, () => {
+            editorMode = true;
+            editingSnippetId = null;
+            renderModal();
+          })
+        );
+        listHost.appendChild(uiEl('div', 'ag-sag-ext-grid', '', null, emptyActs));
         return;
       }
       if (selectedIndex >= items.length) selectedIndex = items.length - 1;
@@ -1157,27 +1262,34 @@
           uiEl('div', 'ag-sag-pl-item-desc', item.description || item.body.slice(0, 100)),
         ]);
 
-        const acts = item.source === 'user'
-          ? uiEl('div', 'ag-sag-pl-item-acts', '', null, [
-              uiBtn('ag-sag-chip', t('plEditBtn', 'Edit'), {
-                'data-ag-sag-pl-edit': item.id,
-                'aria-label': `${t('plEditBtn', 'Edit')} ${item.title}`,
-              }, () => {
-                editorMode = true;
-                editingSnippetId = item.id;
-                renderModal();
-              }, 1),
-              uiBtn('ag-sag-chip', t('plDeleteBtn', 'Delete'), {
-                'data-risk': 'high',
-                'data-ag-sag-pl-del': item.id,
-                'aria-label': `${t('plDeleteBtn', 'Delete')} ${item.title}`,
-              }, () => {
-                if (!deleteSnippet(item.id)) {
-                  showCtxToast(t('plPersistErr', 'Failed to save locally (storage unavailable or full)'));
-                }
-              }, 1),
-            ])
-          : null;
+        const rowActs = [
+          uiBtn('ag-sag-chip', t('plEnqueueBtn', '+ Queue'), {
+            'data-ag-sag-pl-enqueue': item.id,
+            'aria-label': `${t('plEnqueueBtn', '+ Queue')} ${item.title}`,
+          }, () => { enqueueSelectedItem(item); }, 1),
+        ];
+        if (item.source === 'user') {
+          rowActs.push(
+            uiBtn('ag-sag-chip', t('plEditBtn', 'Edit'), {
+              'data-ag-sag-pl-edit': item.id,
+              'aria-label': `${t('plEditBtn', 'Edit')} ${item.title}`,
+            }, () => {
+              editorMode = true;
+              editingSnippetId = item.id;
+              renderModal();
+            }, 1),
+            uiBtn('ag-sag-chip', t('plDeleteBtn', 'Delete'), {
+              'data-risk': 'high',
+              'data-ag-sag-pl-del': item.id,
+              'aria-label': `${t('plDeleteBtn', 'Delete')} ${item.title}`,
+            }, () => {
+              if (!deleteSnippet(item.id)) {
+                showCtxToast(t('plPersistErr', 'Failed to save locally (storage unavailable or full)'));
+              }
+            }, 1)
+          );
+        }
+        const acts = uiEl('div', 'ag-sag-pl-item-acts', '', null, rowActs);
 
         const row = uiEl('div', 'ag-sag-pl-item', '', {
           role: 'presentation',
@@ -1213,24 +1325,36 @@
       ctxToastEl = null;
     }
 
-    function showCtxToast(msg) {
+    function showCtxToast(msg, actionOpts = null) {
       if (destroyed || !doc?.body || !msg) return;
       ensureStyle();
       removeCtxToast();
-      const el = coexist?.markOwnedNoTranslate
+      const box = coexist?.markOwnedNoTranslate
         ? coexist.markOwnedNoTranslate(doc.createElement('div'))
         : doc.createElement('div');
-      el.className = 'ag-sag-ctx-toast';
-      el.setAttribute('data-testid', 'ag-sag-ctx-toast');
-      el.setAttribute('role', 'status');
-      el.setAttribute('aria-live', 'polite');
-      el.textContent = String(msg);
-      safeAppend(doc.body, el);
-      ctxToastEl = el;
+      box.className = 'ag-sag-ctx-toast';
+      box.setAttribute('data-testid', 'ag-sag-ctx-toast');
+      box.setAttribute('role', 'status');
+      box.setAttribute('aria-live', 'polite');
+      const span = doc.createElement('span');
+      span.textContent = String(msg);
+      box.appendChild(span);
+      if (actionOpts && actionOpts.actionLabel && typeof actionOpts.onAction === 'function') {
+        box.setAttribute('data-has-action', '1');
+        const actBtn = uiBtn('ag-sag-chip', actionOpts.actionLabel, {
+          'data-testid': actionOpts.actionTestId || 'ag-sag-ctx-toast-act',
+        }, () => {
+          removeCtxToast();
+          try { actionOpts.onAction(); } catch {}
+        }, 1);
+        box.appendChild(actBtn);
+      }
+      safeAppend(doc.body, box);
+      ctxToastEl = box;
       ctxToastTimer = setTimeout(() => {
         ctxToastTimer = null;
-        if (ctxToastEl === el) removeCtxToast();
-      }, 2400);
+        if (ctxToastEl === box) removeCtxToast();
+      }, actionOpts?.onAction ? 4500 : 2400);
       ctxToastTimer?.unref?.();
     }
 
@@ -1498,6 +1622,7 @@
       activeVarItem = null;
       editorMode = false;
       editingSnippetId = null;
+      pendingOverwriteConfirm = null;
       insertMode = 'append';
       selectedIndex = 0;
       removeSelectionPill();
@@ -1522,9 +1647,11 @@
       activeVarItem = null;
       editorMode = false;
       editingSnippetId = null;
+      pendingOverwriteConfirm = null;
       selectionContext = '';
       if (shouldRestore) {
-        try { focusTarget.focus?.(); } catch {}
+        if (typeof coexist?.restoreFocusSafely === 'function') coexist.restoreFocusSafely(doc, focusTarget);
+        else { try { focusTarget.focus?.(); } catch {} }
       }
       if (backdropEl) backdropEl.hidden = true;
       returnFocus = null;
@@ -1599,15 +1726,19 @@
       }
 
       if (key === 'Tab') {
-        const focusables = getFocusableInModal();
-        if (focusables.length > 0) {
-          const curIdx = focusables.indexOf(doc.activeElement);
-          const nextIdx = ev?.shiftKey
-            ? (curIdx <= 0 ? focusables.length - 1 : curIdx - 1)
-            : (curIdx < 0 || curIdx >= focusables.length - 1 ? 0 : curIdx + 1);
-          ev.preventDefault?.();
-          ev.stopPropagation?.();
-          try { focusables[nextIdx]?.focus?.(); } catch {}
+        if (typeof coexist?.trapDialogTab === 'function') {
+          coexist.trapDialogTab(doc, modalEl, ev);
+        } else {
+          const focusables = getFocusableInModal();
+          if (focusables.length > 0) {
+            const curIdx = focusables.indexOf(doc.activeElement);
+            const nextIdx = ev?.shiftKey
+              ? (curIdx <= 0 ? focusables.length - 1 : curIdx - 1)
+              : (curIdx < 0 || curIdx >= focusables.length - 1 ? 0 : curIdx + 1);
+            ev.preventDefault?.();
+            ev.stopPropagation?.();
+            try { focusables[nextIdx]?.focus?.(); } catch {}
+          }
         }
         return;
       }

@@ -293,15 +293,121 @@ export function registerWorkbenchScenarios(ctx) {
     return results.novDisconnected;
   }
 
+  async function runPromptQueueOutlineScenario() {
+    const btn320 = doc.querySelector?.('[data-pane-w="320"]');
+    if (btn320) btn320.click();
+    renderConversation?.('11111111-2222-4333-8444-555555555555');
+    const cur = guard.getConfig();
+    guard.updateConfig({
+      modules: { ...cur.modules, promptLibrary: true, promptQueue: true, readingNav: true },
+    });
+    guard.readingNav?.sync?.();
+    await guard.evaluateNow?.();
+
+    guard.promptLibrary?.open?.();
+    await sleep(30);
+    const slashTab = doc.querySelector?.('[data-ag-sag-pl-tab="slash"]');
+    if (slashTab) {
+      slashTab.click();
+      await sleep(20);
+    }
+    const enqueueBtn = doc.querySelector?.('[data-ag-sag-pl-enqueue]');
+    const beforeQueueCount = (guard.promptQueue?.getItems?.() || []).length;
+    if (enqueueBtn) enqueueBtn.click();
+    await sleep(30);
+    const afterItems = guard.promptQueue?.getItems?.() || [];
+    const enqueuedFromPl = afterItems.length > beforeQueueCount;
+    const addedItem = enqueuedFromPl ? afterItems[afterItems.length - 1] : null;
+
+    // Cross-session switch inside open Prompt Library modal -> re-open in A, switch to C, click enqueue -> toast rebind button
+    guard.promptLibrary?.open?.();
+    await sleep(30);
+    renderConversation?.('cccccccc-3333-4333-8333-333333333333');
+    await sleep(20);
+    const enqueueAgain = doc.querySelector?.('[data-ag-sag-pl-enqueue]');
+    if (enqueueAgain) enqueueAgain.click();
+    await sleep(30);
+    const rebindBtn = doc.querySelector?.('[data-testid="ag-sag-pl-rebind-btn"]');
+    const hasRebindBtn = Boolean(rebindBtn);
+    if (rebindBtn) rebindBtn.click();
+    await sleep(20);
+    guard.promptLibrary?.close?.();
+    if (addedItem?.id) guard.promptQueue?.remove?.(addedItem.id);
+    renderConversation?.('11111111-2222-4333-8444-555555555555');
+    guard.readingNav?.sync?.();
+    await sleep(30);
+
+    // ReadingNav outline at narrow/desktop viewports + empty state reset
+    guard.readingNav?.openOutlineSearch?.();
+    await sleep(30);
+    const mainRect = simMainPane?.getBoundingClientRect?.() || { width: 320 };
+    const outlineEl = doc.querySelector?.('.ag-sag-rnav-outline');
+    const outlineRect = outlineEl?.getBoundingClientRect?.() || { left: 0, right: 0, width: 0 };
+    const closeBtnEl = outlineEl?.querySelector?.('[data-testid="ag-sag-rnav-outline-close"]');
+    const inputEl = outlineEl?.querySelector?.('[data-testid="ag-sag-rnav-outline-input"]');
+    const headBtns = Array.from(outlineEl?.querySelectorAll?.('.ag-sag-rnav-outline-head button') || []);
+    const viewportWidthPx = Number(win?.innerWidth) > 0 ? Math.round(Number(win.innerWidth)) : (Math.round(mainRect.width) || 320);
+    const checkChildBounds = (child) => {
+      const r = child?.getBoundingClientRect?.();
+      if (!r || !(r.width > 0)) return false;
+      return (
+        r.left >= outlineRect.left - 1 &&
+        r.right <= outlineRect.right + 1 &&
+        r.left >= 0 &&
+        r.right <= viewportWidthPx
+      );
+    };
+    const outlineMaxWidthOk = Boolean(
+      outlineEl &&
+      outlineRect.width > 0 &&
+      outlineRect.width <= 320 &&
+      outlineRect.left >= 0 &&
+      outlineRect.right <= viewportWidthPx &&
+      closeBtnEl &&
+      inputEl &&
+      headBtns.length > 0 &&
+      checkChildBounds(closeBtnEl) &&
+      checkChildBounds(inputEl) &&
+      headBtns.every(checkChildBounds)
+    );
+    const searchInput = inputEl;
+    let outlineEmptyResetOk = false;
+    if (searchInput) {
+      searchInput.value = '__no_such_turn_999__';
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+      await sleep(20);
+      const resetBtn = outlineEl.querySelector?.('[data-testid="ag-sag-rnav-outline-clear"]');
+      if (resetBtn) {
+        resetBtn.click();
+        await sleep(20);
+        outlineEmptyResetOk = searchInput.value === '';
+      }
+    }
+    results.plQueueOutline = {
+      paneWidthPx: Math.round(mainRect.width),
+      viewportWidthPx,
+      mainPaneOverflow: simMainPane ? simMainPane.scrollWidth > simMainPane.clientWidth + 2 : false,
+      enqueuedFromPl,
+      hasRebindBtn,
+      outlineMaxWidthOk,
+      outlineEmptyResetOk,
+    };
+    refreshModuleHuds?.();
+    appendLog('[SCENARIO 5 · 320px PL->QUEUE & OUTLINE] ' + JSON.stringify(results.plQueueOutline));
+    return results.plQueueOutline;
+  }
+
   doc.getElementById?.('btn-scenario-i18n-9')?.addEventListener?.('click', runI18n9Scenario);
   doc.getElementById?.('btn-scenario-narrow-code-thought')?.addEventListener?.('click', runNarrowCodeThoughtScenario);
   doc.getElementById?.('btn-scenario-prism-hot')?.addEventListener?.('click', runPrismHotScenario);
   doc.getElementById?.('btn-scenario-nov-fault')?.addEventListener?.('click', runNovFaultScenario);
+  doc.getElementById?.('btn-scenario-pl-queue-outline')?.addEventListener?.('click', runPromptQueueOutlineScenario);
 
   return {
     runI18n9Scenario,
     runNarrowCodeThoughtScenario,
     runPrismHotScenario,
     runNovFaultScenario,
+    runPromptQueueOutlineScenario,
   };
 }

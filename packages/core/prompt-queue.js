@@ -280,8 +280,15 @@
       return [];
     }
   }
-  function getUiStrings(lang) {
-    return resolveDep('__agSgI18n', './i18n.js').getQueueStrings(lang);
+  function getUiStrings(lang, i18nMod) {
+    const i = i18nMod || resolveDep('__agSgI18n', './i18n.js');
+    return i?.getQueueStrings?.(lang) || {
+      addTrigger: '+ Queue', title: 'Prompt queue', pause: 'Pause', resume: 'Resume', clear: 'Clear', collapse: 'Hide',
+      add: 'Add', placeholder: 'Type a prompt and press Enter', moveUp: 'Up', moveDown: 'Down', moveTop: 'Top',
+      edit: 'Edit', save: 'Save', cancel: 'Cancel', remove: 'Remove', statusPaused: 'Paused', statusStreaming: 'Waiting for the reply',
+      statusDraft: 'Draft in the composer', statusApproval: 'Waiting for approval', statusSpecLock: 'Waiting for the workspace lock',
+      statusNativeQueue: 'Waiting for the app’s queue', statusSubmitUnconfirmed: 'Waiting for send confirmation', statusReady: 'Sends when idle',
+    };
   }
 
   function createPromptQueueController(options = {}) {
@@ -293,39 +300,69 @@
       const n = doc.createElement(tag || 'div');
       if (cls) n.className = cls;
       if (txt != null && txt !== '') n.textContent = String(txt);
-      for (const k in attrs) {
-        const v = attrs[k];
-        if (v == null || v === false) continue;
-        if (k === 'disabled' || k === 'hidden') n[k] = true;
-        else if (k === 'title' || k === 'value' || k === 'type' || k === 'placeholder') n[k] = String(v);
-        n.setAttribute?.(k, v === true ? '' : String(v));
-      }
-      if (Array.isArray(ch)) for (let i = 0; i < ch.length; i += 1) if (ch[i]) n.appendChild(ch[i]);
+      if (attrs) for (const k in attrs) { const v = attrs[k]; if (v != null && v !== false) { if (k === 'disabled' || k === 'hidden') n[k] = true; else n.setAttribute?.(k, v === true ? '' : String(v)); } }
+      if (Array.isArray(ch)) ch.forEach((c) => c && n.appendChild(c));
       return n;
     };
-    const uiBtn = (cls, txt, attrs, fn, stop, ch) => {
-      if (coexist?.btn) return coexist.btn(doc, cls, txt, attrs, fn, stop, ch);
-      const n = uiEl('button', cls, txt, attrs, ch);
-      if (!attrs || attrs.type === undefined) n.type = 'button';
+    const uiBtn = (cls, txt, attrs, fn, stop, ch) => coexist?.btn ? coexist.btn(doc, cls, txt, attrs, fn, stop, ch) : (() => {
+      const n = uiEl('button', cls, txt, { type: 'button', ...attrs }, ch);
       if (typeof fn === 'function') n.addEventListener?.('click', (e) => { if (stop) { e?.preventDefault?.(); e?.stopPropagation?.(); } return fn(e); });
       return n;
-    };
+    })();
     const storage =
       typeof coexist?.getSafeStorage === 'function'
         ? coexist.getSafeStorage(options, win)
         : options.storage !== undefined
           ? options.storage
           : (() => { try { return win?.localStorage || null; } catch { return null; } })();
-    const ctxSrc = options.contextSource || resolveDep('__agSgContextSource', './context-source.js');
+    const rawCtx = options.contextSource || resolveDep('__agSgContextSource', './context-source.js');
+    const ctxSrc = {
+      resolveActivePaneScope: (d) => d,
+      findMainComposerBox: () => null,
+      ownsNode: (s, n) => Boolean(n && (!s || s === doc || s.contains?.(n))),
+      readComposerDraft: () => '',
+      conversationOwner: (_d, _w, s) => {
+        const sc = s || doc;
+        const cv =
+          sc?.getAttribute?.('data-testid') === 'conversation-view'
+            ? sc
+            : sc?.querySelector?.('[data-testid="conversation-view"]') || null;
+        return { cid: detectCascadeId(), view: cv, scope: sc };
+      },
+      sameConversation: (a, b) => Boolean(a && b && a.scope === b.scope && a.view === b.view && a.cid === b.cid),
+      userTurns: (owner) =>
+        new Set(owner?.view?.querySelectorAll?.('[data-testid="user-message-bubble"]') || []),
+      hasSentTurn: (owner, prevTurns, expectedText, extractFn) => {
+        if (!owner?.view) return false;
+        const normalize = (value) => String(value || '').replace(/\s+/g, ' ').trim();
+        const expected = normalize(expectedText);
+        if (!expected) return false;
+        const prevSet = prevTurns instanceof Set ? prevTurns : new Set(prevTurns || []);
+        const getText = typeof extractFn === 'function' ? extractFn : (node) => node?.textContent;
+        const curTurns = owner.view.querySelectorAll?.('[data-testid="user-message-bubble"]') || [];
+        for (const turn of curTurns) {
+          if (prevSet.has(turn)) continue;
+          if (normalize(getText(turn)) === expected) return true;
+        }
+        return false;
+      },
+      isSidebarOrAuxiliaryNode: () => false,
+      ...rawCtx,
+    };
     const exporter = options.exporter || resolveDep('__agSgPrecompactExport', './precompact-export.js');
+    const extractTurnText =
+      typeof exporter?.extractNodeTextWithoutOwned === 'function'
+        ? exporter.extractNodeTextWithoutOwned
+        : (node) => String(node?.textContent || '');
+    const i18n = options.i18n || resolveDep('__agSgI18n', './i18n.js');
     const nowFn = typeof options.now === 'function' ? options.now : () => Date.now();
     const dispatchDelayMs = Math.max(0, Number(options.dispatchDelayMs ?? 1200));
     const observeThrottleMs = Math.max(0, Number(options.observeThrottleMs ?? (dispatchDelayMs === 0 ? 40 : 150)));
     const autoObserve = options.autoObserve !== undefined ? Boolean(options.autoObserve) : true;
     const SEND_NOW_TEXT_RE = /^\s*(?:send\s+now|立即发送|立即傳送|今すぐ送信|지금\s*보내기|enviar\s+ahora|envoyer\s+maintenant|jetzt\s+senden|отправить\s+сейчас|enviar\s+agora)\s*$/i;
     const isOwnedNode = (el) => Boolean(coexist?.isOwnedNode?.(el, 'ag-sag-queue-bar'));
-    const safeInsert = (parent, node, ref) => coexist.safeInsertBefore(parent, node, ref);
-    const safeRemove = (node) => coexist.safeRemoveNode(node);
+    const safeInsert = (p, n, r) => (coexist?.safeInsertBefore ? coexist.safeInsertBefore(p, n, r) : Boolean(p && n && (p.insertBefore(n, r?.parentNode === p ? r : null), 1)));
+    const safeRemove = (n) => (coexist?.safeRemoveNode ? coexist.safeRemoveNode(n) : Boolean(n && (n.remove ? n.remove() : n.parentNode?.removeChild?.(n), 1)));
     const isSidebarAux = (el) => Boolean(ctxSrc?.isSidebarOrAuxiliaryNode?.(el));
     const isSendNowBtn = (el) => {
       if (!el) return false;
@@ -595,7 +632,7 @@
       const scope = getScope();
       if (editingItemId && items.some((it) => it.id === editingItemId)) return { ready: false, reason: 'editing' };
       if (pendingSends.has(currentCid)) return { ready: false, reason: 'submit-unconfirmed' };
-      if (coexist.isComposing?.(findComposerEditor(scope))) return { ready: false, reason: 'composer-occupied' };
+      if (coexist?.isComposing?.(findComposerEditor(scope))) return { ready: false, reason: 'composer-occupied' };
       if (checkStreaming(scope)) {
         return { ready: false, reason: 'streaming' };
       }
@@ -604,6 +641,9 @@
       }
       if (checkBlockingApproval(scope)) {
         return { ready: false, reason: 'blocking-approval' };
+      }
+      if (typeof options.isComposerProtected === 'function' && options.isComposerProtected({ scope, cid: currentCid })) {
+        return { ready: false, reason: 'composer-occupied' };
       }
       if (typeof options.isSpecWriteLocked === 'function' && options.isSpecWriteLocked()) {
         return { ready: false, reason: 'spec-write-lock' };
@@ -862,7 +902,7 @@
       const bar = ensureBar();
       if (!bar) return;
 
-      const s = getUiStrings(detectLang());
+      const s = getUiStrings(detectLang(), i18n);
       const expanded = items.length > 0 || panelOpen;
 
       bar.hidden = false;
@@ -1106,7 +1146,7 @@
       if (!pending) return null;
       const owner = ctxSrc.conversationOwner(doc, win, getScope());
       if (!ctxSrc.sameConversation(pending.owner, owner) ||
-          !ctxSrc.hasSentTurn(owner, pending.turns, pending.item.text, exporter.extractNodeTextWithoutOwned)) return null;
+          !ctxSrc.hasSentTurn(owner, pending.turns, pending.item.text, extractTurnText)) return null;
       pendingSends.delete(currentCid);
       if (!items.some(({ id }) => id === pending.id)) return null;
       return finishDispatch(pending.item, pending.method);
@@ -1158,6 +1198,11 @@
       }
 
       const owner = ctxSrc.conversationOwner(doc, win, check.scope);
+      if (!owner?.view) {
+        lastSkipReason = 'no-conversation-view';
+        renderBar();
+        return { dispatched: false, reason: 'no-conversation-view' };
+      }
       if (owner.cid !== currentCid || detectCascadeId() !== currentCid) {
         return { dispatched: false, reason: 'session-changed' };
       }
@@ -1209,6 +1254,41 @@
         scheduleDispatch();
       }
       return { id: item.id, text: item.text, createdAt: item.createdAt };
+    }
+
+    function enqueueFromTemplate(text, opts = {}) {
+      if (destroyed) return { ok: false, reason: 'destroyed' };
+      if (!enabled) return { ok: false, reason: 'disabled' };
+      const raw = typeof text === 'string' ? text.trim() : '';
+      if (!raw) return { ok: false, reason: 'empty' };
+      if (raw.length > MAX_ITEM_CHARS) {
+        return { ok: false, reason: 'too-long', length: raw.length, max: MAX_ITEM_CHARS };
+      }
+      const liveCid = detectCascadeId();
+      if (opts && opts.expectedCid && liveCid !== opts.expectedCid) {
+        refreshCascade(false);
+        return { ok: false, reason: 'session-changed', currentCid: liveCid };
+      }
+      if (typeof options.isSpecWriteLocked === 'function' && options.isSpecWriteLocked()) {
+        return { ok: false, reason: 'spec-write-lock' };
+      }
+      refreshCascade(false);
+      if (!currentCid) return { ok: false, reason: 'no-session' };
+      if (items.length >= MAX_QUEUE_ITEMS) {
+        return { ok: false, reason: 'queue-full', max: MAX_QUEUE_ITEMS };
+      }
+      const item = {
+        id: `q-${nowFn()}-${++seq}`,
+        text: raw,
+        source: typeof opts?.source === 'string' ? opts.source.slice(0, 24) : 'template',
+        createdAt: nowFn(),
+      };
+      items.push(item);
+      saveQueue(storage, currentCid, items);
+      renderBar();
+      emitQueueChange();
+      if (!paused) scheduleDispatch();
+      return { ok: true, item: { id: item.id, text: item.text, source: item.source, createdAt: item.createdAt } };
     }
 
     function remove(id) {
@@ -1545,6 +1625,7 @@
 
     return {
       enqueue,
+      enqueueFromTemplate,
       editItem,
       remove,
       move,

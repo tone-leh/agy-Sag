@@ -2,6 +2,7 @@
  * Constant packing, i18n/CSS/frozen-structure compression, UMD shell stripping,
  * and shared string-literal hoisting for agy-Sag CDP inject bundles.
  */
+import crypto from 'node:crypto';
 import vm from 'node:vm';
 import {
   canStartPrivateIdentAt,
@@ -15,7 +16,9 @@ import {
   readUnicodeIdentEscape,
 } from './js-lexer.mjs';
 import {
+  buildDeflateDecoderSource,
   buildLzDecoderSource,
+  compressWithDeflateAscii,
   compressWithLzAscii,
   deepEqualAcrossRealms,
   evalJsExprInSandbox,
@@ -27,6 +30,69 @@ import {
   minifyStaticCss,
   sqEsc,
 } from './lz-ascii.mjs';
+import { minifyFactoryLocals } from './minify-locals.mjs';
+
+function encodeInflatePreservingLiterals(text, infFn, protectLiterals) {
+  const parts = [];
+  let cursor = 0;
+  while (cursor < text.length) {
+    let hitIdx = -1;
+    let hitLit = '';
+    for (const lit of protectLiterals) {
+      if (!lit) continue;
+      const idx = text.indexOf(lit, cursor);
+      if (idx !== -1 && (hitIdx === -1 || idx < hitIdx)) {
+        hitIdx = idx;
+        hitLit = lit;
+      }
+    }
+    if (hitIdx === -1) {
+      const tail = text.slice(cursor);
+      const inf = tail.length > 64 ? compressWithDeflateAscii(tail) : null;
+      parts.push(inf ? `${infFn}(${sqEsc(inf.encoded)})` : sqEsc(tail));
+      break;
+    }
+    if (hitIdx > cursor) {
+      const chunk = text.slice(cursor, hitIdx);
+      const inf = chunk.length > 64 ? compressWithDeflateAscii(chunk) : null;
+      parts.push(inf ? `${infFn}(${sqEsc(inf.encoded)})` : sqEsc(chunk));
+    }
+    parts.push(sqEsc(hitLit));
+    cursor = hitIdx + hitLit.length;
+  }
+  const expr = parts.length === 1 ? parts[0] : `(${parts.join('+')})`;
+  return { expr, prelude: buildDeflateDecoderSource(infFn) };
+}
+
+function encodePackedStringExpr(text, { lzFn = '', infFn = '', protectLiterals = [] } = {}) {
+  const candidates = [];
+  if (lzFn) {
+    const lz = compressWithLzAscii(text, { protectLiterals });
+    if (lz) {
+      const expr = `${lzFn}(${sqEsc(lz.esc)},${sqEsc(lz.encoded)})`;
+      if (protectLiterals.every((lit) => !text.includes(lit) || expr.includes(lit))) {
+        candidates.push({ expr, prelude: buildLzDecoderSource(lzFn) });
+      }
+    }
+  }
+  if (infFn) {
+    const needed = protectLiterals.filter((lit) => lit && text.includes(lit));
+    if (needed.length === 0) {
+      const inf = compressWithDeflateAscii(text);
+      if (inf) {
+        candidates.push({ expr: `${infFn}(${sqEsc(inf.encoded)})`, prelude: buildDeflateDecoderSource(infFn) });
+      }
+    } else {
+      const seg = encodeInflatePreservingLiterals(text, infFn, needed);
+      if (needed.every((lit) => seg.expr.includes(lit))) {
+        candidates.push(seg);
+      }
+    }
+  }
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => Buffer.byteLength(a.expr, 'utf8') - Buffer.byteLength(b.expr, 'utf8'));
+  return candidates[0];
+}
 
 const FREE_SYMBOL_RANGES = [
   [0x00a1, 0x00ff], // 2-byte UTF-8 (Latin-1 Supplement, 95 slots)
@@ -243,7 +309,7 @@ function findDelimitedConstRange(code, constName, openCh, closeCh) {
   return valEnd < 0 ? null : { start, valStart, valEnd };
 }
 
-export function packStringArrayConst(code, constName, { allow2D = true, lzFn = '', tryTranspose = false } = {}) {
+export function packStringArrayConst(code, constName, { allow2D = true, lzFn = '', infFn = '', tryTranspose = false } = {}) {
   const range = findDelimitedConstRange(code, constName, '[', ']');
   if (!range) return code;
   const { valStart: arrStart, valEnd: arrEnd } = range;
@@ -274,7 +340,6 @@ export function packStringArrayConst(code, constName, { allow2D = true, lzFn = '
 
   let bestReplacement = null;
   let bestBytes = Buffer.byteLength(code.slice(arrStart, arrEnd), 'utf8');
-  const prelude = lzFn ? buildLzDecoderSource(lzFn) : '';
 
   // Candidate 1: original BPE over row-major flat table
   const candidates = collectPatternCandidates(
@@ -300,13 +365,13 @@ export function packStringArrayConst(code, constName, { allow2D = true, lzFn = '
     }
   } catch {}
 
-  // Candidate 2: LZ-ASCII over row-major & optional column-transposed layout (clusters same-language terms together)
-  if (lzFn) {
-    const lzRow = compressWithLzAscii(flat);
-    if (lzRow) {
-      const expr = `${lzFn}(${sqEsc(lzRow.esc)},${sqEsc(lzRow.encoded)}).split(${sqEsc(rowSep)}).map(r=>r.split(${sqEsc(colSep)}))`;
+  // Candidate 2: LZ-ASCII or Sync-Inflate over row-major & optional column-transposed layout (clusters same-language terms together)
+  if (lzFn || infFn) {
+    const rowPack = encodePackedStringExpr(flat, { lzFn, infFn });
+    if (rowPack) {
+      const expr = `${rowPack.expr}.split(${sqEsc(rowSep)}).map(r=>r.split(${sqEsc(colSep)}))`;
       try {
-        if (deepEqualAcrossRealms(evalJsExprInSandbox(expr, prelude), parsed)) {
+        if (deepEqualAcrossRealms(evalJsExprInSandbox(expr, rowPack.prelude), parsed)) {
           const b = Buffer.byteLength(expr, 'utf8');
           if (b < bestBytes) { bestBytes = b; bestReplacement = expr; }
         }
@@ -320,11 +385,11 @@ export function packStringArrayConst(code, constName, { allow2D = true, lzFn = '
         transCols.push(parsed.map((r) => r[c]).join(colSep));
       }
       const transFlat = transCols.join(rowSep);
-      const lzCol = compressWithLzAscii(transFlat);
-      if (lzCol) {
-        const expr = `(()=>{const _c=${lzFn}(${sqEsc(lzCol.esc)},${sqEsc(lzCol.encoded)}).split(${sqEsc(rowSep)}).map(s=>s.split(${sqEsc(colSep)})),_r=[];for(let i=0;i<_c[0].length;i++){const row=[];for(let j=0;j<_c.length;j++)row.push(_c[j][i]);_r.push(row);}return _r;})()`;
+      const colPack = encodePackedStringExpr(transFlat, { lzFn, infFn });
+      if (colPack) {
+        const expr = `(()=>{const _c=${colPack.expr}.split(${sqEsc(rowSep)}).map(s=>s.split(${sqEsc(colSep)})),_r=[];for(let i=0;i<_c[0].length;i++){const row=[];for(let j=0;j<_c.length;j++)row.push(_c[j][i]);_r.push(row);}return _r;})()`;
         try {
-          if (deepEqualAcrossRealms(evalJsExprInSandbox(expr, prelude), parsed)) {
+          if (deepEqualAcrossRealms(evalJsExprInSandbox(expr, colPack.prelude), parsed)) {
             const b = Buffer.byteLength(expr, 'utf8');
             if (b < bestBytes) { bestBytes = b; bestReplacement = expr; }
           }
@@ -337,9 +402,9 @@ export function packStringArrayConst(code, constName, { allow2D = true, lzFn = '
   return code.slice(0, arrStart) + bestReplacement + code.slice(arrEnd);
 }
 
-export function packHostI18nExactRows(code, { lzFn = '' } = {}) {
-  let out = packStringArrayConst(code, 'EXACT_ROWS', { lzFn, tryTranspose: true });
-  out = packStringArrayConst(out, 'PATTERN_ROWS', { lzFn, tryTranspose: true });
+export function packHostI18nExactRows(code, { lzFn = '', infFn = '' } = {}) {
+  let out = packStringArrayConst(code, 'EXACT_ROWS', { lzFn, infFn, tryTranspose: true });
+  out = packStringArrayConst(out, 'PATTERN_ROWS', { lzFn, infFn, tryTranspose: true });
   return out;
 }
 
@@ -380,7 +445,7 @@ export function packStaticJsonConst(code, constName, obj, bpePasses = 5) {
   return code.slice(0, objStart) + replacement + code.slice(objEnd);
 }
 
-export function packStaticCssConstInCode(code, constName, { useDict = false, runtimeCss = null, lzFn = '', protectLiterals = [] } = {}) {
+export function packStaticCssConstInCode(code, constName, { useDict = false, runtimeCss = null, lzFn = '', infFn = '', protectLiterals = [] } = {}) {
   const range = findTemplateConstRange(code, constName);
   if (!range) return code;
   let origCss = runtimeCss;
@@ -427,20 +492,15 @@ export function packStaticCssConstInCode(code, constName, { useDict = false, run
     }
   }
 
-  if (lzFn) {
-    const lzCss = compressWithLzAscii(min, { protectLiterals });
-    if (lzCss) {
-      const lzExpr = `${lzFn}(${sqEsc(lzCss.esc)},${sqEsc(lzCss.encoded)})`;
-      const litsOk = protectLiterals.every((lit) => !min.includes(lit) || lzExpr.includes(lit));
-      if (litsOk && Buffer.byteLength(lzExpr, 'utf8') < Buffer.byteLength(replacement, 'utf8')) {
-        const decPrelude = buildLzDecoderSource(lzFn);
-        try {
-          if (evalJsExprInSandbox(lzExpr, decPrelude) === min) {
-            replacement = lzExpr;
-            bestPrelude = decPrelude;
-          }
-        } catch {}
-      }
+  if (lzFn || infFn) {
+    const packedCss = encodePackedStringExpr(min, { lzFn, infFn, protectLiterals });
+    if (packedCss && Buffer.byteLength(packedCss.expr, 'utf8') < Buffer.byteLength(replacement, 'utf8')) {
+      try {
+        if (evalJsExprInSandbox(packedCss.expr, packedCss.prelude) === min) {
+          replacement = packedCss.expr;
+          bestPrelude = packedCss.prelude;
+        }
+      } catch {}
     }
   }
 
@@ -502,8 +562,8 @@ function findFrozenConstRange(code, constName) {
   return exprEnd < 0 ? null : { name: constName, start, exprStart, exprEnd };
 }
 
-export function packFrozenGroupConst(code, constNames, runtimeMap = {}, { lzFn = '', deepFreeze = true, dropDeadConsts = [] } = {}) {
-  if (!lzFn || !Array.isArray(constNames) || constNames.length < 2) return code;
+export function packFrozenGroupConst(code, constNames, runtimeMap = {}, { lzFn = '', infFn = '', deepFreeze = true, dropDeadConsts = [], constPrelude = '' } = {}) {
+  if ((!lzFn && !infFn) || !Array.isArray(constNames) || constNames.length < 2) return code;
   const ranges = [];
   const data = {};
   const freezeSpecs = {};
@@ -513,7 +573,7 @@ export function packFrozenGroupConst(code, constNames, runtimeMap = {}, { lzFn =
     let val = runtimeMap?.[name];
     if (val === undefined || val === null) {
       try {
-        val = evalJsExprInSandbox(code.slice(r.exprStart, r.exprEnd));
+        val = evalJsExprInSandbox(code.slice(r.exprStart, r.exprEnd), constPrelude);
       } catch {
         continue;
       }
@@ -530,8 +590,8 @@ export function packFrozenGroupConst(code, constNames, runtimeMap = {}, { lzFn =
   }
   if (ranges.length < 2) return code;
   const rawJson = JSON.stringify(data);
-  const lz = compressWithLzAscii(rawJson);
-  if (!lz) return code;
+  const packedJson = encodePackedStringExpr(rawJson, { lzFn, infFn });
+  if (!packedJson) return code;
 
   const deepNames = ranges.map((r) => r.name).filter((n) => freezeSpecs[n]?.mode === 'deep');
   const arr2Names = ranges.map((r) => r.name).filter((n) => freezeSpecs[n]?.mode === 'array2');
@@ -540,7 +600,7 @@ export function packFrozenGroupConst(code, constNames, runtimeMap = {}, { lzFn =
     .map((r) => [r.name, freezeSpecs[r.name]])
     .filter(([, spec]) => spec?.mode === 'paths' && spec.paths.length > 0);
 
-  const steps = [`const d=JSON.parse(${lzFn}(${sqEsc(lz.esc)},${sqEsc(lz.encoded)}));`];
+  const steps = [`const d=JSON.parse(${packedJson.expr});`];
   if (deepNames.length > 0) {
     steps.push(
       deepNames.length === ranges.length
@@ -589,11 +649,11 @@ export function packFrozenGroupConst(code, constNames, runtimeMap = {}, { lzFn =
   if (Buffer.byteLength(out, 'utf8') >= Buffer.byteLength(code, 'utf8')) return code;
   try {
     const origMod = evalUmdModuleInSandbox(code);
-    const probeRes = evalUmdModuleInSandbox(out, buildLzDecoderSource(lzFn), { probePrototype: true });
+    const probeRes = evalUmdModuleInSandbox(out, packedJson.prelude, { probePrototype: true });
     if (!probeRes?.protoClean) return code;
     const nextMod = probeRes.exports;
     // Also check exact init expression values + freeze parity for unexported constants
-    const fgCheck = evalJsExprInSandbox(`(()=>{${initExpr}return _sagFg;})()`, buildLzDecoderSource(lzFn));
+    const fgCheck = evalJsExprInSandbox(`(()=>{${initExpr}return _sagFg;})()`, packedJson.prelude);
     for (const r of ranges) {
       if (!deepEqualAcrossRealms(fgCheck?.[r.name], data[r.name])) return code;
       if (!freezeParityEqual(fgCheck?.[r.name], data[r.name])) return code;
@@ -738,7 +798,7 @@ export function packFrozenObjectConst(code, constName, runtimeObj = null) {
   return code.slice(0, exprStart) + replacement + code.slice(exprEnd);
 }
 
-export function packI18nCopies(code, module, { lzFn = '' } = {}) {
+export function packI18nCopies(code, module, { lzFn = '', infFn = '' } = {}) {
   const names = ['PACKS', 'SAG_UI_PACKS', 'STATUS_COPY', 'SETTINGS_COPY', 'SETTINGS_ACTIONS', 'INTERACTION_COPY', 'QUEUE_COPY', 'RNAV_COPY', 'PL_UI_COPY', 'PACKS_EXTRA']
     .filter((name) => module[name] && typeof module[name] === 'object');
   const data = Object.fromEntries(names.map((name) => [name, module[name]]));
@@ -771,20 +831,31 @@ export function packI18nCopies(code, module, { lzFn = '' } = {}) {
     if (deepEqualAcrossRealms(restored, data)) shared = decoded;
   }
 
-  if (lzFn) {
-    const lzPrelude = buildLzDecoderSource(lzFn);
+  if (lzFn || infFn) {
     const sepCandidates = ['\u001e', '\u001f', '~', '^', '`', '|', '¦', '§', '¤', '¬'];
     const allCells = rows.map((r) => r.join('')).join('');
     const freeSeps = sepCandidates.filter((ch) => !allCells.includes(ch));
     if (freeSeps.length >= 2) {
       const [colSep, rowSep] = freeSeps;
-      const flat = rows.map((r) => r.join(colSep)).join(rowSep);
-      const lzRows = compressWithLzAscii(flat);
-      if (lzRows) {
-        const lzDecoded = `const _sagCopy=(()=>{const _r=${lzFn}(${sqEsc(lzRows.esc)},${sqEsc(lzRows.encoded)}).split(${sqEsc(rowSep)}).map(s=>s.split(${sqEsc(colSep)})),p={};let k,c;for(const [id,...v] of _r){if(${JSON.stringify(names)}.includes(id)){c=p[id]={};k=v;}else c[id]=k.length?Object.fromEntries(k.map((x,i)=>[x,v[i]])):v[0];}return p;})();`;
+      const dupMark = freeSeps[2] || '';
+      const dedupedRows = dupMark
+        ? rows.map((r) => {
+            if (r[0] !== 'yue') return r;
+            const zhtw = data.PACKS?.['zh-TW'];
+            const packKeys = data.PACKS ? Object.keys(data.PACKS['zh-TW'] || {}) : [];
+            if (!zhtw || r.length - 1 !== packKeys.length) return r;
+            return ['yue', ...r.slice(1).map((cell, idx) => (cell === zhtw[packKeys[idx]] ? dupMark : cell))];
+          })
+        : rows;
+      const flat = dedupedRows.map((r) => r.join(colSep)).join(rowSep);
+      const packedRows = encodePackedStringExpr(flat, { lzFn, infFn });
+      if (packedRows) {
+        const lzDecoded = dupMark
+          ? `const _sagCopy=(()=>{const _r=${packedRows.expr}.split(${sqEsc(rowSep)}).map(s=>s.split(${sqEsc(colSep)})),p={};let k,c;for(const [id,...v] of _r){if(${JSON.stringify(names)}.includes(id)){c=p[id]={};k=v;}else{const ref=id==='yue'&&c===p.PACKS?p.PACKS['zh-TW']:null;c[id]=k.length?Object.fromEntries(k.map((x,i)=>[x,ref&&v[i]===${sqEsc(dupMark)}?ref[x]:v[i]])):v[0];}}return p;})();`
+          : `const _sagCopy=(()=>{const _r=${packedRows.expr}.split(${sqEsc(rowSep)}).map(s=>s.split(${sqEsc(colSep)})),p={};let k,c;for(const [id,...v] of _r){if(${JSON.stringify(names)}.includes(id)){c=p[id]={};k=v;}else c[id]=k.length?Object.fromEntries(k.map((x,i)=>[x,v[i]])):v[0];}return p;})();`;
         if (Buffer.byteLength(lzDecoded) < Buffer.byteLength(shared)) {
           try {
-            const restored = evalUmdModuleInSandbox(lzDecoded + 'module.exports=_sagCopy;', lzPrelude);
+            const restored = evalUmdModuleInSandbox(lzDecoded + 'module.exports=_sagCopy;', packedRows.prelude);
             if (deepEqualAcrossRealms(restored, data)) shared = lzDecoded;
           } catch {}
         }
@@ -797,8 +868,22 @@ export function packI18nCopies(code, module, { lzFn = '' } = {}) {
   return Buffer.byteLength(packed) < Buffer.byteLength(separate) ? packed : separate;
 }
 
+const COMPACT_PART_CACHE = new Map();
+const MAX_COMPACT_PART_CACHE = 128;
+
 export function compactCorePart(part, opts = {}) {
   const lzFn = opts?.lzFn || '';
+  const infFn = opts?.infFn || '';
+  const rawCode = String(part?.code ?? '');
+  const cacheKey = `${part?.file || ''}\0${lzFn}\0${infFn}\0${crypto.createHash('sha256').update(rawCode, 'utf16le').digest('hex')}`;
+  if (COMPACT_PART_CACHE.has(cacheKey)) {
+    const entry = COMPACT_PART_CACHE.get(cacheKey);
+    if (entry && entry.rawCode === rawCode) {
+      COMPACT_PART_CACHE.delete(cacheKey);
+      COMPACT_PART_CACHE.set(cacheKey, entry);
+      return entry.code;
+    }
+  }
   let code = compactCoreSource(part.code);
   if (part.file === 'styles.js') {
     let runtimeCss = null;
@@ -810,18 +895,19 @@ export function compactCorePart(part, opts = {}) {
       useDict: true,
       runtimeCss,
       lzFn,
+      infFn,
       protectLiterals: ['calc(100% + 10px)'],
     });
   } else if (part.file === 'prompt-queue.js') {
-    code = packStaticCssConstInCode(code, 'QUEUE_CSS', { useDict: true, lzFn });
+    code = packStaticCssConstInCode(code, 'QUEUE_CSS', { useDict: true, lzFn, infFn });
   } else if (part.file === 'status-pill.js') {
-    code = packStaticCssConstInCode(code, 'PRISM_SHADOW_CSS', { useDict: true, lzFn });
+    code = packStaticCssConstInCode(code, 'PRISM_SHADOW_CSS', { useDict: true, lzFn, infFn });
   } else if (part.file === 'prompt-library.js') {
     const grouped = packFrozenGroupConst(
       code,
       ['BUILTIN_SLASH_ITEMS', 'NOV_PLAYBOOK_ITEMS', 'BUILTIN_TEMPLATES'],
       null,
-      { lzFn, deepFreeze: true }
+      { lzFn, infFn, deepFreeze: true }
     );
     if (grouped !== code) {
       code = grouped;
@@ -837,7 +923,7 @@ export function compactCorePart(part, opts = {}) {
       code,
       ['NOV_MODULE_CATEGORIES', 'NOV_MODULES_META', 'NOV_PRESETS_META'],
       novMod,
-      { lzFn, deepFreeze: true }
+      { lzFn, infFn, deepFreeze: true }
     );
     if (grouped !== code) {
       code = grouped;
@@ -847,8 +933,30 @@ export function compactCorePart(part, opts = {}) {
       code = packFrozenObjectConst(code, 'NOV_MODULE_CATEGORIES');
     }
   } else if (part.file === 'coexist.js') {
-    const coNames = ['MODULE_CATALOG', 'MODULE_GROUPS', 'MODULE_META', 'DEFAULT_CONFIG', 'PRESETS'];
-    const grouped = packFrozenGroupConst(code, coNames, null, { lzFn, deepFreeze: true });
+    const coNames = [
+      'ALLOWED_HOST_LOCALES',
+      'ALLOWED_CONFLICT_POLICIES',
+      'ALLOWED_AUTO_ACCEPT_POLICIES',
+      'ALLOWED_THEME_PRESETS',
+      'ALLOWED_THEME_DENSITIES',
+      'ALLOWED_THEME_ACCENTS',
+      'ALLOWED_THEME_CORNERS',
+      'ALLOWED_THEME_SURFACES',
+      'ALLOWED_THEME_CODE_FONTS',
+      'ALLOWED_THEME_CHAT_FONTS',
+      'ALLOWED_THEME_AMBIENT_GLOWS',
+      'ALLOWED_RADAR_AUDIO_MODES',
+      'ALLOWED_THOUGHT_ENGINES',
+      'ALLOWED_THOUGHT_TRIGGERS',
+      'ALLOWED_THOUGHT_VIEWS',
+      'ALLOWED_THOUGHT_STYLES',
+      'MODULE_CATALOG',
+      'MODULE_GROUPS',
+      'MODULE_META',
+      'DEFAULT_CONFIG',
+      'PRESETS',
+    ];
+    const grouped = packFrozenGroupConst(code, coNames, null, { lzFn, infFn, deepFreeze: true });
     if (grouped !== code) {
       code = grouped;
     } else {
@@ -875,6 +983,7 @@ export function compactCorePart(part, opts = {}) {
     ];
     const grouped = packFrozenGroupConst(code, tsNames, tsMod, {
       lzFn,
+      infFn,
       deepFreeze: true,
       dropDeadConsts: ['SKIN_SPECS', 'LOOK_ROWS'],
     });
@@ -888,26 +997,41 @@ export function compactCorePart(part, opts = {}) {
       code,
       ['ATTR_WHITELIST', 'CHAT_PROSE_SELECTORS', 'HARD_SKIP_SELECTORS', 'HARD_SKIP_CLASSES'],
       null,
-      { lzFn, deepFreeze: true }
+      { lzFn, infFn, deepFreeze: true }
     );
   } else if (part.file === 'prism-bridge.js') {
     code = packFrozenGroupConst(
       code,
       ['THRESHOLD_PRESETS', 'STALL_PRESETS', 'SUBTAB_IDS', 'LEGACY_TAB_MAP', 'SETTINGS_INDEX'],
       null,
-      { lzFn, deepFreeze: false }
+      { lzFn, infFn, deepFreeze: false }
     );
   } else if (part.file === 'safe-auto-accept.js') {
     code = packFrozenObjectConst(code, 'POLICY_PRESETS');
   } else if (part.file === 'host-i18n-packs.js') {
-    code = packHostI18nExactRows(code, { lzFn });
-    code = packFrozenGroupConst(code, ['META', 'KEEP_UNTRANSLATED_EXACT'], null, { lzFn, deepFreeze: true });
+    code = packHostI18nExactRows(code, { lzFn, infFn });
+    code = packFrozenGroupConst(code, ['LOCALES', 'META', 'KEEP_UNTRANSLATED_EXACT'], null, {
+      lzFn,
+      infFn,
+      deepFreeze: true,
+      constPrelude: 'const SCHEMA_VERSION=2;',
+    });
   } else if (part.file === 'i18n.js') {
     try {
       const i18nMod = evalUmdModuleInSandbox(part.code);
-      code = packI18nCopies(code, i18nMod, { lzFn });
+      code = packI18nCopies(code, i18nMod, { lzFn, infFn });
     } catch {}
   }
+  if (lzFn || infFn) {
+    const prelude = [lzFn ? buildLzDecoderSource(lzFn) : '', infFn ? buildDeflateDecoderSource(infFn) : '']
+      .filter(Boolean)
+      .join('\n');
+    code = minifyFactoryLocals(code, { prelude, validate: true });
+  }
+  if (COMPACT_PART_CACHE.size >= MAX_COMPACT_PART_CACHE) {
+    COMPACT_PART_CACHE.delete(COMPACT_PART_CACHE.keys().next().value);
+  }
+  COMPACT_PART_CACHE.set(cacheKey, { rawCode, code });
   return code;
 }
 
@@ -976,7 +1100,7 @@ function decodeSafeJsStringLiteral(rawToken) {
       return null;
     }
   }
-  if (out.length < 9 || out.length > 180) return null;
+  if (out.length < 6 || out.length > 800) return null;
   if (out === 'use strict' || out === 'use asm' || out.includes('\u0000')) return null;
   for (let i = 0; i < out.length; i += 1) {
     const code = out.charCodeAt(i);
@@ -995,7 +1119,7 @@ const HOIST_ALLOW_PREV_SIG = new Set(['=', '(', '[', ',', '?', ':', '!', '&', '|
 const HOIST_ALLOW_PREV_IDENT = new Set(['return', 'throw', 'typeof', 'void', 'yield', 'await']);
 const HOIST_ALLOW_NEXT_SIG = new Set([',', ')', ']', ';', '}', '+', '=', '!', '&', '|', '?', '<', '>', '.', '\n']);
 
-export function hoistSharedStringLiterals(body, { lzFn = '' } = {}) {
+export function hoistSharedStringLiterals(body, { lzFn = '', infFn = '' } = {}) {
   if (typeof body !== 'string' || body.length < 1024) return { body, poolStmt: '' };
 
   let mode = 'code';
@@ -1236,13 +1360,15 @@ export function hoistSharedStringLiterals(body, { lzFn = '' } = {}) {
     g.rawBytesSum += occ.rawLen;
   }
 
+  const costScale = infFn ? 0.42 : 1;
   const ranked = [...groups.values()]
     .map((g) => {
-      const itemCost = Buffer.byteLength(JSON.stringify(g.val), 'utf8') + 1;
+      const rawItemCost = Buffer.byteLength(JSON.stringify(g.val), 'utf8') + 1;
+      const itemCost = Math.ceil(rawItemCost * costScale);
       const estNet = g.rawBytesSum - g.occs.length * 6 - itemCost;
       return { ...g, itemCost, estNet };
     })
-    .filter((g) => g.occs.length >= 2 && g.estNet > 4)
+    .filter((g) => g.occs.length >= 2 && g.estNet > 2)
     .sort((a, b) => b.estNet - a.estNet || b.occs.length - a.occs.length);
 
   if (ranked.length === 0) return { body, poolStmt: '' };
@@ -1255,7 +1381,7 @@ export function hoistSharedStringLiterals(body, { lzFn = '' } = {}) {
       const refLen = poolVar.length + 2 + String(idx).length;
       const extraSpaces = g.occs.filter(needsSpaceBefore).length;
       const realNet = g.rawBytesSum - g.occs.length * refLen - extraSpaces - g.itemCost;
-      return realNet > 2;
+      return realNet > 0;
     });
   }
   if (selected.length === 0) return { body, poolStmt: '' };
@@ -1263,12 +1389,14 @@ export function hoistSharedStringLiterals(body, { lzFn = '' } = {}) {
   const poolValues = selected.map((g) => g.val);
   const poolJson = JSON.stringify(poolValues);
   let poolStmt = `const ${poolVar}=${poolJson};`;
-  if (lzFn && poolJson.length >= 120) {
-    const lz = compressWithLzAscii(poolJson);
-    if (lz) {
-      const lzStmt = `const ${poolVar}=JSON.parse(${lzFn}(${sqEsc(lz.esc)},${sqEsc(lz.encoded)}));`;
-      if (Buffer.byteLength(lzStmt, 'utf8') < Buffer.byteLength(poolStmt, 'utf8')) {
-        poolStmt = lzStmt;
+  let poolPrelude = '';
+  if ((lzFn || infFn) && poolJson.length >= 120) {
+    const packedPool = encodePackedStringExpr(poolJson, { lzFn, infFn });
+    if (packedPool) {
+      const candidateStmt = `const ${poolVar}=JSON.parse(${packedPool.expr});`;
+      if (Buffer.byteLength(candidateStmt, 'utf8') < Buffer.byteLength(poolStmt, 'utf8')) {
+        poolStmt = candidateStmt;
+        poolPrelude = packedPool.prelude;
       }
     }
   }
@@ -1297,7 +1425,7 @@ export function hoistSharedStringLiterals(body, { lzFn = '' } = {}) {
   const hoistedBody = chunks.join('');
 
   try {
-    const checkSrc = `${lzFn && poolStmt.includes(`${lzFn}(`) ? buildLzDecoderSource(lzFn) + '\n' : ''}${poolStmt}\n${hoistedBody}`;
+    const checkSrc = `${poolPrelude ? poolPrelude + '\n' : ''}${poolStmt}\n${hoistedBody}`;
     new vm.Script(checkSrc);
   } catch {
     return { body, poolStmt: '' };

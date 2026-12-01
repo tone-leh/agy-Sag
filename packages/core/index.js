@@ -9,7 +9,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : typeof window !== 'undefined' ? window : this, function (globalRoot) {
   'use strict';
 
-  const VERSION = '1.8.0';
+  const VERSION = '1.9.0';
 
   function resolveDep(globalKey, relPath) {
     if (globalRoot && globalRoot[globalKey]) return globalRoot[globalKey];
@@ -624,6 +624,7 @@
           dispatchDelayMs: options.promptQueueDispatchDelayMs,
           getLang: options.getLang,
           isStreaming: () => Boolean(compactGuard.getDebugState()?.lastSnapshot?.streaming),
+          isComposerProtected: () => Boolean(compactGuard?.getDebugState?.()?.visible || draftGuard?.getDebugState?.()?.barVisible),
           isSpecWriteLocked: () => {
             const feed = novSynergy?.getFeed?.();
             return Boolean(feed?.spec?.writeLockActive);
@@ -820,6 +821,13 @@
           initialNovTemplates: options.initialNovTemplates,
           requestNovTemplates,
           isNovConnected: () => Boolean(novSynergy?.isConnected?.()),
+          onEnqueue: ({ item, text, owner }) => {
+            const res = promptQueue?.enqueueFromTemplate
+              ? promptQueue.enqueueFromTemplate(text, { expectedCid: owner?.cid || '', source: item?.source || 'library' })
+              : { ok: false, reason: 'disabled' };
+            if (res?.ok) syncStatusPill();
+            return res;
+          },
           onChange: () => {
             prismBridge?.sync?.();
           },

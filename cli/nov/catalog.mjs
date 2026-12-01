@@ -49,8 +49,8 @@ export const NOV_MODULE_CATEGORIES = Object.freeze({
   }),
   connectivity: Object.freeze({
     id: 'connectivity',
-    label: 'Opt-In Remote',
-    description: 'Strictly OFF by default: local mobile PWA and IM webhook alerts / approvals.',
+    label: 'Mobile & IM Alerts',
+    description: 'Off by default: local mobile page and IM notifications or approvals.',
   }),
 });
 
@@ -267,9 +267,9 @@ export const ALLOWED_NOV_LOCALES = Object.freeze([
 export const ALLOWED_COMMAND_ACTIONS = new Set(['get_state', 'set_module', 'apply_preset', 'set_locale']);
 export const ALLOWED_ACTION_KEYS = Object.freeze({
   get_state: new Set(['action']),
-  set_module: new Set(['action', 'moduleId', 'enabled']),
-  apply_preset: new Set(['action', 'preset']),
-  set_locale: new Set(['action', 'locale']),
+  set_module: new Set(['action', 'moduleId', 'enabled', 'expectedUpdatedAt']),
+  apply_preset: new Set(['action', 'preset', 'expectedUpdatedAt']),
+  set_locale: new Set(['action', 'locale', 'expectedUpdatedAt']),
 });
 
 export const BRIDGE_TYPE_TO_ACTION = Object.freeze(
@@ -304,9 +304,12 @@ export function createDefaultNovConfig() {
   };
 }
 
-export function normalizeNovConfig(raw) {
+export function normalizeNovConfig(raw, opts = {}) {
+  const preserveMissingUpdatedAt = Boolean(opts && opts.preserveMissingUpdatedAt);
   const base = createDefaultNovConfig();
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return preserveMissingUpdatedAt ? { ...base, updatedAt: '' } : base;
+  }
 
   const rawModules =
     raw.modules && typeof raw.modules === 'object' && !Array.isArray(raw.modules) ? raw.modules : {};
@@ -327,7 +330,8 @@ export function normalizeNovConfig(raw) {
       : enabledTabs[0] || 'review';
 
   const locale = ALLOWED_NOV_LOCALES.includes(raw.locale) ? raw.locale : 'auto';
-  const updatedAt = typeof raw.updatedAt === 'string' && raw.updatedAt.trim() ? raw.updatedAt : base.updatedAt;
+  const hasExplicitUpdatedAt = typeof raw.updatedAt === 'string' && raw.updatedAt.trim().length > 0;
+  const updatedAt = hasExplicitUpdatedAt ? raw.updatedAt.trim() : preserveMissingUpdatedAt ? '' : base.updatedAt;
   const startupView = raw.startupView === 'hub' || raw.startupView === 'last' ? raw.startupView : undefined;
 
   return {

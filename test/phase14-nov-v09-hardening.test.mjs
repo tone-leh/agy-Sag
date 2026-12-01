@@ -343,6 +343,8 @@ test('Phase 14 final-audit hardening: EEXIST safe cleanup, strict WS port & app:
 
   // (c) PromptQueue retains item if button only mutates draft without clearing or entering streaming
   const { doc, mk } = createMiniDom();
+  const conv = mk('div');
+  conv.setAttribute('data-testid', 'conversation-view');
   const box = mk('div');
   box.setAttribute('data-testid', 'agent-input-box');
   const ta = mk('textarea');
@@ -353,6 +355,7 @@ test('Phase 14 final-audit hardening: EEXIST safe cleanup, strict WS port & app:
   });
   box.appendChild(ta);
   box.appendChild(mutBtn);
+  doc.body.appendChild(conv);
   doc.body.appendChild(box);
   const pq = pqMod.createPromptQueueController({
     win: { document: doc, localStorage: { getItem: () => null, setItem() {}, removeItem() {} }, Event },
