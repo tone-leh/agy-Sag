@@ -1458,6 +1458,7 @@ test('v1.8.0 P1-2: WatchDaemon passes explicitDataDir telemetry, tracks path shi
     let openaiStepCalls = 0;
     const tightOpenaiSvc = new translatorImpl.TranslatorService({
       homeDir: tmp,
+      env: {},
       cachePath: false,
       timeoutMs: 45,
       maxConcurrent: 1,
@@ -1479,6 +1480,7 @@ test('v1.8.0 P1-2: WatchDaemon passes explicitDataDir telemetry, tracks path shi
     let budgetCalls = 0;
     const budgetSvc = new translatorImpl.TranslatorService({
       homeDir: tmp,
+      env: {},
       cachePath: false,
       timeoutMs: 60,
       maxConcurrent: 3,
@@ -1531,6 +1533,7 @@ test('v1.8.0 P1-2: WatchDaemon passes explicitDataDir telemetry, tracks path shi
     ]) {
       const tabEsc500Svc = new translatorImpl.TranslatorService({
         homeDir: tmp,
+        env: {},
         cachePath: false,
         timeoutMs: 300,
         fetchFn: async () => ({
@@ -1788,19 +1791,23 @@ test('v1.8.0 P1-2: WatchDaemon passes explicitDataDir telemetry, tracks path shi
         new Response(JSON.stringify({ error: 'Bearer SYN_AUTH_SECRET', detail: 'KEEP_DETAIL' }), { status: 500 }),
     });
     try {
-      const r19Daemon = new watchImpl.SagWatchDaemon({ enableHostBridge: true, translatorService: r19BearerSvc });
-      const r19BridgeRes = await r19Daemon._handleHostBridgePayload(
-        JSON.stringify({
-          reqId: 'r19-bearer-detail',
-          type: 'sag:translate_text',
-          payload: { text: 'hello', targetLang: 'zh-CN', engine: 'ollama' },
-        })
-      );
-      assert.equal(r19BridgeRes.ok, false);
-      assert.equal(r19BridgeRes.error.includes('SYN_AUTH_SECRET'), false);
-      const parsedR19Err = JSON.parse(String(r19BridgeRes.error).replace(/^HTTP 500:\s*/, ''));
-      assert.equal(parsedR19Err.detail, 'KEEP_DETAIL');
-      assert.equal(parsedR19Err.error, 'Bearer [REDACTED]');
+      const r19Daemon = new watchImpl.SagWatchDaemon({ enableHostBridge: true, discoverPort: () => null, novBridgeOpts: {}, translatorService: r19BearerSvc });
+      try {
+        const r19BridgeRes = await r19Daemon._handleHostBridgePayload(
+          JSON.stringify({
+            reqId: 'r19-bearer-detail',
+            type: 'sag:translate_text',
+            payload: { text: 'hello', targetLang: 'zh-CN', engine: 'ollama' },
+          })
+        );
+        assert.equal(r19BridgeRes.ok, false);
+        assert.equal(r19BridgeRes.error.includes('SYN_AUTH_SECRET'), false);
+        const parsedR19Err = JSON.parse(String(r19BridgeRes.error).replace(/^HTTP 500:\s*/, ''));
+        assert.equal(parsedR19Err.detail, 'KEEP_DETAIL');
+        assert.equal(parsedR19Err.error, 'Bearer [REDACTED]');
+      } finally {
+        r19Daemon.stop();
+      }
     } finally {
       r19BearerSvc.close();
     }
@@ -1873,8 +1880,10 @@ test('v1.8.0 P1-2: WatchDaemon passes explicitDataDir telemetry, tracks path shi
         );
       },
     });
+    r20StreamSvc.saveProfile({ id: 'p-r20-oai', name: 'R20', engine: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'test-r20-key' });
+    r20StreamSvc.setActiveProfile('p-r20-oai');
+    const r20Daemon = new watchImpl.SagWatchDaemon({ enableHostBridge: true, discoverPort: () => null, novBridgeOpts: {}, translatorService: r20StreamSvc });
     try {
-      const r20Daemon = new watchImpl.SagWatchDaemon({ enableHostBridge: true, translatorService: r20StreamSvc });
       r20Daemon.bridgeSessions.set('s-r20', { push: () => {} });
       const r20Res = await r20Daemon._handleHostBridgePayload(
         JSON.stringify({
@@ -2062,6 +2071,7 @@ test('v1.8.0 P1-2: WatchDaemon passes explicitDataDir telemetry, tracks path shi
         assert.equal(checkFn(JSON.parse(r23Preview)), true, `r23 ${r23Label} check failed: ${r23Preview}`);
       }
     } finally {
+      r20Daemon.stop();
       r20StreamSvc.close();
     }
 
@@ -2069,6 +2079,7 @@ test('v1.8.0 P1-2: WatchDaemon passes explicitDataDir telemetry, tracks path shi
     let gemRetryCalls = 0;
     const gemRetrySvc = new translatorImpl.TranslatorService({
       homeDir: tmp,
+      env: {},
       cachePath: false,
       timeoutMs: 80,
       maxConcurrent: 1,
@@ -2096,6 +2107,7 @@ test('v1.8.0 P1-2: WatchDaemon passes explicitDataDir telemetry, tracks path shi
     let gemMsgBodyCalls = 0;
     const gemMsgSvc = new translatorImpl.TranslatorService({
       homeDir: tmp,
+      env: {},
       cachePath: false,
       timeoutMs: 300,
       fetchFn: async () => {
@@ -2122,6 +2134,7 @@ test('v1.8.0 P1-2: WatchDaemon passes explicitDataDir telemetry, tracks path shi
     let gemBudgetCalls = 0;
     const gemBudgetSvc = new translatorImpl.TranslatorService({
       homeDir: tmp,
+      env: {},
       cachePath: false,
       timeoutMs: 50,
       maxConcurrent: 1,
@@ -2142,6 +2155,7 @@ test('v1.8.0 P1-2: WatchDaemon passes explicitDataDir telemetry, tracks path shi
     let gemCloseCalls = 0;
     const gemCloseSvc = new translatorImpl.TranslatorService({
       homeDir: tmp,
+      env: {},
       cachePath: false,
       timeoutMs: 500,
       fetchFn: async () => {
@@ -2161,6 +2175,7 @@ test('v1.8.0 P1-2: WatchDaemon passes explicitDataDir telemetry, tracks path shi
     let lateBodyCancelled = 0;
     const lateCancelSvc = new translatorImpl.TranslatorService({
       homeDir: tmp,
+      env: {},
       cachePath: false,
       timeoutMs: 25,
       fetchFn: () =>
@@ -2196,6 +2211,7 @@ test('v1.8.0 P1-2: WatchDaemon passes explicitDataDir telemetry, tracks path shi
     try {
       const syncRejectSvc = new translatorImpl.TranslatorService({
         homeDir: tmp,
+        env: {},
         cachePath: false,
         timeoutMs: 200,
         fetchFn: () => {
@@ -2398,6 +2414,7 @@ test('v1.8.0 P1-2: WatchDaemon passes explicitDataDir telemetry, tracks path shi
 
     const trSvc = new translatorImpl.TranslatorService({
       homeDir: tmp,
+      env: {},
       cachePath: false,
       timeoutMs: 40,
       maxConcurrent: 1,
@@ -2428,6 +2445,7 @@ test('v1.8.0 P1-2: WatchDaemon passes explicitDataDir telemetry, tracks path shi
 
     const http500Svc = new translatorImpl.TranslatorService({
       homeDir: tmp,
+      env: {},
       cachePath: false,
       timeoutMs: 500,
       fetchFn: async () => ({
@@ -2456,6 +2474,7 @@ test('v1.8.0 P1-2: WatchDaemon passes explicitDataDir telemetry, tracks path shi
     let callSeq400 = 0;
     const http400HangSvc = new translatorImpl.TranslatorService({
       homeDir: tmp,
+      env: {},
       cachePath: false,
       timeoutMs: 80,
       maxConcurrent: 1,
@@ -2500,6 +2519,7 @@ test('v1.8.0 P1-2: WatchDaemon passes explicitDataDir telemetry, tracks path shi
     // Round-7: nested JSON secret inside upstream HTTP 500 body also redacted through TranslatorService
     const nested500Svc = new translatorImpl.TranslatorService({
       homeDir: tmp,
+      env: {},
       cachePath: false,
       timeoutMs: 500,
       fetchFn: async () => ({
