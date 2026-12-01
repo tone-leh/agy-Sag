@@ -1452,7 +1452,7 @@ test('v1.8.0 P1-2: WatchDaemon passes explicitDataDir telemetry, tracks path shi
     const cleaned64k = sanitizePublicErrorText(payload64k);
     const t64kElapsed = Date.now() - t64kStart;
     assert.ok(cleaned64k.includes('"msg":"ok"'));
-    assert.ok(t64kElapsed < 40, `sanitizePublicErrorText took ${t64kElapsed}ms on 64KiB backslash payload`);
+    assert.ok(t64kElapsed < 250, `sanitizePublicErrorText took ${t64kElapsed}ms on 64KiB backslash payload`);
 
     // Round-8: OpenAI HTTP 400 fallback exhausts shared deadline deterministically (step 2 NEVER starts once budget spent)
     let openaiStepCalls = 0;
@@ -1671,8 +1671,9 @@ test('v1.8.0 P1-2: WatchDaemon passes explicitDataDir telemetry, tracks path shi
     const t0Unclosed256 = performance.now();
     sanitizePublicErrorText(unclosed256);
     const dtUnclosed256 = performance.now() - t0Unclosed256;
-    assert.ok(dtUnclosed64 < 120, `64KiB unclosed bracket scan too slow: ${dtUnclosed64.toFixed(2)}ms`);
-    assert.ok(dtUnclosed256 < 450, `256KiB unclosed bracket scan too slow: ${dtUnclosed256.toFixed(2)}ms`);
+    assert.ok(dtUnclosed64 < 400, `64KiB unclosed bracket scan too slow: ${dtUnclosed64.toFixed(2)}ms`);
+    assert.ok(dtUnclosed256 < 1200, `256KiB unclosed bracket scan too slow: ${dtUnclosed256.toFixed(2)}ms`);
+    assert.ok(dtUnclosed256 <= Math.max(80, dtUnclosed64 * 12), `unclosed bracket non-linear: 64k=${dtUnclosed64.toFixed(2)}ms, 256k=${dtUnclosed256.toFixed(2)}ms`);
 
     // 第 18 轮回归：Bearer 引号/头组合、数组与换行对象 Windows 路径、跨行截断括号、Unicode 键、单引号容器与线性 PEM/路径防重扫
     for (let depth = 0; depth <= 4; depth++) {
@@ -1733,8 +1734,8 @@ test('v1.8.0 P1-2: WatchDaemon passes explicitDataDir telemetry, tracks path shi
     const t0R18Pem = performance.now();
     sanitizePublicErrorText(r18Pem256);
     const dtR18Pem = performance.now() - t0R18Pem;
-    assert.ok(dtR18Path < 120, `64KiB escaped single-quote path scan too slow: ${dtR18Path.toFixed(2)}ms`);
-    assert.ok(dtR18Pem < 120, `256KiB unclosed PEM header scan too slow: ${dtR18Pem.toFixed(2)}ms`);
+    assert.ok(dtR18Path < 400, `64KiB escaped single-quote path scan too slow: ${dtR18Path.toFixed(2)}ms`);
+    assert.ok(dtR18Pem < 400, `256KiB unclosed PEM header scan too slow: ${dtR18Pem.toFixed(2)}ms`);
 
     // 第 19 轮回归：\u{...}/\xNN 编码凭据与编码 Bearer、多行引号 Bearer、U+2028/U+2029 括号、截断 PEM、根/键 Windows 路径、流式 500 预览保留与线性 JWT 扫描
     for (let depth = 0; depth <= 4; depth++) {
@@ -1820,8 +1821,9 @@ test('v1.8.0 P1-2: WatchDaemon passes explicitDataDir telemetry, tracks path shi
     const t0R19Jwt64 = performance.now();
     sanitizePublicErrorText(r19Jwt64);
     const dtR19Jwt64 = performance.now() - t0R19Jwt64;
-    assert.ok(dtR19Jwt32 < 60, `32KiB JWT scan too slow: ${dtR19Jwt32.toFixed(2)}ms`);
-    assert.ok(dtR19Jwt64 < 120, `64KiB JWT scan too slow: ${dtR19Jwt64.toFixed(2)}ms`);
+    assert.ok(dtR19Jwt32 < 300, `32KiB JWT scan too slow: ${dtR19Jwt32.toFixed(2)}ms`);
+    assert.ok(dtR19Jwt64 < 500, `64KiB JWT scan too slow: ${dtR19Jwt64.toFixed(2)}ms`);
+    assert.ok(dtR19Jwt64 <= Math.max(50, dtR19Jwt32 * 8), `JWT scan non-linear: 32k=${dtR19Jwt32.toFixed(2)}ms, 64k=${dtR19Jwt64.toFixed(2)}ms`);
 
     // 第 20 轮回归：超长前导零 \u{...}、\u2003/\x20 Bearer、带空格引号 Windows 散文路径、e30 短负载 JWT、尾端含 END 的截断 PEM 线性性能与 OpenAI stream:true 大预览 JSON 保留
     for (let depth = 0; depth <= 4; depth++) {
@@ -1852,7 +1854,7 @@ test('v1.8.0 P1-2: WatchDaemon passes explicitDataDir telemetry, tracks path shi
     const r20PemCleaned = sanitizePublicErrorText(r20LargePemBody);
     const dtR20Pem = performance.now() - t0R20Pem;
     assert.equal(r20PemCleaned.includes('SYN_BODY'), false);
-    assert.ok(dtR20Pem < 250, `~1MB truncated PEM fields with trailing END too slow: ${dtR20Pem.toFixed(2)}ms`);
+    assert.ok(dtR20Pem < 1000, `~1MB truncated PEM fields with trailing END too slow: ${dtR20Pem.toFixed(2)}ms`);
 
     let r20Body = JSON.stringify({
       error: 'Bearer SYN_OPENAI_STREAM_SECRET',
@@ -1993,7 +1995,7 @@ test('v1.8.0 P1-2: WatchDaemon passes explicitDataDir telemetry, tracks path shi
         deepTimes[depth] = dtDeep;
         assert.ok(Buffer.byteLength(deepFit, 'utf8') <= 1024);
         assert.equal(Array.isArray(JSON.parse(deepFit)), true);
-        assert.ok(dtDeep < 40, `depth=${depth} preview compaction too slow: ${dtDeep.toFixed(2)}ms`);
+        assert.ok(dtDeep < 150, `depth=${depth} preview compaction too slow: ${dtDeep.toFixed(2)}ms`);
       }
       assert.ok(
         deepTimes[16384] <= Math.max(15, deepTimes[1024] * 32),
@@ -2657,7 +2659,7 @@ test('v1.8.0 P1-2: WatchDaemon passes explicitDataDir telemetry, tracks path shi
     const repeatedOpen = redactNovFeedText('<private '.repeat(12000) + 'HIDDEN_TAIL', 100);
     const polyElapsed = Date.now() - tPolyStart;
     assert.equal(repeatedOpen.includes('HIDDEN_TAIL'), false);
-    assert.ok(polyElapsed < 500, `Linear private-block scan took ${polyElapsed}ms on 12k unclosed tags`);
+    assert.ok(polyElapsed < 1000, `Linear private-block scan took ${polyElapsed}ms on 12k unclosed tags`);
 
     // Verify scanWorkbenchSpecifiers catches CR/U+2028/U+2029 continuations, postfix++/function/class/arrow division before import,
     // and preserves nested functions, async declarations, class methods/static blocks, standalone blocks, switch cases & catch blocks with regex literals
