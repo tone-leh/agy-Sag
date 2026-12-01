@@ -20,7 +20,7 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { resolveRepoRoot } from './shared/paths.mjs';
 import { EXT_PACK_LOCALES } from './bundle.mjs';
 import { runCdpAttachCli } from './cdp-attach.mjs';
 import { runDoctorCli } from './doctor.mjs';
@@ -52,10 +52,10 @@ import { isCliEntry } from './platform-utils.mjs';
 import { startWatchDaemonCli } from './watch-daemon.mjs';
 
 const require = createRequire(import.meta.url);
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const coexist = require('../packages/core/coexist.js');
-const packsMod = require('../packages/core/host-i18n-packs.js');
-const sagUiI18n = require('../packages/core/i18n.js');
+const REPO_ROOT = resolveRepoRoot(import.meta.url);
+const coexist = require(path.join(REPO_ROOT, 'packages', 'core', 'coexist.js'));
+const packsMod = require(path.join(REPO_ROOT, 'packages', 'core', 'host-i18n-packs.js'));
+const sagUiI18n = require(path.join(REPO_ROOT, 'packages', 'core', 'i18n.js'));
 
 const PRESET_DESCRIPTIONS = Object.freeze({
   essential: 'Balanced default: 10-language UI translation, compact guard, draft vault, prompt queue & watchdog.',
@@ -760,12 +760,35 @@ export async function runSagCli(argv = process.argv.slice(2), io = {}) {
   }
 
   if (cmd === 'workbench') {
+    const wbEntry = path.join(REPO_ROOT, 'workbench', 'server.mjs');
+    let wbStat;
+    try {
+      wbStat = fs.statSync(wbEntry);
+    } catch (err) {
+      if (err?.code === 'ENOENT') {
+        throw new Error(
+          'Offline workbench is not bundled in this installed copy (run from repository checkout).'
+        );
+      }
+      throw new Error(
+        `Failed to access offline workbench module (${err?.code || 'ERR_ACCESS'}): ${err?.message || err}`
+      );
+    }
+    if (!wbStat.isFile()) {
+      throw new Error(
+        'Failed to access offline workbench module: workbench/server.mjs is not a regular file'
+      );
+    }
     let runWorkbenchCli;
     try {
-      ({ runWorkbenchCli } = await import('../workbench/server.mjs'));
+      const mod = await import('../workbench/server.mjs');
+      runWorkbenchCli = mod?.runWorkbenchCli;
+      if (typeof runWorkbenchCli !== 'function') {
+        throw new Error('runWorkbenchCli export is missing');
+      }
     } catch (err) {
       throw new Error(
-        `Offline workbench is not bundled in this installed copy (run from repository checkout): ${err?.message || err}`
+        `Failed to load offline workbench module: ${err?.message || err}`
       );
     }
     const data = await runWorkbenchCli(rest);

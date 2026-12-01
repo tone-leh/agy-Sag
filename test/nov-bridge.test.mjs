@@ -18,6 +18,7 @@ import {
   applyNovCommand,
   countNovEnabledTools,
   detectNovPreset,
+  discoverHistoricalNovDataDirs,
   handleBridgePayload,
   readNovState,
   resolveNovPaths,
@@ -234,22 +235,26 @@ test('2. resolveNovPaths: priority, placeholder filtering, newest mtime across c
     });
     assert.equal(pPlaceholder.dataDir, path.join(homeDir, '.agy-nov-data'));
 
-    // (c) Installed plugin without existing config -> prefers ~/.gemini/antigravity/plugin_data/agy-nov
+    // (c) Installed plugin without existing official plugin_data dir -> never derives non-existent plugin_data; falls back to ~/.agy-nov-data
     const pluginDir = path.join(homeDir, '.gemini', 'config', 'plugins', 'agy-nov');
     fs.mkdirSync(pluginDir, { recursive: true });
     fs.writeFileSync(path.join(pluginDir, 'plugin.json'), JSON.stringify({ name: 'agy-nov', version: '2.1.0' }));
 
-    const pPluginDefault = resolveNovPaths({ homeDir, env: {} });
-    assert.equal(pPluginDefault.installed, true);
-    assert.equal(pPluginDefault.version, '2.1.0');
-    assert.equal(pPluginDefault.pluginDir, pluginDir);
-    assert.equal(pPluginDefault.dataDir, path.join(homeDir, '.gemini', 'antigravity', 'plugin_data', 'agy-nov'));
-    assert.equal(fs.existsSync(pPluginDefault.dataDir), false);
+    const pPluginFallback = resolveNovPaths({ homeDir, env: {} });
+    assert.equal(pPluginFallback.installed, true);
+    assert.equal(pPluginFallback.version, '2.1.0');
+    assert.equal(pPluginFallback.pluginDir, pluginDir);
+    assert.equal(pPluginFallback.dataDir, path.join(homeDir, '.agy-nov-data'));
+    assert.equal(fs.existsSync(pPluginFallback.dataDir), false);
 
-    // (d) Multiple candidates with config.json -> picks newest mtimeMs
+    // Once official ~/.gemini/antigravity/plugin_data/agy-nov safely exists, it wins even before config.json is written;
+    // historical discovery ranks candA vs candB by latest valid snapshot/config activity timestamp.
     const candA = path.join(homeDir, '.gemini', 'antigravity', 'plugin_data', 'agy-nov');
     const candB = path.join(homeDir, '.agy-nov-data');
     fs.mkdirSync(candA, { recursive: true });
+    const pOfficialExist = resolveNovPaths({ homeDir, env: {} });
+    assert.equal(pOfficialExist.dataDir, candA);
+
     fs.mkdirSync(candB, { recursive: true });
     const cfgA = path.join(candA, 'config.json');
     const cfgB = path.join(candB, 'config.json');
@@ -258,13 +263,13 @@ test('2. resolveNovPaths: priority, placeholder filtering, newest mtime across c
     fs.utimesSync(cfgA, new Date('2026-01-01T00:00:00Z'), new Date('2026-01-01T00:00:00Z'));
     fs.utimesSync(cfgB, new Date('2026-06-01T00:00:00Z'), new Date('2026-06-01T00:00:00Z'));
 
-    const pNewestB = resolveNovPaths({ homeDir, env: {} });
-    assert.equal(pNewestB.dataDir, candB);
+    // Active resolution keeps official candA pinned while historical discovery surfaces newest candB first
+    assert.equal(resolveNovPaths({ homeDir, env: {} }).dataDir, candA);
+    assert.equal(discoverHistoricalNovDataDirs({ homeDir, env: {} })[0]?.dataDir, candB);
 
-    // Bump candA newer -> switches to candA
+    // Bump candA newer -> historical discovery also ranks candA first
     fs.utimesSync(cfgA, new Date('2026-09-01T00:00:00Z'), new Date('2026-09-01T00:00:00Z'));
-    const pNewestA = resolveNovPaths({ homeDir, env: {} });
-    assert.equal(pNewestA.dataDir, candA);
+    assert.equal(discoverHistoricalNovDataDirs({ homeDir, env: {} })[0]?.dataDir, candA);
 
     // (e) Symlinked plugin directory escape is blocked
     const symHome = path.join(tmp, 'sym-home');

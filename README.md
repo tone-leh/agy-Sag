@@ -6,7 +6,7 @@
 
 Live **10-language native UI translation** (~5,400 entries per locale), unified **five-section Control Hub & Global Drawer (`Ctrl/Cmd+Alt+,`)**, **segmented status capsule HUD**, **Prompt Library & Command Palette (`Ctrl/Cmd+Alt+P`)**, configurable auto `/compact` guard with viewport scroll shield, streaming **Prompt Queue**, crash-proof **Draft Vault**, turn bookmarks & cross-session archive, **policy-gated Auto-Accept** with a non-bypassable hard deny blacklist, zero-`:has()` **Optical Theme Studio**, read-only **Quota Pulse**, and offline **Storage Doctor** — **pick only the modules you want**.
 
-> **Version:** `v1.7.2` · **License:** [MIT](./LICENSE) · **Runtime:** Node.js >= 22 · **Dependencies:** Zero runtime npm deps · **Architecture:** Zero-ASAR CDP (Lossless) · **Companion:** [`agy-NOV`](https://github.com/tone-leh/agy-NOV)
+> **Version:** `v1.8.0` · **License:** [MIT](./LICENSE) · **Runtime:** Node.js >= 22 · **Dependencies:** Zero runtime npm deps · **Architecture:** Zero-ASAR CDP (Lossless) · **Companion:** [`agy-NOV`](https://github.com/tone-leh/agy-NOV)
 
 > **Non-Affiliation Disclaimer:** `agy-Sag` is an independent open-source community project and is not affiliated with, sponsored by, or endorsed by Google LLC. References to "Antigravity" and "Google" are used solely to describe software compatibility.
 
@@ -29,7 +29,7 @@ When both plugins are installed, open **More → Companion plugin** to manage ag
 
 - **Control `agy-NOV` (`v0.5–v1.2+`) directly inside Antigravity Settings**: Toggle all **13 `agy-NOV` modules** organized by 5 categories, switch its **5 presets** (`minimal` 6 / `core` 12 / `power` 32 / `local-all` 43 / `full` 47 tools), and auto-sync `hostI18nLocale` across the 8 shared locales in real time. Communication runs over CDP `Runtime.addBinding` (zero extra HTTP ports) to `agy-Sag`'s Watch Sidecar, which atomically updates `agy-NOV`'s `config.json` (`0600`) while `agy-NOV`'s native hot-sync updates `tools/list` live without adding any CDP code to `agy-NOV`.
 - **Read-Only `agy-NOV` Template Sharing (`promptLibrary` × `agy-NOV ops`)**: Reads `agy-NOV`'s `ops/prompts.json` over the zero-port `sag:nov_templates` channel (strictly read-only, symlink-guarded, `<= 256 KB`) and surfaces 5 native NOV playbooks (`/nov-spec`, `/nov-debug`, `/nov-review`, `/nov-handoff`, `/nov-workflow`) right inside the `Ctrl/Cmd+Alt+P` palette.
-- **Read-Only Live Feed & Per-Turn Rollback (`sag:nov_feed` × `guard` / `verify` / `spec` / `mem` / `radar` / `xray`)**: Aggregates read-only snapshots (`feed-snapshot.json` nested `summary` + `health-sweep.json`, `<= 256 KB`, symlink-guarded, zero writes) to pause `promptQueue` automatically while `spec` write-lock is active, surface `NOV 🔒` / `NOV ⛔` (Verify blocked) / `NOV · ΔN` memory-drift & health-score readouts in the HUD and **More → Companion plugin**, and add an optional per-turn `↺` rollback prompt filler (only when `agy-NOV guard` is active; appends safely without overwriting drafts).
+- **Read-Only Live Feed & Per-Turn Rollback (`sag:nov_feed` × `guard` / `verify` / `spec` / `mem` / `radar` / `xray`)**: Aggregates read-only snapshots (`feed-snapshot.json` nested `summary` + `health-sweep.json`, `<= 64 KiB` each; module snapshots `<= 256 KB`, symlink-guarded, zero writes) to pause `promptQueue` automatically while `spec` write-lock is active, surface `NOV 🔒` / `NOV ⛔` (Verify blocked) / `NOV · ΔN` memory-drift & health-score readouts in the HUD and **More → Companion plugin**, and add an optional per-turn `↺` rollback prompt filler (only when `agy-NOV guard` is active; appends safely without overwriting drafts).
 - **Safety Shield Synergy (`safeAutoAccept` × `agy-NOV guard` / `verify`)**: Pairs frontend hard-deny auto-accept with `agy-NOV`'s PreToolUse secret shield, pre-edit file snapshots, and Stop verify gate.
 - **Compaction × Memory & X-Ray (`compactGuard` × `agy-NOV mem` / `xray`)**: Coordinates auto-compaction with code-anchored architectural memory and token breakdown.
 - **Zero-Duplicate Alert Arbitration (`sessionRadar` × `agy-NOV radar`)**: Detects when both alert engines are active and offers a 1-click deduplication toggle.
@@ -71,7 +71,7 @@ Every module in **`agy-Sag`** is independently toggleable from the **Common** ta
 | **L3** | **Stall & Burn Watchdog** (`sessionWatchdog`) | **ON** | 100% Offline | Rolling burn-rate estimator (`≈N turns` in HUD), single-turn spike indicator, and streaming stall detector (default 3 min) with `+5m` snooze. |
 | **L3** | **Sidebar Radar & Alerts** (`sessionRadar`) | OFF | 100% Offline | Sidebar `All / Running / Awaiting` filter bar with blurred-window OS notifications, opt-in zero-network WebAudio synthesized chimes, local browser `speechSynthesis` voice alerts, and `HH:MM-HH:MM` quiet hours. |
 | **L3** | **Safe Auto-Accept** (`safeAutoAccept`) | OFF | **Strict Opt-in** · Local | Policy-gated automatic clicking for low-risk inline approval cards (`readonly-safe`, `dev-flow`, `custom`) protected by a **non-bypassable hard deny blacklist** (`rm -rf`, `git push --force`, `git reset --hard`, `DROP TABLE`, `curl\|sh`, `sudo`, `.env`, `~/.ssh`, plus Windows PowerShell/CMD destructive commands), dry-run mode, pause toggle, and 50-entry audit log. |
-| **L3** | **Quota Pulse** (`quotaPulse`) | OFF | 100% Offline · Read-Only | Zero-credential, zero-network 5h/7d local turn ledger combined with visible UI rate-limit / `Resets in ...` countdown parsing, keeping observed signals separate from local estimates. |
+| **L3** | **Quota Pulse** (`quotaPulse`) | OFF | Local · Read-Only | Zero external outbound network requests: tracks local 5h/7d turn estimates and UI rate-limit / `Resets in ...` countdowns, plus read-only loopback queries to the local Antigravity Language Server when active (no external token pool or cloud sync). |
 | **CLI** | **Storage Doctor** (`storage-doctor`) | CLI | Read-Only Audit | Offline CLI (`agy-sag storage audit\|backup\|export\|search`) that inspects `~/.gemini/antigravity/` disk usage, orphan folders, SQLite `.db-wal` lock safety, runs read-only sanitized cross-session keyword search, and exports secret-redacted Markdown/JSON archives. |
 
 ### One-Click Scene Presets
@@ -178,12 +178,11 @@ Antigravity 2.0 Host (Electron 44 + language_server localhost UI)
  ├── Sidecar / CLI Layer (Node.js >= 22, 0 npm dependencies)
  │    ├── cli/sag-cli.mjs        — Unified CLI (launch, keepalive, attach, watch, doctor, i18n, storage, nov, workbench)
  │    ├── cli/platform-utils.mjs — Cross-platform CLI entry/symlink guard, Win/POSIX path containment & atomic rename retry
- │    ├── cli/launcher.mjs       — Cross-platform CDP launcher/keepalive (Win PowerShell UTF-8/pwsh/Scoop, Linux XDG/Flatpak/Snap//proc, Prism yield & 0600 atomic state)
- │    ├── cli/watch-daemon.mjs   — Adaptive-backoff (3s -> 30s) CDP watcher, live nov:feed push & zero-port bridge (sag:ext_pack / sag:nov_* / sag:storage_audit / sag:translate_*)
- │    ├── cli/translator-service.mjs — Opt-in 5-engine thought/title translation proxy (MT / OpenAI / Anthropic / Gemini / Ollama) with 0600 secret isolation & SSRF guards
- │    ├── cli/nov-bridge.mjs     — Atomic 0600 agy-NOV config bridge (13 modules / 5 presets) with PID-verified crash lock recovery + read-only redacted templates & live feed loader
- │    ├── cli/bundle.mjs         — Deterministic UMD bundler with SHA-256 hash idempotency, lexer-safe string pooling, <=1.6MB ext preload & clean remove
- │    └── cli/storage-doctor.mjs — Read-only storage audit, WAL lock guard & secret-redacted export
+ │    ├── cli/shared/            — Domain errors, cross-platform XDG/AppData paths, bounded streaming/file I/O, cooperative .lock/.reclaim, protocol & transport
+ │    ├── cli/{cdp,launch,watch,nov,storage,translation,bundle,installer}/ — Modular ESM implementations with top-level `cli/*.mjs` compatibility facades
+ │    ├── cli/watch-daemon.mjs   — Adaptive-backoff (3s -> 30s) CDP watcher, coalesced quota summary, live nov:feed push & zero-port bridge
+ │    ├── cli/nov-bridge.mjs     — NOV DUAL-STAR-CONTRACT paths (XDG/AppData/owned PLUGIN_DATA), cooperative `.lock+.reclaim` & read-only redacted feed loader
+ │    └── workbench/{http,page,scenarios,checks}/ — Modular offline interactive sandbox (`workbench/server.mjs` facade)
  └── Renderer UMD Modules (packages/core/, 100% lossless destroy())
       ├── coexist.js             — Config schema, 4 presets, 14-module catalog, owner yield & hibernation
       ├── host-i18n*.js          — 10-language WeakMap DOM translator + 534 core + layered ~4.5k/locale ext packs (locales/ext/)
@@ -213,7 +212,8 @@ Antigravity 2.0 Host (Electron 44 + language_server localhost UI)
 ## Development & Verification
 
 ```bash
-npm test                 # Run full native node:test suite (313 tests across 49 test files, zero external deps)
+npm test                 # Run full native node:test suite (318 tests across 50 test files, zero external deps)
+npm run gate:release     # Verify 4-point version alignment, CLI workbench isolation, CSS/eval/bundle budgets & staged install
 npm run i18n:validate    # Validate all 10 built-in + 9 extended UI translation packs (0 errors)
 npm run workbench:smoke  # Run automated HTTP smoke check against the offline workbench (27 markers)
 npm run doctor           # Read-only local environment diagnostics

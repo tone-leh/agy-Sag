@@ -984,7 +984,22 @@
       return el;
     };
     const safeAppend = (p, n) => (coexist?.safeAppendChild ? coexist.safeAppendChild(p, n) : Boolean(p?.appendChild && (() => { try { p.appendChild(n); return true; } catch { return false; } })()));
-    const safeRemove = (n) => (coexist?.safeRemoveNode ? coexist.safeRemoveNode(n) : Boolean(n?.remove && (() => { try { n.remove(); return true; } catch { return false; } })()));
+    const safeRemove = (n) => {
+      if (!n) return false;
+      if (coexist?.safeRemoveNode) return coexist.safeRemoveNode(n);
+      try {
+        const parent = n.parentElement || n.parentNode;
+        if (parent && typeof parent.removeChild === 'function') {
+          parent.removeChild(n);
+          return true;
+        }
+        if (typeof n.remove === 'function') {
+          n.remove();
+          return true;
+        }
+      } catch {}
+      return false;
+    };
     const isAuxEditor = (el) => Boolean(el && (ctxSrc?.isSidebarOrAuxiliaryNode ? ctxSrc.isSidebarOrAuxiliaryNode(el) : el.closest?.(AUX_SEL)));
     let styleEl = null;
     let lastCss = '';
@@ -1308,7 +1323,9 @@
         removeAmbientGlow();
         return;
       }
-      if (glowEl && glowEl.parentElement === doc.body) return;
+      if (glowEl && (glowEl.parentElement || glowEl.parentNode) === doc.body) return;
+      safeRemove(glowEl);
+      glowEl = null;
       const existing = doc.querySelector?.('.ag-sag-ambient-glow');
       if (existing) {
         glowEl = existing;

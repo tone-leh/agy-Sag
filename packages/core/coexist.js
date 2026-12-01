@@ -728,8 +728,9 @@
   function safeRemoveNode(node) {
     if (!node) return false;
     try {
-      if (node.parentElement && typeof node.parentElement.removeChild === 'function') {
-        node.parentElement.removeChild(node);
+      const parent = node.parentElement || node.parentNode;
+      if (parent && typeof parent.removeChild === 'function') {
+        parent.removeChild(node);
         return true;
       }
       if (typeof node.remove === 'function') {

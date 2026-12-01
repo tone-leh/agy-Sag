@@ -505,7 +505,10 @@ test('v1.7.2 fix 7: WatchDaemon syncNovFeedToBridges unavailable/error preserves
   // Seed active writeLock snapshot
   fs.writeFileSync(
     path.join(dataDir, 'spec', 'state.json'),
-    JSON.stringify({ writeLockActive: true, activeSpecId: 'sp-lock', specs: [{ id: 'sp-lock', title: 'Locked Spec' }] }),
+    JSON.stringify({
+      activeSpecId: 'sp-lock',
+      specs: [{ id: 'sp-lock', title: 'Locked Spec', status: 'draft', enforcePlanBeforeWrite: true }],
+    }),
     'utf8'
   );
 
@@ -825,7 +828,10 @@ test('v1.7.2 fix 12: partial Spec disappearance while Guard stays preserves lock
   fs.writeFileSync(path.join(dataDir, 'guard', 'audit.json'), JSON.stringify([{ ts: '2026-11-30T00:00:00Z', decision: 'blocked' }]), 'utf8');
   fs.writeFileSync(
     path.join(dataDir, 'spec', 'state.json'),
-    JSON.stringify({ writeLockActive: true, activeSpecId: 'sp1', specs: [{ id: 'sp1', title: 'Locked' }] }),
+    JSON.stringify({
+      activeSpecId: 'sp1',
+      specs: [{ id: 'sp1', title: 'Locked', status: 'draft', enforcePlanBeforeWrite: true }],
+    }),
     'utf8'
   );
 

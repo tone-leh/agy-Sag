@@ -466,7 +466,10 @@ test('6. SagWatchDaemon: reports no-host-windows/all-failed accurately, isolates
     applyNovCommand({ action: 'apply_preset', preset: 'power' }, { homeDir, env: {}, explicitDataDir: novDataDir });
     fs.writeFileSync(
       path.join(novDataDir, 'spec', 'state.json'),
-      JSON.stringify({ writeLockActive: true, activeSpecId: 'sp-2', specs: [{ id: 'sp-2', title: 'Locked Spec', status: 'draft' }] }),
+      JSON.stringify({
+        activeSpecId: 'sp-2',
+        specs: [{ id: 'sp-2', title: 'Locked Spec', status: 'draft', enforcePlanBeforeWrite: true }],
+      }),
       'utf8'
     );
 

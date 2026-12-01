@@ -6,7 +6,7 @@
 
 内置 **10 国语言原生界面实时翻译**（每语种约 5,400 词条）、**统一 五栏 控制中心与 `Ctrl/Cmd+Alt+,` 全局设置抽屉**、**分段式状态胶囊 HUD**、**`Ctrl/Cmd+Alt+P` 提示词库与命令面板**、自定义阈值静默 `/compact` 防爆与视口滚动盾、流式运行中 **提示词排队**、防丢 **草稿保护**、轮次书签与跨会话档案库、带不可绕过高危黑名单的 **安全自动审批**、零 `:has()` **光学主题与中文字体排版**、零封号风险的 **只读配额脉冲**，以及离线 **本地存储体检与脱敏备份 CLI**——**全部模块独立开关，按需启用**。
 
-> **当前版本：** `v1.7.2` · **开源协议：** [MIT](./LICENSE) · **运行环境：** Node.js >= 22 · **外部依赖：** 零 npm 运行依赖 · **架构路线：** Zero-ASAR 无损 CDP · **双星搭档：** [`agy-NOV`](https://github.com/tone-leh/agy-NOV)
+> **当前版本：** `v1.8.0` · **开源协议：** [MIT](./LICENSE) · **运行环境：** Node.js >= 22 · **外部依赖：** 零 npm 运行依赖 · **架构路线：** Zero-ASAR 无损 CDP · **双星搭档：** [`agy-NOV`](https://github.com/tone-leh/agy-NOV)
 
 > **非官方社区项目与商标免责声明：** `agy-Sag` 为独立的开源社区项目，与 Google LLC 无任何隶属、赞助或官方背书关系；文中提及的 “Antigravity” 与 “Google” 仅作软件兼容性说明用途。
 
@@ -29,7 +29,7 @@
 
 - **在 Antigravity 原生设置里直接热控 `agy-NOV`（`v0.5–v1.2+`）**：按 5 大分类一键开关全部 **13 个 `agy-NOV` 纯原生模块**、切换 **5 档场景预设**（`minimal` 6 / `core` 12 / `power` 32 / `local-all` 43 / `full` 47 工具），并在切换界面语言时自动同步 8 语种交集。通信复用 CDP `Runtime.addBinding`（零额外 HTTP 端口）通知 Sidecar 原子更新 `agy-NOV` 的 `config.json`（`0600`），`agy-NOV` 服务端通过原生文件签名热同步刷新 `tools/list`，全程保持 `agy-NOV` 零 CDP 纯净。
 - **提示词库只读消费 `agy-NOV` 工程模板（`promptLibrary` × `agy-NOV ops`）**：通过零端口 `sag:nov_templates` 只读通道读取 `agy-NOV` 的 `ops/prompts.json`（严格 symlink 拒止、`<= 256 KB` 上限、零磁盘写入），并在 `Ctrl/Cmd+Alt+P` 命令面板自动透出 5 条原生 Playbook（`/nov-spec`、`/nov-debug`、`/nov-review`、`/nov-handoff`、`/nov-workflow`）。
-- **双星只读数据流与按轮回滚联动（`sag:nov_feed` × `guard` / `verify` / `spec` / `mem` / `radar` / `xray`）**：通过零端口只读通道聚合 `agy-NOV` 快照（兼容 `feed-snapshot.json` 嵌套 `summary` 与 `health-sweep.json`，单文件 `<= 256 KB`、symlink 拒止、零写入）：`spec` 写锁激活时自动暂停 `promptQueue` 出队，底栏胶囊与「更多 → 配套插件」实时展示 `NOV 🔒` / `NOV ⛔`（Verify 阻断）/ `NOV · ΔN` 记忆漂移、健康分与 Guard 拦截数，并在每轮消息栏提供按需 `↺` 回滚提示词填充按钮（仅 `agy-NOV guard` 开启时可见，安全追加不覆盖草稿）。
+- **双星只读数据流与按轮回滚联动（`sag:nov_feed` × `guard` / `verify` / `spec` / `mem` / `radar` / `xray`）**：通过零端口只读通道聚合 `agy-NOV` 快照（兼容 `feed-snapshot.json` 嵌套 `summary` 与 `health-sweep.json`，单文件 `<= 64 KiB`；模块级分片 `<= 256 KB`，symlink 拒止、零写入）：`spec` 写锁激活时自动暂停 `promptQueue` 出队，底栏胶囊与「更多 → 配套插件」实时展示 `NOV 🔒` / `NOV ⛔`（Verify 阻断）/ `NOV · ΔN` 记忆漂移、健康分与 Guard 拦截数，并在每轮消息栏提供按需 `↺` 回滚提示词填充按钮（仅 `agy-NOV guard` 开启时可见，安全追加不覆盖草稿）。
 - **多层安全护盾协同（`safeAutoAccept` × `agy-NOV guard` / `verify`）**：前端高危拦截名单自动审批与后端 PreToolUse 密钥防火墙、改前文件快照及 Stop 实测校验门形成多层防护。
 - **压缩护航 × 记忆与透视（`compactGuard` × `agy-NOV mem` / `xray`）**：上下文自动压缩与代码锚定长期记忆、Token 透视形成闭环。
 - **通知防重礼让（`sessionRadar` × `agy-NOV radar`）**：自动识别双侧提醒同时开启并提供一键去重。
@@ -71,7 +71,7 @@
 | **L3** | **卡死与燃尽监测**（`sessionWatchdog`） | **开启** | 100% 离线 | 估算到达阈值的剩余轮数（展示于状态胶囊 HUD）、标记单轮突增，并在流式输出长时间静默（默认 3 分钟）时轻提醒并支持一键 `+5m` 延后。 |
 | **L3** | **侧栏聚光与提醒**（`sessionRadar`） | 关闭 | 100% 离线 | 左侧会话列表顶部增加 `全部 / 运行中 / 待确认` 快捷筛选，支持窗口切后台时的桌面通知、零外发 WebAudio 合成提示音、浏览器本地语音播报（TTS）与 `HH:MM-HH:MM` 静音时段。 |
 | **L3** | **安全自动审批**（`safeAutoAccept`） | 关闭 | **默认关闭** · 本地 | 针对低风险内联审批卡片按策略自动放行（`readonly-safe` 只读安全 / `dev-flow` 研发闭环 / `custom` 自定义），内置**任何模式下均不可绕过的高危拦截名单**（拦截 `rm -rf`、`git push --force`、`reset --hard`、`DROP TABLE`、`curl\|sh`、`sudo`、`.env`、`~/.ssh` 及 Windows PowerShell/CMD 破坏性命令），支持演练模拟、一键暂停与 50 条审计日志。 |
-| **L3** | **配额脉冲**（`quotaPulse`） | 关闭 | 100% 离线 · 纯只读 | 零凭据接触、零网络请求的只读额度观测器：记录本地 5 小时与 7 天活动估算，并捕获页面中出现的 429 / 限流 / `Resets in ...` 倒计时提示，严格区分页面实测与本地估算，杜绝号池封号风险。 |
+| **L3** | **配额脉冲**（`quotaPulse`） | 关闭 | 纯本机 · 只读 | 零外网请求，结合本地 5 小时/7 天估算账本与页面 429 / 限流 / `Resets in ...` 倒计时解析，并在检测到本机回环 Antigravity Language Server 与局部 CSRF 时按需发起本机 `localhost` 只读摘要查询，绝无账号池与云端同步风险。 |
 | **CLI** | **本地存储体检**（`storage-doctor`） | CLI | 只读审计 | 独立命令行工具（`agy-sag storage audit\|backup\|export\|search`），扫描 `~/.gemini/antigravity/` 空间占用、孤儿目录、SQLite `.db-wal` 活跃写锁状态，支持只读脱敏跨会话关键词检索与 Markdown/JSON 导出及安全备份。 |
 
 ### 4 档一键场景预设
@@ -178,12 +178,11 @@ Antigravity 2.0 宿主（Electron 44 + language_server 本地渲染界面）
  ├── Sidecar / CLI 层（Node.js >= 22，零 npm 运行依赖）
  │    ├── cli/sag-cli.mjs        — 统一命令入口（launch / keepalive / attach / watch / doctor / i18n / storage / nov / workbench）
  │    ├── cli/platform-utils.mjs — 跨平台入口软链校验、Windows/Linux 路径边界归一与原子替换重试
- │    ├── cli/launcher.mjs       — 跨平台 CDP 启动与保活（Win PowerShell UTF-8/pwsh/Scoop、Linux XDG/Flatpak/Snap//proc、Prism 礼让与 0600 原子状态）
- │    ├── cli/watch-daemon.mjs   — 自适应退避（3s -> 30s）CDP 守护进程、实时 nov:feed 推送与零端口桥（sag:ext_pack / sag:nov_* / sag:storage_audit / sag:translate_*）
- │    ├── cli/translator-service.mjs — 严格按需开启的 5 引擎思考与标题翻译代理（MT / OpenAI / Anthropic / Gemini / Ollama），0600 密钥隔离与 SSRF 防护
- │    ├── cli/nov-bridge.mjs     — 0600 原子化 agy-NOV 配置桥（13 模块 / 5 预设，含死锁 PID 校验安全回收）+ 只读脱敏模板与实时数据流读取器
- │    ├── cli/bundle.mjs         — 零构建 UMD 拼接器（SHA-256 幂等附着、词法安全字符串常量池、<=1.6MB 扩展包预注入与一键全清）
- │    └── cli/storage-doctor.mjs — 只读存储诊断、WAL 活跃锁防护与密钥脱敏导出
+ │    ├── cli/shared/            — 领域错误、跨平台 XDG/AppData 路径解析、流式与文件有界 I/O、协同 `.lock/.reclaim` 写锁、协议与传输原语
+ │    ├── cli/{cdp,launch,watch,nov,storage,translation,bundle,installer}/ — 分层纯 ESM 领域子包（保留全部顶层 `cli/*.mjs` 兼容 Facade 入口）
+ │    ├── cli/watch-daemon.mjs   — 自适应退避（3s -> 30s）CDP 守护进程、并发去重配额拉取、实时 `nov:feed` 推送与零端口桥
+ │    ├── cli/nov-bridge.mjs     — 对齐 `agy-NOV` 双星契约跨端发现、`PLUGIN_DATA` 归属隔离、协同锁写与脱敏快照读取器
+ │    └── workbench/{http,page,scenarios,checks}/ — 模块化离线交互沙盒（由 `workbench/server.mjs` 提供兼容入口）
  └── 渲染层模块化 UMD 核心（packages/core/，全部支持 100% 无损 destroy()）
       ├── coexist.js             — 配置校验、4 档预设、14 模块目录、宿主礼让与失焦休眠
       ├── host-i18n*.js          — 10 国语言 WeakMap DOM 翻译引擎 + 534 核心 + ~4.5k 分层扩展词库（locales/ext/）
@@ -213,7 +212,8 @@ Antigravity 2.0 宿主（Electron 44 + language_server 本地渲染界面）
 ## 本地开发与验证
 
 ```bash
-npm test                 # 运行全量原生 node:test 单测套件（49 个测试文件共 313 个用例，零外部依赖）
+npm test                 # 运行全量原生 node:test 单测套件（50 个测试文件共 318 个用例，零外部依赖）
+npm run gate:release     # 校验 4 点版本一致、CLI 无 workbench 静态耦合、CSS / eval 禁令 / Bundle 体积与含空格隔离安装实测
 npm run i18n:validate    # 校验全部 10 国内置 + 9 扩展界面翻译词典与正则模板（0 错误）
 npm run workbench:smoke  # 对离线沙盒执行自动化 HTTP 烟雾校验（27 markers）
 npm run doctor           # 只读本机环境与双星共存诊断

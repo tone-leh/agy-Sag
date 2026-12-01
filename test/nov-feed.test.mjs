@@ -65,7 +65,10 @@ test('readNovFeed & WatchDaemon sag:nov_feed aggregate guard/radar/mem/spec read
     );
     fs.writeFileSync(
       path.join(dataDir, 'spec', 'state.json'),
-      JSON.stringify({ writeLockActive: true, activeSpecId: 'sp-1', specs: [{ id: 'sp-1', title: 'Auth Plan', status: 'draft' }] }),
+      JSON.stringify({
+        activeSpecId: 'sp-1',
+        specs: [{ id: 'sp-1', title: 'Auth Plan', status: 'draft', enforcePlanBeforeWrite: true }],
+      }),
       'utf8'
     );
 
@@ -306,9 +309,8 @@ test('Phase 6 audit regressions: secret redaction, live nov:feed push, non-finit
     fs.writeFileSync(
       path.join(dataDir, 'spec', 'state.json'),
       JSON.stringify({
-        writeLockActive: true,
         activeSpecId: 'sp-9',
-        specs: [{ id: 'sp-9', title: 'Rotate token=supersecretvalue99', status: 'draft' }],
+        specs: [{ id: 'sp-9', title: 'Rotate token=supersecretvalue99', status: 'draft', enforcePlanBeforeWrite: true }],
       }),
       'utf8'
     );
@@ -567,7 +569,10 @@ test('agy-NOV v0.7.0 compatibility: modules/ layout, feed-snapshot.json fast pat
     );
     fs.writeFileSync(
       path.join(dataDir, 'modules', 'spec', 'state.json'),
-      JSON.stringify({ writeLockActive: true, activeSpecId: 'sp-7', specs: [{ id: 'sp-7', title: 'v0.7 Sync', status: 'draft' }] }),
+      JSON.stringify({
+        activeSpecId: 'sp-7',
+        specs: [{ id: 'sp-7', title: 'v0.7 Sync', status: 'draft', enforcePlanBeforeWrite: true }],
+      }),
       'utf8'
     );
 
