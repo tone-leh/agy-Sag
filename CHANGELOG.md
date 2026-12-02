@@ -4,6 +4,48 @@ All notable changes to **agy-Sag** *(formerly Antigravity Session Guard / 领航
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-02
+
+### Added & Changed
+- **Product UX Clarity, Control Hub & Theme Coherence (Domains 1–2: `packages/core/{i18n,coexist,status-pill,theme-studio,reading-nav,prism-bridge,styles}.js`, `packages/core/settings/tab-*.js`)**:
+  - Streamlined the Control Hub into 5 plain-language sections (**Common**, **Appearance and language**, **Chat**, **Alerts and approvals**, and **More**), folding `agy-NOV` management cleanly under **More → Companion plugin** and replacing technical jargon across common UI copy.
+  - Refined the Status Capsule and quota drawer hierarchy to highlight 5h/weekly quota percentages, reset countdown (preserving reset-only quota records end-to-end across `quota-summary.mjs` and the drawer when remaining % is unknown), context occupancy, and primary footer actions (**Compact**, **Settings**) while moving **New chat with summary** inside the collapsible details section in both standalone and Obsidian Prism coexistence cards, and anchored `.ag-sg-pill-wrap` cleanly to static footer containers (`ag-sg-pill-host-rel`) across scroll and tab height changes.
+  - Upgraded `themeStudio` full-surface styling, kept preset selection highlights and `i18n-only` hints consistent via `isAppearancePresetException` across manually chosen and user-disabled theme states, updated `readingNav` code bars (`Wrap`/`Copy`) + open outline popovers (keeping row focus) on live language changes, reserved adaptive right-gutter spacing (`.ag-sag-rnav-pad` / `.ag-sag-rnav-pad-wide`) with `ResizeObserver`-driven repositioning and zero-size dual-pane migration/outline recovery without focus events, made `.ag-sg-banner` wrap responsively via `@container (max-width:440px)` for narrow split panes, fixed swapped import confirmation title/body keys across all 10 locales, and verified high-contrast dark popup states.
+- **Core Guardrail & Streaming Accuracy (Domain 3: `packages/core/{safe-auto-accept,session-watchdog,theme-studio,prompt-library,prompt-queue,reading-nav}.js`, `cli/storage/telemetry-backup.mjs`)**:
+  - Tightened `safeAutoAccept` with `isBtnWithinContainer`, full 5-attribute request identity stamps across `[btn, ...ancestors, container]`, workspace consistency checks before click, connected-node checks in confirmation reconciliation, disabled live-click UI toggles when host verification is absent, hard-enforced `requireVerifiedRequest: true` in `mountSag`, and unified `effectiveDryRun` / `forceDryRunWhenUnverified` behavior so legacy `autoAcceptDryRun: false` configurations converge cleanly across controller audit logs, Guard controls, safe resume, Overview badges, and HUD pills.
+  - Fixed `release-gates.mjs` `HARD_DENY_PATTERNS` minifier equivalence check to compare rule IDs, nested regex patterns, and live `classifyApprovalCard` decisions across regex and custom matcher rules.
+  - Added bounded 64 KiB streaming JSONL line counting up to 8 MiB (`TELEMETRY_TRANSCRIPT_TURN_SCAN_CAP`) in `telemetry-backup.mjs` (returning `null` without byte extrapolation past 8 MiB) and updated `session-watchdog.js` to preserve `null`/`undefined` turn counts without coercing to `0`.
+  - Hardened `theme-studio.js` attribute-quoted CSS scanning when yielding to Obsidian Prism, unified import preflight validation across preview/apply in `tab-advanced.js`, and added disabled button clarity and race guards in Workbench.
+- **Sandbox Isolation, Security Boundaries & Release Verification (Domain 4: `scripts/test-runner.mjs`, `cli/{cdp,installer,launch,storage,translation,watch,bundle,sag-cli}.mjs`, `workbench/`)**:
+  - Added zero-dependency isolated test sandbox `scripts/test-runner.mjs` (temp `HOME`/`XDG_*`/`APPDATA` per run, stripping host CDP/NOV overrides) wired to `npm test`.
+  - Hardened CLI argument whitelists, `--help` preflight before disk I/O, strict no-probe `--dry-run` in `keepalive.mjs`, pure single-JSON `watch --once --json` stdout, `evaluateDoctorHealth` strict health contract, and safe fallback formatting in `formatDoctorHuman`.
+  - Upgraded `config-migration.mjs` to validate field schemas via `coexist.sanitizeConfig` (preserving bounded `autoAcceptCustomPatterns` including `[]`) and keep `--preset=i18n-only` / explicit `thoughtTranslate: false` overrides intact while preserving legacy `--preset=power` migration.
+  - Unified `resolveSagConfigDir` in `prism-migration.mjs`, pre-validated secrets stores before writing either file (with rollback on second-write error), and prevented stale `openai.apiKey` reuse across changed `baseUrl` endpoints.
+  - Added `requestDirectSafe` and `resolveVerifiedDnsAddress` (`cli/translation/proxy-ssrf.mjs`) blocking private/loopback/CGNAT/link-local/IPv4-mapped DNS resolution on public hosts, scoped translation caches by `profileId` and endpoint hash, isolated `cancelRequest` by window `scopeKey`, and surfaced disk cache clear errors honestly.
+  - Unified preflight inspection across `--dry-run` and live `installLocalPlugin`, preserved `0o755` CLI executable bits and unmanaged user modes, added `withFileLockSync` locking, treated post-commit backup cleanup failure as non-fatal warning, blocked canonical realpath recursion + re-checked SQLite WAL locks before copy in `createStorageBackup`, hardened Workbench HTTP (`HEAD`/`405`/loopback `Host`/bounded `/ext/`), and expanded `cli/installer/release-gates.mjs` with full dependency checks, minifier behavioral parity verification, `ruDefer` margin reporting, and `verifyDocsVersionSync`.
+  - Hardened Watch quota fetches via direct `postLoopbackJsonTextBounded` (`node:http`/`node:https` pinned to `127.0.0.1`/`::1` while preserving `localhost` TLS SNI/SAN verification and bypassing environment proxy agents), added strict numeric/calendar-overflow guards (`normBucket` & `parseStrictResetIso`), and marked `createStorageBackup` (`ok: false`, `partial: true`) with CLI non-zero exits plus `--dry-run` `fileCount` accuracy whenever traversal encounters `EACCES` unreadable directories or special filesystem entries.
+  - Added `test/domain{2,3}-ux-hardening.test.mjs` and `test/domain4-backend-hardening.test.mjs`, bringing the full suite to 347 tests across 54 test files (346 pass, 1 skipped in isolated sandbox).
+
+### 新增与变更
+- **产品信息架构清晰化、去黑话与视觉统一（Domains 1–3：`packages/core/{i18n,coexist,status-pill,theme-studio,reading-nav,prism-bridge,styles}.js`、`packages/core/settings/tab-*.js`）**：
+  - 将设置中心收口为「常用 / 外观与语言 / 对话 / 提醒与自动确认 / 更多」五栏清晰结构，将 `agy-NOV` 配套插件面板统一归位至「更多 → 配套插件」，精简高频界面文案中的英文缩写与工程术语，并同步消除 `doctor` 人类可读输出中的过时页签指路与开发键值串。
+  - 优化底栏状态胶囊与额度弹卡信息层级，突出 5 小时剩余 %、每周剩余 %、已知重置倒计时（端到端保留仅含 `resetTime` 而余额未知的窗口记录）与上下文阈值，将独立弹卡及 Obsidian Prism 共存卡片中的「带摘要开启新对话」收纳进折叠详情区，并在静态底栏上使用 `ag-sg-pill-host-rel` 消除标签页切换或横幅弹出引起的状态胶囊位置错位。
+  - 完善 `themeStudio` 全窗换肤对比度与选定皮肤锁定机制，共用外观例外判断避免关闭或自选皮肤切入 `i18n-only` 等预设时误标「自定义」或表述不符；同步支持热切换语言时刷新已打开大纲（保留选中行焦点）与已有代码块操作条（含换行/复制按钮），为 `.ag-sg-banner` 引入 `@container (max-width:440px)` 适配宽窗口内的窄分屏，补齐 `readingNav` 在桌面与窄分屏下的右侧导轨避让、基于对话容器 `ResizeObserver` 的无外窗 resize 动态重排以及双窗格隐藏／全缩 `0×0` 后的无焦点迁移与大纲同步恢复，修复 10 国语言 JSON 导入确认弹窗标题与正文的键位倒置与俄语纯化，并在工作台切换浅色对比度与消除演示术语。
+- **核心拦截与流式计数精准度加固（Domain 3：`packages/core/{safe-auto-accept,session-watchdog,theme-studio,prompt-library,prompt-queue,reading-nav}.js`、`cli/storage/telemetry-backup.mjs`）**：
+  - 强化 `safeAutoAccept`：补全容器归属、5 类请求属性身份提取、点击前工作区一致性校验与在树连通性检查；公开 `mountSag` 入口强制锁定请求校验且在缺失宿主校验通道时禁用设置中心实机「启用自动点击」，并由控制器暴露 `effectiveDryRun` / `forceDryRunWhenUnverified`，确保旧配置 `autoAcceptDryRun: false` 在控制器审计日志、防护单选与恢复流中统一降为演练记录。
+  - 修复 `release-gates.mjs` 中 `HARD_DENY_PATTERNS` 打包等价门禁按对象顶层 `.source/.flags` 漏检的缺陷，改为对比规则 ID、内嵌 `pattern` 与正反样本 `classifyApprovalCard` 运行态分类结果。
+  - 明确区分 `storage` 命令与双语 README 中的只读脱敏导出与原样独立备份（`storage backup` 为完整原始数据备份），并精确校准 `quotaPulse` 零账号凭证与仅限本机 `127.0.0.1` 只读查询的规范边界。
+  - 在 `telemetry-backup.mjs` 实现上限 8 MiB 的 64 KiB 流式 JSONL 轮次计数（超限返回 `null` 不按字节外推），并在 `session-watchdog.js` 严格区分无数据 `null` 与 `0`。
+  - 修复 `theme-studio.js` CSS 属性字符串边界解析并统一高级设置导入预览与执行的阻断检查。
+- **全仓隔离测试沙箱、后端安全边界与发布门禁升级（Domain 4：`scripts/test-runner.mjs`、`cli/`、`workbench/`）**：
+  - 新增零依赖隔离测试入口 `scripts/test-runner.mjs` 接入 `npm test`，自动隔离 `HOME`/`XDG_*`/`APPDATA` 并清除本机环境变量覆盖。
+  - 全链路补齐 CLI 参数白名单、`--help` 零副作用预检、`keepalive --dry-run` 严格纯预演、`watch --once --json` 纯净标准输出以及 `Doctor` 严格健康状态合约。
+  - 加固 `config-migration.mjs` 按完整字段规则校验保留 `autoAcceptCustomPatterns` 数组并尊重 `--preset=i18n-only` 显式配置；`prism-migration.mjs` 统一配置目录、前置校验密钥库完整性且变更 `baseUrl` 时绝不复用旧密钥。
+  - 为翻译服务补齐直连 DNS-Rebinding / 内网 / IPv6 映射地址 SSRF 阻断、端点与 Profile 缓存隔离、按窗口 `scopeKey` 隔离请求取消与磁盘清理失败诚实报错。
+  - 统一 `installLocalPlugin` `--dry-run` 与正式安装的冲突预检与权限保留，补全目录协同写锁与提交后清理失败降级警告；为 `createStorageBackup` 增加规范化真实路径环回检测与拷贝前二次 SQLite WAL 校验；加固 Workbench HTTP 方法与回环 `Host` 校验，并在发布门禁补齐全依赖字段、压缩后核心配置与黑名单等价性、`ruDefer` 余量与文档版本同步检验。
+  - 使用独立的 `postLoopbackJsonTextBounded`（基于 Node 原生 `http`/`https` 固定套接字连接 `127.0.0.1`/`::1`、保留原始 `localhost` TLS SNI/SAN 证书身份并绕过环境变量代理）发起本机额度摘要请求，在 `normalizeLocalQuotaSummary` 中通过严格数字/RFC3339 日历溢出校验过滤无效输入并完整保留仅含重置时间而余额未知的配额桶；同时让 `createStorageBackup` 在遇到 `EACCES` 不可读目录或特殊文件系统条目时输出完整警告、标为 `partial` 与非零退出码并修正 `--dry-run` 人类可读输出文件计数。
+  - 新增并更新多项端到端回归测试，全仓原生 `node:test` 套件扩展至 54 个测试文件共 347 项用例（沙箱默认跳过 1 项外部目录探测，其余 346 项全部通过）。
+
 ## [1.9.0] - 2026-12-01
 
 ### Added & Changed

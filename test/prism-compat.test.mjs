@@ -195,7 +195,7 @@ test('Obsidian Prism Side-by-Side Coexistence: embeds unified settings in Prism 
   assert.ok(th75);
   th75.click();
   assert.equal(guard.getConfig().compactThreshold, 75);
-  assert.equal(embedded.querySelector('[data-ag-sag-th="75"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(embedded.querySelector('[data-ag-sag-th="75"]').getAttribute('aria-checked'), 'true');
 
   // agy-Sag global settings drawer -> Prism bidirectional sync
   guard.openSettingsPopover('conversation');
@@ -204,7 +204,7 @@ test('Obsidian Prism Side-by-Side Coexistence: embeds unified settings in Prism 
   assert.equal(drawer.querySelector('[data-testid="ag-sg-pop-prism-badge"]'), null, 'Settings drawer must stay clean without Prism badges');
   drawer.querySelector('[data-ag-sg-th="90"]').click();
   assert.equal(guard.getConfig().compactThreshold, 90);
-  assert.equal(embedded.querySelector('[data-ag-sag-th="90"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(embedded.querySelector('[data-ag-sag-th="90"]').getAttribute('aria-checked'), 'true');
   guard.closeSettingsDrawer();
 
   // Live language switch driven by Obsidian Prism (zh-CN -> en)
@@ -219,10 +219,17 @@ test('Obsidian Prism Side-by-Side Coexistence: embeds unified settings in Prism 
 });
 
 test('Obsidian Prism Latest Beta Checkout Compatibility Contract (auto-runs when sibling obsidian-prism-dev repo is present)', (t) => {
+  const allowHostCheckoutScan =
+    process.env.AGY_SAG_TEST_SANDBOX !== '1' || process.env.AGY_PRISM_LIVE_CHECK === '1';
+  if (!allowHostCheckoutScan && !process.env.AGY_PRISM_REPO) {
+    t.skip('Isolated sandbox skips scanning external host sibling checkouts unless AGY_PRISM_LIVE_CHECK=1');
+    return;
+  }
   const candidates = [
     process.env.AGY_PRISM_REPO ? path.resolve(process.env.AGY_PRISM_REPO) : null,
-    path.resolve(__dirname, '..', '..', 'obsidian-prism-dev'),
-    path.resolve(__dirname, '..', '..', 'obsidian-prism'),
+    ...(allowHostCheckoutScan
+      ? [path.resolve(__dirname, '..', '..', 'obsidian-prism-dev'), path.resolve(__dirname, '..', '..', 'obsidian-prism')]
+      : []),
   ].filter(Boolean);
 
   const prismDir = candidates.find((d) => fs.existsSync(path.join(d, 'package.json')) && fs.existsSync(path.join(d, 'settings-panel.js')));

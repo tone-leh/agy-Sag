@@ -2,6 +2,7 @@
  * Bounded localhost HTTP and WebSocket transport helpers.
  */
 import http from 'node:http';
+import https from 'node:https';
 import { BoundedIoError, ProtocolError } from './errors.mjs';
 import { MAX_CDP_HTTP_BYTES, isLoopbackHostname } from './protocol.mjs';
 
@@ -162,4 +163,186 @@ export function decodeWsMessageData(data, maxBytes = null) {
     throw new BoundedIoError(`WebSocket message exceeds ${limit} byte limit`, { code: 'ERR_SAG_OVERSIZE' });
   }
   return str;
+}
+
+/**
+ * Direct loopback-pinned HTTPS/HTTP POST transport using Node core http/https
+ * modules without environment proxy agents or redirect following.
+ */
+export function postLoopbackJsonTextBounded(
+  urlStr,
+  headers = {},
+  bodyText = '{}',
+  { timeoutMs = 3000, maxBytes = MAX_CDP_HTTP_BYTES, signal = null } = {}
+) {
+  return new Promise((resolve, reject) => {
+    let parsed;
+    try {
+      parsed = new URL(String(urlStr || ''));
+    } catch {
+      reject(new ProtocolError('Malformed loopback endpoint URL'));
+      return;
+    }
+    const isHttps = parsed.protocol === 'https:';
+    if (!isHttps && parsed.protocol !== 'http:') {
+      reject(new ProtocolError('Disallowed protocol for local endpoint'));
+      return;
+    }
+    if (!isLoopbackHostname(parsed.hostname)) {
+      reject(new ProtocolError('Non-loopback host rejected'));
+      return;
+    }
+    const cleanHost = String(parsed.hostname || '').replace(/^\[(.*)\]$/, '$1').toLowerCase();
+    const origHostname = String(parsed.hostname || '').replace(/^\[(.*)\]$/, '$1');
+    const isIpv6Loopback = cleanHost === '::1';
+    const pinnedIp = isIpv6Loopback ? '::1' : '127.0.0.1';
+    const pinnedFamily = isIpv6Loopback ? 6 : 4;
+    const isLiteralLoopback = isIpv6Loopback || cleanHost === '127.0.0.1';
+    const defaultPort = isHttps ? 443 : 80;
+    const port = parsed.port ? Number(parsed.port) : defaultPort;
+    const byteLimit =
+      Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0
+        ? Math.floor(Number(maxBytes))
+        : MAX_CDP_HTTP_BYTES;
+    const totalMs =
+      Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0
+        ? Math.floor(Number(timeoutMs))
+        : 3000;
+    const payload = Buffer.from(String(bodyText ?? ''), 'utf8');
+
+    if (signal?.aborted) {
+      reject(new BoundedIoError('Request aborted', { code: 'ERR_SAG_ABORTED' }));
+      return;
+    }
+
+    let settled = false;
+    let req = null;
+    let activeRes = null;
+    let totalTimer = null;
+
+    const cleanupSignal = () => {
+      if (signal && typeof signal.removeEventListener === 'function') {
+        try { signal.removeEventListener('abort', onAbort); } catch {}
+      }
+    };
+
+    const finish = (ok, val) => {
+      if (settled) return;
+      settled = true;
+      if (totalTimer !== null) {
+        clearTimeout(totalTimer);
+        totalTimer = null;
+      }
+      cleanupSignal();
+      if (ok) resolve(val);
+      else reject(val instanceof Error ? val : new Error(String(val)));
+    };
+
+    const onAbort = () => {
+      finish(false, new BoundedIoError('Request aborted', { code: 'ERR_SAG_TIMEOUT' }));
+      try { activeRes?.destroy?.(); } catch {}
+      try { req?.destroy?.(); } catch {}
+    };
+
+    if (signal && typeof signal.addEventListener === 'function') {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    try {
+      const transport = isHttps ? https : http;
+      const reqHeaders = {
+        Host: parsed.host,
+        ...headers,
+        'Content-Length': String(payload.length),
+      };
+      req = transport.request(
+        {
+          protocol: parsed.protocol,
+          hostname: origHostname || pinnedIp,
+          ...(isHttps && !isLiteralLoopback ? { servername: origHostname } : {}),
+          port,
+          path: `${parsed.pathname || '/'}${parsed.search || ''}`,
+          method: 'POST',
+          headers: reqHeaders,
+          agent: false,
+          timeout: totalMs,
+          lookup: (_host, opts, cb) => {
+            if (typeof opts === 'function') {
+              opts(null, pinnedIp, pinnedFamily);
+              return;
+            }
+            if (opts && opts.all) {
+              cb(null, [{ address: pinnedIp, family: pinnedFamily }]);
+              return;
+            }
+            cb(null, pinnedIp, pinnedFamily);
+          },
+        },
+        (res) => {
+          activeRes = res;
+          const statusCode = res.statusCode ?? 0;
+          if (statusCode < 200 || statusCode >= 300) {
+            try { res.destroy(); } catch {}
+            try { req.destroy(); } catch {}
+            finish(true, { ok: false, status: statusCode, text: '' });
+            return;
+          }
+          const contentLenRaw = res.headers?.['content-length'];
+          if (contentLenRaw !== undefined && String(contentLenRaw).trim() !== '') {
+            const contentLen = Number(contentLenRaw);
+            if (Number.isFinite(contentLen) && contentLen > byteLimit) {
+              try { res.destroy(); } catch {}
+              try { req.destroy(); } catch {}
+              finish(false, new BoundedIoError(`Upstream response exceeds ${byteLimit} byte limit`, { code: 'ERR_SAG_OVERSIZE' }));
+              return;
+            }
+          }
+          const chunks = [];
+          let totalBytes = 0;
+          res.on('data', (chunk) => {
+            if (settled) return;
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            totalBytes += buf.length;
+            if (totalBytes > byteLimit) {
+              finish(false, new BoundedIoError(`Upstream response exceeds ${byteLimit} byte limit`, { code: 'ERR_SAG_OVERSIZE' }));
+              try { res.destroy(); } catch {}
+              try { req.destroy(); } catch {}
+              return;
+            }
+            chunks.push(buf);
+          });
+          res.on('error', (err) => {
+            finish(false, err instanceof Error ? err : new Error(String(err)));
+          });
+          res.on('aborted', () => {
+            finish(false, new Error('HTTP response aborted'));
+          });
+          res.on('end', () => {
+            if (settled) return;
+            const text = Buffer.concat(chunks, totalBytes).toString('utf8');
+            finish(true, { ok: true, status: statusCode, text });
+          });
+        }
+      );
+
+      totalTimer = setTimeout(() => {
+        finish(false, new BoundedIoError('HTTP request timeout', { code: 'ERR_SAG_TIMEOUT' }));
+        try { activeRes?.destroy?.(); } catch {}
+        try { req?.destroy?.(); } catch {}
+      }, totalMs);
+      totalTimer?.unref?.();
+
+      req.on('timeout', () => {
+        finish(false, new BoundedIoError('HTTP timeout', { code: 'ERR_SAG_TIMEOUT' }));
+        try { activeRes?.destroy?.(); } catch {}
+        try { req?.destroy?.(); } catch {}
+      });
+      req.on('error', (err) => {
+        finish(false, err instanceof Error ? err : new Error(String(err)));
+      });
+      req.end(payload);
+    } catch (err) {
+      finish(false, err);
+    }
+  });
 }

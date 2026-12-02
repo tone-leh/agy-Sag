@@ -7,6 +7,7 @@ import path from 'node:path';
 import {
   assertNoSymlinkAncestors,
   canonicalRealpathSync,
+  canonicalizeAllowMissingSync,
   copyFileSafeAtomic,
   expandTildePath,
   isPathWithinBase,
@@ -23,6 +24,7 @@ import {
   SESSION_ID_RE,
   formatBytes,
   getBaseSqliteDbPathFromWalOrShm,
+  inspectSqliteCompanions,
   isLockFilename,
   isPathInsideOrEqual,
   isSqliteDbFilename,
@@ -38,6 +40,7 @@ const BACKUP_PRIORITY_ROOTS = new Set(['conversations', 'annotations', 'brain'])
 const TELEMETRY_CACHE_TTL_MS = 10_000;
 const TELEMETRY_CACHE_MAX_ENTRIES = 64;
 const TELEMETRY_TRANSCRIPT_READ_CAP = 512 * 1024;
+const TELEMETRY_TRANSCRIPT_TURN_SCAN_CAP = 8 * 1024 * 1024;
 const TELEMETRY_NOV_JSON_MAX_BYTES = 256 * 1024;
 const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
@@ -78,23 +81,6 @@ function readFilePrefixNoFollowSync(filePath, maxBytes) {
       try { fs.closeSync(fd); } catch {}
     }
   }
-}
-
-function countNonEmptyLinesInBuf(buf) {
-  if (!buf || buf.length === 0) return 0;
-  let lines = 0;
-  let hasContentOnLine = false;
-  for (let i = 0; i < buf.length; i += 1) {
-    const b = buf[i];
-    if (b === 0x0a) {
-      if (hasContentOnLine) lines += 1;
-      hasContentOnLine = false;
-    } else if (b !== 0x0d && b !== 0x20 && b !== 0x09) {
-      hasContentOnLine = true;
-    }
-  }
-  if (hasContentOnLine) lines += 1;
-  return lines;
 }
 
 function readSafeNovXraySummary(novDataDir) {
@@ -181,10 +167,11 @@ function readSafeNovXraySummary(novDataDir) {
     const rawCid = String(src.cascadeId || src.sessionId || '').trim();
     const safeCid = rawCid && SESSION_ID_RE.test(rawCid) ? rawCid : null;
     const sessionCount = toPosNum(src.sessionCount ?? src.sessionsCount);
+    const turnCount = toPosNum(src.turnCount ?? src.turns);
     const totalTokens = toPosNum(src.totalTokens ?? usedTokens);
     const cacheHitPct = toPosNum(src.cacheHitPct);
 
-    if (usedTokens === null && usedFraction === null && totalTokens === null && sessionCount === null) {
+    if (usedTokens === null && usedFraction === null && totalTokens === null && sessionCount === null && turnCount === null) {
       continue;
     }
 
@@ -198,6 +185,7 @@ function readSafeNovXraySummary(novDataDir) {
         ...(totalTokens !== null ? { totalTokens: Math.round(totalTokens) } : {}),
         ...(cacheHitPct !== null ? { cacheHitPct: Math.min(100, Math.round(cacheHitPct)) } : {}),
         ...(sessionCount !== null ? { sessionCount: Math.round(sessionCount) } : {}),
+        ...(turnCount !== null ? { turnCount: Math.round(turnCount) } : {}),
         mtimeMs: prefix.mtimeMs,
       },
       skippedSymlinks,
@@ -293,11 +281,293 @@ export function readLocalTelemetrySnapshot({
 
       const prefix = readFilePrefixNoFollowSync(realTp, TELEMETRY_TRANSCRIPT_READ_CAP);
       if (!prefix) continue;
-      const sampleLines = countNonEmptyLinesInBuf(prefix.buf);
+
+      const ROLE_PRIORITY = { role: 4, author: 3, sender: 2, type: 1 };
+      const createLineMetricsScanner = () => {
+        let nonEmptyLines = 0;
+        let jsonRoleRows = 0;
+        let userTurns = 0;
+
+        let lineHasNonWs = false;
+        let isObjLine = false;
+        let lineChunks = [];
+        let lineBytes = 0;
+        let lineOverflow = false;
+        let braceDepth = 0;
+        let bracketDepth = 0;
+        let inStr = false;
+        let esc = false;
+        let uHexLeft = 0;
+        let uHexBuf = '';
+        let strVal = '';
+        let strTooLong = false;
+        let phase = 'key'; // 'key' | 'colon' | 'val' | 'after'
+        let pendingKey = '';
+        let roleRank = 0;
+        let capturedRole = '';
+
+        const resetLine = () => {
+          lineHasNonWs = false;
+          isObjLine = false;
+          lineChunks = [];
+          lineBytes = 0;
+          lineOverflow = false;
+          braceDepth = 0;
+          bracketDepth = 0;
+          inStr = false;
+          esc = false;
+          uHexLeft = 0;
+          uHexBuf = '';
+          strVal = '';
+          strTooLong = false;
+          phase = 'key';
+          pendingKey = '';
+          roleRank = 0;
+          capturedRole = '';
+        };
+
+        const flushLine = () => {
+          if (lineHasNonWs) nonEmptyLines += 1;
+          if (isObjLine) {
+            if (!lineOverflow && lineBytes > 0) {
+              try {
+                const rawStr = lineChunks.length === 1 ? lineChunks[0].toString('utf8') : Buffer.concat(lineChunks, lineBytes).toString('utf8');
+                const obj = JSON.parse(rawStr.trim());
+                const rawRole = obj?.role ?? obj?.author ?? obj?.sender ?? obj?.type;
+                if (typeof rawRole === 'string' && rawRole.trim()) {
+                  jsonRoleRows += 1;
+                  if (rawRole.trim().toLowerCase() === 'user') userTurns += 1;
+                }
+              } catch {}
+            } else if (capturedRole) {
+              jsonRoleRows += 1;
+              if (capturedRole === 'user') userTurns += 1;
+            }
+          }
+          resetLine();
+        };
+
+        const feedByte = (b) => {
+          if (b === 0x0a) {
+            flushLine();
+            return;
+          }
+          if (!lineHasNonWs) {
+            if (b === 0x20 || b === 0x09 || b === 0x0d) return;
+            lineHasNonWs = true;
+            isObjLine = b === 0x7b;
+          }
+          if (!isObjLine) return;
+          if (!lineOverflow) {
+            if (lineBytes + 1 <= 65536) {
+              lineBytes += 1;
+            } else {
+              lineOverflow = true;
+              lineChunks = [];
+            }
+          }
+          if (inStr) {
+            const wantToken = braceDepth === 1 && bracketDepth === 0 && !strTooLong && (phase === 'key' || (phase === 'val' && pendingKey));
+            if (uHexLeft > 0) {
+              const isHex = (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x46) || (b >= 0x61 && b <= 0x66);
+              if (!isHex) {
+                uHexLeft = 0;
+                uHexBuf = '';
+                strTooLong = true;
+                if (b !== 0x22) return;
+              } else {
+                uHexBuf += String.fromCharCode(b);
+                uHexLeft -= 1;
+                if (uHexLeft === 0) {
+                  const cp = parseInt(uHexBuf, 16);
+                  uHexBuf = '';
+                  if (wantToken && strVal.length < 48) strVal += String.fromCharCode(cp);
+                  else strTooLong = true;
+                }
+                return;
+              }
+            }
+            if (esc) {
+              esc = false;
+              if (b === 0x75) {
+                uHexLeft = 4;
+                uHexBuf = '';
+              } else if (!wantToken) {
+                // ignore escapes inside long content values
+              } else if (strVal.length < 48 && (b === 0x22 || b === 0x5c || b === 0x2f)) {
+                strVal += String.fromCharCode(b);
+              } else if (strVal.length < 48 && (b === 0x62 || b === 0x66 || b === 0x6e || b === 0x72 || b === 0x74)) {
+                const ctrlChar = b === 0x62 ? '\b' : b === 0x66 ? '\f' : b === 0x6e ? '\n' : b === 0x72 ? '\r' : '\t';
+                strVal += ctrlChar;
+              } else {
+                strTooLong = true;
+              }
+              return;
+            }
+            if (b === 0x5c) {
+              esc = true;
+              return;
+            }
+            if (b === 0x22) {
+              inStr = false;
+              if (braceDepth === 1 && bracketDepth === 0 && !strTooLong && uHexLeft === 0) {
+                const tok = strVal.trim().toLowerCase();
+                if (phase === 'key') {
+                  if (ROLE_PRIORITY[tok]) {
+                    pendingKey = tok;
+                    phase = 'colon';
+                  } else {
+                    pendingKey = '';
+                    phase = 'after';
+                  }
+                } else if (phase === 'val' && pendingKey) {
+                  const rank = ROLE_PRIORITY[pendingKey] || 0;
+                  if (tok && rank > roleRank) {
+                    roleRank = rank;
+                    capturedRole = tok;
+                  }
+                  pendingKey = '';
+                  phase = 'after';
+                }
+              }
+              uHexLeft = 0;
+              uHexBuf = '';
+              strVal = '';
+              strTooLong = false;
+              return;
+            }
+            if (wantToken) {
+              if (strVal.length < 48 && b >= 0x20 && b <= 0x7e) {
+                strVal += String.fromCharCode(b);
+              } else {
+                strTooLong = true;
+              }
+            }
+            return;
+          }
+          if (b === 0x22) {
+            inStr = true;
+            strVal = '';
+            strTooLong = false;
+            return;
+          }
+          if (b === 0x7b) {
+            braceDepth += 1;
+            if (braceDepth === 2 && bracketDepth === 0 && phase === 'val') {
+              pendingKey = '';
+              phase = 'after';
+            }
+            return;
+          }
+          if (b === 0x7d) {
+            if (braceDepth > 0) braceDepth -= 1;
+            return;
+          }
+          if (braceDepth === 1) {
+            if (b === 0x5b) {
+              bracketDepth += 1;
+              if (phase === 'val') {
+                pendingKey = '';
+                phase = 'after';
+              }
+              return;
+            }
+            if (b === 0x5d) {
+              if (bracketDepth > 0) bracketDepth -= 1;
+              return;
+            }
+            if (bracketDepth === 0) {
+              if (b === 0x3a && phase === 'colon') {
+                phase = 'val';
+              } else if (b === 0x2c) {
+                pendingKey = '';
+                phase = 'key';
+              }
+            }
+          }
+        };
+
+        const feedBuffer = (chunk) => {
+          if (!chunk || chunk.length === 0) return;
+          let lineStart = 0;
+          for (let i = 0; i < chunk.length; i += 1) {
+            const b = chunk[i];
+            if (!lineOverflow && isObjLine && b !== 0x0a && lineBytes + 1 <= 65536) {
+              // Fast path handles short JSON.parse buffering below per-line slice
+            }
+            if (b === 0x0a) {
+              if (!lineOverflow && isObjLine && i > lineStart) {
+                const seg = chunk.subarray(lineStart, i);
+                if (lineBytes <= 65536) lineChunks.push(seg);
+              }
+              flushLine();
+              lineStart = i + 1;
+              continue;
+            }
+            feedByte(b);
+          }
+          if (!lineOverflow && isObjLine && chunk.length > lineStart && lineBytes <= 65536) {
+            lineChunks.push(Buffer.from(chunk.subarray(lineStart)));
+          }
+        };
+
+        return {
+          feedBuffer,
+          finish(treatPartialEofAsComplete = true) {
+            if (treatPartialEofAsComplete) flushLine();
+            else resetLine();
+            return { nonEmptyLines, jsonRoleRows, userTurns };
+          },
+        };
+      };
+
+      const scanTranscriptBoundedNoFollowSync = (targetPath, firstPrefix, maxBytes) => {
+        if (!firstPrefix.truncated) {
+          const sc = createLineMetricsScanner();
+          sc.feedBuffer(firstPrefix.buf);
+          const m = sc.finish(true);
+          return { ...m, bytesRead: firstPrefix.buf.length, truncatedAtCap: false };
+        }
+        let fd = null;
+        try {
+          let flags = fs.constants.O_RDONLY;
+          if (process.platform !== 'win32' && typeof fs.constants?.O_NOFOLLOW === 'number') {
+            flags |= fs.constants.O_NOFOLLOW;
+          }
+          fd = fs.openSync(targetPath, flags);
+          const st = fs.fstatSync(fd);
+          if (!st.isFile()) return null;
+          const sc = createLineMetricsScanner();
+          const chunkBuf = Buffer.allocUnsafe(64 * 1024);
+          let totalRead = 0;
+          const cap = Math.min(st.size, maxBytes);
+          while (totalRead < cap) {
+            const want = Math.min(chunkBuf.length, cap - totalRead);
+            const n = fs.readSync(fd, chunkBuf, 0, want, totalRead);
+            if (n <= 0) break;
+            sc.feedBuffer(chunkBuf.subarray(0, n));
+            totalRead += n;
+          }
+          const truncatedAtCap = st.size > maxBytes;
+          const m = sc.finish(!truncatedAtCap);
+          return { ...m, bytesRead: totalRead, truncatedAtCap };
+        } catch {
+          return null;
+        } finally {
+          if (fd !== null) {
+            try { fs.closeSync(fd); } catch {}
+          }
+        }
+      };
+
+      const scanned = scanTranscriptBoundedNoFollowSync(realTp, prefix, TELEMETRY_TRANSCRIPT_TURN_SCAN_CAP);
+      if (!scanned) continue;
       const stepCount =
-        prefix.truncated && prefix.buf.length > 0 && sampleLines > 0
-          ? Math.max(sampleLines, Math.round((sampleLines * prefix.size) / prefix.buf.length))
-          : sampleLines;
+        scanned.truncatedAtCap && scanned.bytesRead > 0 && scanned.nonEmptyLines > 0
+          ? Math.max(scanned.nonEmptyLines, Math.round((scanned.nonEmptyLines * prefix.size) / scanned.bytesRead))
+          : scanned.nonEmptyLines;
+      // Never extrapolate turnCount from raw file size when truncated past scan cap
+      const turnCount = !scanned.truncatedAtCap && scanned.jsonRoleRows > 0 ? scanned.userTurns : null;
       const usedTokens =
         prefix.size > 0 || stepCount > 0
           ? Math.max(2000, Math.round(prefix.size / 3.6) + stepCount * 420 + 4000)
@@ -308,6 +578,7 @@ export function readLocalTelemetrySnapshot({
         transcriptPath: toPosixRel(resolvedDataDir, tp),
         bytes: prefix.size,
         stepCount,
+        ...(turnCount !== null ? { turnCount } : {}),
         estimated: prefix.truncated,
         usedTokens,
         maxTokens: DEFAULT_CONTEXT_MAX_TOKENS,
@@ -524,9 +795,11 @@ export function createStorageBackup({
 
   const resolvedSrc = path.resolve(expandTildePath(dataDir || DEFAULT_DATA_DIR));
   const resolvedOut = path.resolve(expandTildePath(String(outDir)));
+  const realSrcCheck = canonicalizeAllowMissingSync(resolvedSrc);
+  const realOutCheck = canonicalizeAllowMissingSync(resolvedOut);
 
-  // Prevent infinite recursion when outDir is equal to or inside dataDir
-  if (isPathInsideOrEqual(resolvedOut, resolvedSrc)) {
+  // Prevent infinite recursion when outDir is equal to or inside dataDir (both lexical and canonical realpath)
+  if (isPathInsideOrEqual(resolvedOut, resolvedSrc) || isPathInsideOrEqual(realOutCheck, realSrcCheck)) {
     throw new Error('Backup outDir cannot be the same as or inside source dataDir (infinite recursion risk)');
   }
 
@@ -548,7 +821,10 @@ export function createStorageBackup({
       warnings: ['Source dataDir does not exist'],
       fileCount: 0,
       totalBytes: 0,
+      bytesWritten: 0,
       copiedFiles: 0,
+      skippedCount: 0,
+      failedCount: 0,
       files: [],
       skipped: [],
     };
@@ -560,32 +836,44 @@ export function createStorageBackup({
   const skippedActiveDbs = [];
   const skippedOversizedFiles = [];
   const skippedOverTotalBudget = [];
+  const skippedDepthDirs = [];
+  const skippedUnreadablePaths = [];
+  const skippedSpecialPaths = [];
   const candidateFiles = [];
   const files = [];
   const skipped = [];
 
   const checkSqliteActiveLock = (dbFullPath, dbRelPath) => {
-    const walStat = safeLstat(`${dbFullPath}-wal`);
-    const shmStat = safeLstat(`${dbFullPath}-shm`);
-    const walExists = Boolean(walStat && !walStat.isSymbolicLink() && walStat.isFile());
-    const shmExists = Boolean(shmStat && !shmStat.isSymbolicLink() && shmStat.isFile());
-    const walBytes = walExists ? walStat.size : 0;
-    const shmBytes = shmExists ? shmStat.size : 0;
-    const isActive = Boolean((walExists && walBytes > 0) || (shmExists && shmBytes > 0));
-    if (isActive && !activeDbSet.has(dbRelPath)) {
+    const comp = inspectSqliteCompanions(dbFullPath);
+    if (comp.active && !activeDbSet.has(dbRelPath)) {
       activeDbSet.add(dbRelPath);
       activeDbPaths.push(dbRelPath);
       warnings.push(
-        `SQLite WAL/SHM active (${dbRelPath}: wal=${walBytes} B, shm=${shmBytes} B). Close Antigravity before modifying or copying SQLite files directly.`
+        `SQLite journal/WAL active (${dbRelPath}: wal=${comp.walBytes} B, shm=${comp.shmBytes} B, journal=${comp.journalBytes} B). Close Antigravity before modifying or copying SQLite files directly.`
       );
     }
-    return isActive;
+    return comp.active;
   };
 
   walkDirectorySafe(resolvedSrc, {
     getMaxDepth: (relPath) => (relPath === 'brain' || relPath.startsWith('brain/') ? MAX_WALK_DEPTH + 2 : MAX_WALK_DEPTH),
     onSymlink: ({ relPath }) => {
       skipped.push({ relPath, reason: 'symlink' });
+    },
+    onDepthLimit: ({ relPath, depth, maxDepth }) => {
+      const rp = relPath || '.';
+      skippedDepthDirs.push(rp);
+      skipped.push({ relPath: rp, reason: 'depth-limit-exceeded', depth, maxDepth });
+    },
+    onUnreadable: ({ relPath, code }) => {
+      const rp = relPath || '.';
+      skippedUnreadablePaths.push(rp);
+      skipped.push({ relPath: rp, reason: `unreadable: ${code || 'READ_ERROR'}` });
+    },
+    onSpecial: ({ relPath }) => {
+      const rp = relPath || '.';
+      skippedSpecialPaths.push(rp);
+      skipped.push({ relPath: rp, reason: 'special-file' });
     },
     onFile: ({ fullPath, relPath, name, stat }) => {
       const topSegment = relPath.split('/')[0];
@@ -654,12 +942,43 @@ export function createStorageBackup({
       `Skipped ${skippedOverTotalBudget.length} file(s) exceeding maxTotalBytes budget (${formatBytes(totalByteLimit)}).`
     );
   }
+  if (skippedDepthDirs.length > 0) {
+    warnings.push(
+      `Skipped ${skippedDepthDirs.length} deep director(y/ies) exceeding traversal depth cap: ${skippedDepthDirs.slice(0, 5).join(', ')}`
+    );
+  }
+  if (skippedUnreadablePaths.length > 0) {
+    warnings.push(
+      `Skipped ${skippedUnreadablePaths.length} unreadable path(s) during directory scan: ${skippedUnreadablePaths.slice(0, 5).join(', ')}`
+    );
+  }
+  if (skippedSpecialPaths.length > 0) {
+    warnings.push(
+      `Skipped ${skippedSpecialPaths.length} special filesystem entr(y/ies) (FIFO/socket/device): ${skippedSpecialPaths.slice(0, 5).join(', ')}`
+    );
+  }
 
+  const hasReadErrors = skippedUnreadablePaths.length > 0;
   const totalBytes = plannedBytes;
 
   if (dryRun) {
+    const conflicts = [];
+    for (const f of files) {
+      const destCandidate = path.join(resolvedOut, ...f.relPath.split('/'));
+      const st = safeLstat(destCandidate);
+      if (st) {
+        conflicts.push({
+          relPath: f.relPath,
+          kind: st.isSymbolicLink() ? 'symlink' : st.isDirectory() ? 'directory' : 'existing-file',
+        });
+      }
+    }
+    if (conflicts.length > 0) {
+      warnings.push(`${conflicts.length} file(s) already exist at destination and would be replaced on backup`);
+    }
     return {
-      ok: true,
+      ok: !hasReadErrors,
+      ...(hasReadErrors ? { partial: true, hasReadErrors: true, unreadableCount: skippedUnreadablePaths.length } : {}),
       exists: true,
       dryRun: true,
       dataDir: resolvedSrc,
@@ -669,7 +988,12 @@ export function createStorageBackup({
       warnings,
       fileCount: files.length,
       totalBytes,
+      bytesWritten: 0,
       copiedFiles: 0,
+      skippedCount: skipped.length,
+      failedCount: 0,
+      conflictCount: conflicts.length,
+      conflicts,
       files: files.map(({ relPath, bytes }) => ({ relPath, bytes })),
       skipped,
     };
@@ -683,6 +1007,10 @@ export function createStorageBackup({
   fs.mkdirSync(resolvedOut, { recursive: true });
   assertNoSymlinkAncestors(resolvedOut);
   const realDestRoot = canonicalRealpathSync(resolvedOut);
+  const realSrcRoot = canonicalRealpathSync(resolvedSrc);
+  if (isPathInsideOrEqual(realDestRoot, realSrcRoot)) {
+    throw new Error('Backup outDir cannot be the same as or inside source dataDir (infinite recursion risk)');
+  }
 
   let copiedFiles = 0;
   let copiedBytes = 0;
@@ -693,6 +1021,38 @@ export function createStorageBackup({
     const destPath = path.join(resolvedOut, ...f.relPath.split('/'));
     if (!isPathWithinBase(destPath, resolvedOut)) {
       throw new Error(`Security violation: backup destination escapes outDir (${destPath})`);
+    }
+    let srcPreStat;
+    try {
+      srcPreStat = fs.lstatSync(f.srcPath);
+    } catch (err) {
+      const errReason = `copy-failed: ${err?.code || 'ERR_LSTAT'}`;
+      skipped.push({ relPath: f.relPath, bytes: f.bytes, reason: errReason });
+      copyErrors.push({ relPath: f.relPath, reason: errReason });
+      continue;
+    }
+    if (srcPreStat.isSymbolicLink() || !srcPreStat.isFile()) {
+      const errReason = srcPreStat.isSymbolicLink()
+        ? 'copy-failed: ENOTREG_SOURCE_SYMLINK'
+        : 'copy-failed: ENOTREG_SOURCE';
+      skipped.push({ relPath: f.relPath, bytes: f.bytes, reason: errReason });
+      copyErrors.push({ relPath: f.relPath, reason: errReason });
+      continue;
+    }
+    let realFileSrc;
+    try {
+      realFileSrc = canonicalRealpathSync(f.srcPath);
+    } catch (err) {
+      if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR' || err?.code === 'EACCES') {
+        const errReason = `copy-failed: ${err.code}`;
+        skipped.push({ relPath: f.relPath, bytes: f.bytes, reason: errReason });
+        copyErrors.push({ relPath: f.relPath, reason: errReason });
+        continue;
+      }
+      throw err;
+    }
+    if (isPathInsideOrEqual(realFileSrc, realDestRoot) || isPathInsideOrEqual(realFileSrc, resolvedOut)) {
+      throw new Error(`Security violation: source file resolves inside backup outDir (${f.srcPath})`);
     }
     // Check every directory segment inside destRoot and the target file itself against symlinks/junctions
     const relParent = path.relative(resolvedOut, path.dirname(destPath));
@@ -720,9 +1080,20 @@ export function createStorageBackup({
     if (!isPathWithinBase(realParentDir, realDestRoot)) {
       throw new Error(`Security violation: resolved backup parent escapes destRoot (${destPath})`);
     }
+    const realDestFile = path.join(realParentDir, path.basename(destPath));
+    if (realDestFile === realFileSrc) {
+      throw new Error(`Backup source and destination resolve to identical file (${destPath})`);
+    }
     const postDestStat = safeLstat(destPath);
     if (postDestStat && postDestStat.isSymbolicLink()) {
       throw new Error(`Security violation: refusing symlink target inside backup destination (${destPath})`);
+    }
+
+    const isSqlite = isSqliteDbFilename(path.basename(f.srcPath));
+    if (isSqlite && checkSqliteActiveLock(f.srcPath, f.relPath)) {
+      skippedActiveDbs.push(f.relPath);
+      skipped.push({ relPath: f.relPath, bytes: f.bytes, reason: 'sqlite-wal-active' });
+      continue;
     }
 
     const remainingTotalBytes = totalByteLimit - copiedBytes;
@@ -731,6 +1102,84 @@ export function createStorageBackup({
       continue;
     }
     const perFileMaxBytes = Math.min(fileByteLimit, remainingTotalBytes);
+
+    if (isSqlite) {
+      const readPreciseLstat = (p) => {
+        try {
+          return fs.lstatSync(p, { bigint: true });
+        } catch {
+          return null;
+        }
+      };
+      const preSrcStat = readPreciseLstat(f.srcPath);
+      const stageDest = path.join(
+        path.dirname(destPath),
+        `.${path.basename(destPath)}.bakstage.${process.pid}.${Date.now()}`
+      );
+      try {
+        try { fs.rmSync(stageDest, { force: true }); } catch {}
+        const actualCopied = copyFileFn(f.srcPath, stageDest, realDestRoot, { maxBytes: perFileMaxBytes });
+        const concurrentLock = checkSqliteActiveLock(f.srcPath, f.relPath);
+        const postSrcStat = readPreciseLstat(f.srcPath);
+        const srcMutated =
+          !preSrcStat ||
+          !postSrcStat ||
+          preSrcStat.isSymbolicLink() ||
+          postSrcStat.isSymbolicLink() ||
+          !postSrcStat.isFile() ||
+          postSrcStat.dev !== preSrcStat.dev ||
+          postSrcStat.ino !== preSrcStat.ino ||
+          postSrcStat.size !== preSrcStat.size ||
+          postSrcStat.mtimeNs !== preSrcStat.mtimeNs ||
+          postSrcStat.ctimeNs !== preSrcStat.ctimeNs;
+
+        if (concurrentLock || srcMutated) {
+          try { fs.rmSync(stageDest, { force: true }); } catch {}
+          if (srcMutated && !concurrentLock) {
+            if (!activeDbSet.has(f.relPath)) {
+              activeDbSet.add(f.relPath);
+              activeDbPaths.push(f.relPath);
+            }
+            warnings.push(
+              `Skipped SQLite database modified during backup (${f.relPath}); discarded inconsistent copy.`
+            );
+          }
+          const driftReason = concurrentLock ? 'sqlite-wal-active-during-copy' : 'sqlite-concurrent-write';
+          skippedActiveDbs.push(f.relPath);
+          skipped.push({
+            relPath: f.relPath,
+            bytes: f.bytes,
+            reason: driftReason,
+          });
+          copyErrors.push({ relPath: f.relPath, reason: driftReason });
+          continue;
+        }
+
+        const stageStat = safeLstat(stageDest);
+        if (stageStat) {
+          if (stageStat.isSymbolicLink() || !stageStat.isFile()) {
+            throw new Error(`Security violation: staged SQLite backup is not a regular file (${stageDest})`);
+          }
+          fs.renameSync(stageDest, destPath);
+        } else if (copyFileFn === copyFileSafeAtomic) {
+          throw Object.assign(new Error(`Staged SQLite backup missing before commit (${stageDest})`), {
+            code: 'STAGE_MISSING',
+          });
+        }
+        const recordedBytes =
+          typeof actualCopied === 'number' && Number.isFinite(actualCopied) ? actualCopied : f.bytes;
+        copiedFiles += 1;
+        copiedBytes += recordedBytes;
+        copiedList.push({ relPath: f.relPath, bytes: recordedBytes });
+      } catch (err) {
+        try { fs.rmSync(stageDest, { force: true }); } catch {}
+        if (/Security violation/i.test(err?.message || '')) throw err;
+        const errReason = `copy-failed: ${err?.code || err?.message || 'error'}`;
+        skipped.push({ relPath: f.relPath, bytes: f.bytes, reason: errReason });
+        copyErrors.push({ relPath: f.relPath, reason: errReason });
+      }
+      continue;
+    }
 
     try {
       const actualCopied = copyFileFn(f.srcPath, destPath, realDestRoot, { maxBytes: perFileMaxBytes });
@@ -750,19 +1199,29 @@ export function createStorageBackup({
     warnings.push(`Failed to copy ${copyErrors.length} file(s): ${copyErrors.map((e) => `${e.relPath} (${e.reason})`).join(', ')}`);
   }
 
+  const isPartial = copyErrors.length > 0 || hasReadErrors;
   return {
-    ok: copyErrors.length === 0,
-    ...(copyErrors.length > 0 ? { partial: true, copyErrors } : {}),
+    ok: !isPartial,
+    ...(isPartial
+      ? {
+          partial: true,
+          ...(copyErrors.length > 0 ? { copyErrors } : {}),
+          ...(hasReadErrors ? { hasReadErrors: true, unreadableCount: skippedUnreadablePaths.length } : {}),
+        }
+      : {}),
     exists: true,
     dryRun: false,
     dataDir: resolvedSrc,
     outDir: resolvedOut,
-    walActive,
-    activeDbPaths,
+    walActive: activeDbPaths.length > 0 || walActive,
+    activeDbPaths: [...activeDbPaths].sort((a, b) => a.localeCompare(b)),
     warnings,
     fileCount: files.length,
     totalBytes: copiedBytes,
+    bytesWritten: copiedBytes,
     copiedFiles,
+    skippedCount: skipped.length,
+    failedCount: copyErrors.length,
     files: copiedList,
     skipped,
   };
@@ -801,8 +1260,14 @@ export async function runStorageDoctorCli(argv = process.argv.slice(2)) {
     if (opts.json) {
       console.log(JSON.stringify(res, null, 2));
     } else {
-      const mode = res.dryRun ? 'DRY RUN' : res.partial || !res.ok ? 'BACKUP PARTIAL' : 'BACKUP COMPLETE';
-      const actualFiles = Number.isInteger(res.copiedFiles) ? res.copiedFiles : res.fileCount;
+      const mode = res.dryRun
+        ? !res.ok || res.partial
+          ? 'DRY RUN PARTIAL'
+          : 'DRY RUN'
+        : res.partial || !res.ok
+          ? 'BACKUP PARTIAL'
+          : 'BACKUP COMPLETE';
+      const actualFiles = res.dryRun ? res.fileCount : Number.isInteger(res.copiedFiles) ? res.copiedFiles : res.fileCount;
       const errCount = Array.isArray(res.copyErrors) ? res.copyErrors.length : 0;
       const errSuffix = errCount > 0 ? `, ${errCount} failed (planned ${res.fileCount})` : '';
       console.log(`[storage-doctor] ${mode}: ${actualFiles} file(s)${errSuffix}, ${formatBytes(res.totalBytes)} -> ${res.outDir}`);

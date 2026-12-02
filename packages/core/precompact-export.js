@@ -73,13 +73,25 @@
 
   function extractConversationTurns(doc, scopeEl = null) {
     if (!doc || typeof doc.querySelector !== 'function') return [];
-    const scopedConv =
-      scopeEl && scopeEl.isConnected !== false
-        ? scopeEl.getAttribute?.('data-testid') === 'conversation-view'
-          ? scopeEl
-          : scopeEl.querySelector?.('[data-testid="conversation-view"]')
-        : null;
-    const conv = scopedConv || doc.querySelector('[data-testid="conversation-view"]') || doc.body;
+    const hasExplicitScope =
+      Boolean(scopeEl) &&
+      scopeEl !== doc &&
+      scopeEl !== doc.body &&
+      scopeEl !== doc.documentElement;
+    if (hasExplicitScope && scopeEl.isConnected === false) return [];
+    const scopedConv = hasExplicitScope
+      ? scopeEl.getAttribute?.('data-testid') === 'conversation-view'
+        ? scopeEl
+        : scopeEl.querySelector?.('[data-testid="conversation-view"]')
+      : null;
+    const hasDirectTurns =
+      hasExplicitScope &&
+      !scopedConv &&
+      Boolean(scopeEl.querySelector?.('[data-testid="user-message-bubble"], [data-testid="user-message-content"]'));
+    // Explicit pane scope must stay isolated: never fall back to another split pane or full document body.
+    const conv = hasExplicitScope
+      ? scopedConv || (hasDirectTurns ? scopeEl : null)
+      : doc.querySelector('[data-testid="conversation-view"]') || doc.body;
     if (!conv || typeof conv.querySelectorAll !== 'function') return [];
 
     const nodes = Array.from(
@@ -89,6 +101,7 @@
     );
     const turns = [];
     let current = null;
+    let leadingAssistant = '';
     const seenEl = new Set();
 
     for (const el of nodes) {
@@ -102,16 +115,24 @@
       if (!text) continue;
 
       if (tid === 'user-message-bubble' || tid === 'user-message-content') {
-        current = { turnNum: turns.length + 1, user: text, assistant: '' };
+        current = {
+          turnNum: turns.length + 1,
+          user: text,
+          assistant: '',
+          ...(leadingAssistant && turns.length === 0 ? { introAssistant: leadingAssistant } : {}),
+        };
+        leadingAssistant = '';
         turns.push(current);
       } else {
         if (!current) {
-          current = { turnNum: turns.length + 1, user: '', assistant: text };
-          turns.push(current);
+          leadingAssistant = leadingAssistant ? `${leadingAssistant}\n\n${text}` : text;
         } else {
           current.assistant = current.assistant ? `${current.assistant}\n\n${text}` : text;
         }
       }
+    }
+    if (turns.length === 0 && leadingAssistant) {
+      turns.push({ turnNum: 1, user: '', assistant: leadingAssistant });
     }
     return turns;
   }
@@ -214,8 +235,10 @@
     const fmt = i18nMod?.formatTemplate || ((t, v) => String(t).replace('{n}', v.n));
     const bmSet = bookmarks instanceof Set ? bookmarks : new Set(Array.isArray(bookmarks) ? bookmarks : []);
 
-    const selected = onlyBookmarked && bmSet.size > 0 ? turns.filter((t) => bmSet.has(t.turnNum)) : turns;
-    if (selected.length === 0) return { ok: false, count: 0, markdown: '' };
+    const selected = onlyBookmarked ? turns.filter((t) => bmSet.has(t.turnNum)) : turns;
+    if (selected.length === 0) {
+      return { ok: false, count: 0, markdown: '', emptyBookmarks: Boolean(onlyBookmarked && bmSet.size === 0) };
+    }
 
     const lines = [
       `# ${S.mdTitle}`,

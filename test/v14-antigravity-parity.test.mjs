@@ -322,7 +322,7 @@ test('1. agy-NOV v1.2 feed parity: unwraps snap.summary, supports verify=blocked
       nov: { connected: true, verifyBlocked: true, healthScore: 92, blockedCount: 3 },
     });
     const novSeg = segs.find((x) => x.id === 'nov');
-    assert.ok(novSeg && novSeg.text.includes('NOV ⛔'));
+    assert.ok(novSeg && novSeg.text.includes('Verify blocked'));
     assert.ok(String(novSeg.title || '').includes('92'));
   });
 });

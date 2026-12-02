@@ -645,6 +645,17 @@ test('sag-cli routes launch --dry-run --json, keepalive --once --json, and help 
     const cliRes = await runSagCli(['launch', '--dry-run', '--json', '--port=9222'], {
       stdout: (s) => lines.push(s),
       stderr: () => {},
+      deps: {
+        platform: 'linux',
+        homeDir,
+        env: {},
+        statePath: path.join(homeDir, '.gemini', 'antigravity', 'agy-sag', 'launch-state.json'),
+        execFileFn: async () => ({ stdout: '' }),
+        existsSyncFn: () => false,
+        discoverPort: () => null,
+        listTargets: async () => { throw new Error('Should not listTargets during launch dry-run'); },
+        evalTarget: async () => { throw new Error('Should not evalTarget during launch dry-run'); },
+      },
     });
     assert.equal(cliRes.exitCode, 0);
     const parsed = JSON.parse(lines.join('\n'));
@@ -663,6 +674,7 @@ test('sag-cli routes launch --dry-run --json, keepalive --once --json, and help 
     const launchRes = await runLaunchCli(['--dry-run', '--json', '--port=9444'], {
       platform: 'linux',
       homeDir,
+      env: {},
       statePath,
       execFileFn: async () => ({ stdout: '' }),
       existsSyncFn: () => false,
@@ -674,15 +686,32 @@ test('sag-cli routes launch --dry-run --json, keepalive --once --json, and help 
     assert.equal(JSON.parse(outBuf.join('\n')).launchSpec.args[0], '--remote-debugging-port=9444');
 
     const kaBuf = [];
+    let kaTargetProbes = 0;
+    let kaEvalProbes = 0;
     const kaRes = await runKeepaliveCli(['--once', '--json', '--dry-run', '--port=9444'], {
       platform: 'linux',
       homeDir,
+      env: {},
       statePath,
+      execFileFn: async () => ({ stdout: '' }),
+      existsSyncFn: () => false,
       discoverPort: () => null,
+      listTargets: async () => {
+        kaTargetProbes += 1;
+        return [];
+      },
+      evalTarget: async () => {
+        kaEvalProbes += 1;
+        return { ok: true };
+      },
       out: { stdout: (s) => kaBuf.push(s), stderr: () => {} },
     });
-    assert.equal(kaRes.status, 'waiting-cdp');
-    assert.equal(JSON.parse(kaBuf.join('\n')).status, 'waiting-cdp');
+    assert.equal(kaRes.dryRun, true);
+    assert.equal(kaRes.status, 'dry-run');
+    assert.equal(kaRes.executed, false);
+    assert.equal(kaTargetProbes, 0, 'keepalive --dry-run must never query live IDE CDP targets');
+    assert.equal(kaEvalProbes, 0, 'keepalive --dry-run must never evaluate scripts on IDE targets');
+    assert.equal(JSON.parse(kaBuf.join('\n')).status, 'dry-run');
 
     // --remote-debugging-port=0 resolves activePort from DevToolsActivePort
     const devToolsDir = path.join(homeDir, '.config', 'Antigravity');

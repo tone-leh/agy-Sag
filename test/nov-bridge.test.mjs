@@ -845,7 +845,7 @@ test('8. sag-cli.mjs nov subcommands (status|enable|disable|preset|locale) & doc
     assert.equal(inspected.enabledCount, 9);
     assert.equal(inspected.totalModules, 13);
     assert.equal(inspected.configPath, path.join(dataDir, 'config.json'));
-    assert.equal(inspected.bridgeReady, true);
+    assert.equal(inspected.bridgeReady, false);
 
     const docReport = await runDoctor({
       homeDir,
@@ -857,17 +857,65 @@ test('8. sag-cli.mjs nov subcommands (status|enable|disable|preset|locale) & doc
       },
       discoverPort: () => null,
     });
+    assert.equal(docReport.novInstall.bridgeReady, false);
     const human = formatDoctorHuman(docReport);
     assert.ok(human.includes('双星协同：agy-NOV v2.0.0 + agy-Sag'));
-    assert.ok(human.includes('preset=power'));
-    assert.ok(human.includes('9/13 modules'));
+    assert.ok(human.includes('预设: power'));
+    assert.ok(human.includes('已开启 9 项功能'));
+    assert.equal(/9\/\d+\s*modules/i.test(human), false, 'Doctor human output must avoid X/Y modules fractions');
     assert.ok(human.includes(path.join(dataDir, 'config.json')));
-    assert.ok(human.includes('双星协同桥就绪'));
+    assert.equal(human.includes('已在活跃窗口挂载'), false, 'Doctor human output must not claim bridge active before host windows are connected');
+    assert.equal(human.includes('双星协同桥就绪'), false, 'Doctor human output must not claim bridge active before host windows are connected');
 
-    // Real CLI subprocess execution against isolated --data-dir
+    const mountedWithoutBridge = await runDoctor({
+      homeDir,
+      env: envWithData,
+      nodeInfo: { ok: true, version: 'v22.15.0', major: 22, hasWebSocket: true },
+      prismInstall: {
+        installed: { found: false, version: null, channel: null, unifiedSettingsHookReady: false },
+        devCheckout: { found: false, version: null, channel: null, unifiedSettingsHookReady: false },
+      },
+      discoverPort: () => 9222,
+      listTargets: async () => [
+        { type: 'page', title: 'Antigravity', url: 'vscode-file://vscode-app/index.html', webSocketDebuggerUrl: 'ws://127.0.0.1:9222/page/1' },
+      ],
+      evalTarget: async () => ({ sag: { state: 'mounted', bookmarkCount: 0, draftCount: 0 }, context: { usedPct: 12 }, obsidianPrism: { active: false } }),
+    });
+    assert.equal(mountedWithoutBridge.novInstall.bridgeReady, false);
+
+    const mountedReport = await runDoctor({
+      homeDir,
+      env: envWithData,
+      nodeInfo: { ok: true, version: 'v22.15.0', major: 22, hasWebSocket: true },
+      prismInstall: {
+        installed: { found: false, version: null, channel: null, unifiedSettingsHookReady: false },
+        devCheckout: { found: false, version: null, channel: null, unifiedSettingsHookReady: false },
+      },
+      discoverPort: () => 9222,
+      listTargets: async () => [
+        { type: 'page', title: 'Antigravity', url: 'vscode-file://vscode-app/index.html', webSocketDebuggerUrl: 'ws://127.0.0.1:9222/page/1' },
+      ],
+      evalTarget: async () => ({
+        sag: { state: 'mounted', bookmarkCount: 0, draftCount: 0 },
+        novSynergy: { bridgeConnected: true, bridgeAvailable: true },
+        context: { usedPct: 12 },
+        obsidianPrism: { active: false },
+      }),
+    });
+    assert.equal(mountedReport.novInstall.bridgeReady, true);
+    assert.ok(formatDoctorHuman(mountedReport).includes('已在活跃窗口挂载'));
+
+    // Real CLI subprocess execution against isolated --data-dir & sandboxed env
     const cliPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'cli', 'sag-cli.mjs');
     const subOut = execFileSync(process.execPath, [cliPath, 'nov', 'status', '--json', `--data-dir=${dataDir}`], {
       encoding: 'utf8',
+      env: {
+        ...envWithData,
+        HOME: homeDir,
+        USERPROFILE: homeDir,
+        XDG_CONFIG_HOME: path.join(homeDir, '.config'),
+        PATH: process.env.PATH || '',
+      },
     });
     const subParsed = JSON.parse(subOut);
     assert.equal(subParsed.ok, true);

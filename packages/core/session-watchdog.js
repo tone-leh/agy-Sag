@@ -14,6 +14,7 @@
 
   function computeConversationFingerprint(doc, snap, scopeEl = null) {
     let textLen = 0;
+    let textTail = '';
     let nodeCount = 0;
     let userCount = 0;
     let extraActivityLen = 0;
@@ -26,27 +27,37 @@
           : null;
       const conv = scopedConv || doc.querySelector('[data-testid="conversation-view"]');
       if (conv && typeof conv.querySelectorAll === 'function') {
-        const nodes = conv.querySelectorAll(
-          '[data-testid="planner-response-text"], [data-testid="agent-response"], [data-testid="user-message-bubble"]'
+        const isOwned = (el) => Boolean(
+          el?.getAttribute?.('data-ag-sag-owned') === '1' ||
+          el?.getAttribute?.('data-ag-sg-owned') === '1' ||
+          el?.closest?.('[data-ag-sag-owned="1"], [data-ag-sg-owned="1"]')
         );
+        const nodes = Array.from(
+          conv.querySelectorAll('[data-testid="planner-response-text"], [data-testid="agent-response"], [data-testid="user-message-bubble"]') || []
+        ).filter((n) => !isOwned(n));
         nodeCount = nodes.length;
         const last = nodes[nodes.length - 1];
-        if (last) textLen = String(last.textContent || '').length;
+        if (last) {
+          const raw = String(last.textContent || '');
+          textLen = raw.length;
+          textTail = raw.slice(-48);
+        }
         for (let i = 0; i < nodes.length; i += 1) {
           if (nodes[i]?.getAttribute?.('data-testid') === 'user-message-bubble') userCount += 1;
         }
-        const activityNodes = conv.querySelectorAll(
-          '[data-testid="thinking-collapsible-trigger"], [data-testid="tool-call-card"], [data-testid="changed-files-card"]'
-        );
+        const activityNodes = Array.from(
+          conv.querySelectorAll('[data-testid="thinking-collapsible-trigger"], [data-testid="tool-call-card"], [data-testid="changed-files-card"]') || []
+        ).filter((n) => !isOwned(n));
         if (activityNodes && activityNodes.length > 0) {
           const tail = activityNodes[activityNodes.length - 1];
-          extraActivityLen = activityNodes.length * 31 + String(tail?.textContent || '').length;
+          const tailTxt = String(tail?.textContent || '').replace(/\d+\s*[smh]\b|\d{1,2}:\d{2}/gi, '#');
+          extraActivityLen = activityNodes.length * 31 + tailTxt.length;
         }
       }
     }
     const tok = Math.max(0, Number(snap?.usedTokens) || 0);
     return {
-      domFp: `${nodeCount}:${textLen}:${userCount}:${extraActivityLen}`,
+      domFp: `${nodeCount}:${textLen}:${userCount}:${extraActivityLen}:${textTail}`,
       tok,
     };
   }
@@ -66,6 +77,9 @@
       if (!s) {
         s = {
           lastPct: null,
+          lastCommittedPct: null,
+          lastTurnCount: null,
+          wasStreaming: false,
           lastCompactedCount: 0,
           deltas: [],
           lastDeltaPct: 0,
@@ -133,21 +147,44 @@
       const pct = Number(snap.usedPct) || 0;
       const compactedCount = Number(snap.compactedCount) || 0;
 
-      // 1) Burn-rate & token spike tracking
+      const turnCount =
+        snap.turnCount !== null && snap.turnCount !== undefined && snap.turnCount !== '' && Number.isFinite(Number(snap.turnCount))
+          ? Number(snap.turnCount)
+          : null;
+
+      // 1) Burn-rate & token spike tracking (coalesce intra-turn streaming polls into turn delta)
       if (compactedCount > s.lastCompactedCount || (s.lastPct !== null && s.lastPct - pct >= 10)) {
         s.lastCompactedCount = Math.max(s.lastCompactedCount, compactedCount);
         resetBurn(s);
         s.lastPct = pct;
-      } else if (s.lastPct === null) {
+        s.lastCommittedPct = pct;
+        s.lastTurnCount = turnCount;
+        s.wasStreaming = Boolean(snap.streaming);
+      } else if (s.lastCommittedPct === null) {
         s.lastPct = pct;
-      } else if (pct > s.lastPct) {
-        const delta = pct - s.lastPct;
+        s.lastCommittedPct = pct;
+        s.lastTurnCount = turnCount;
+        s.wasStreaming = Boolean(snap.streaming);
+      } else if (snap.streaming) {
         s.lastPct = pct;
-        if (delta >= 1) {
+        s.wasStreaming = true;
+      } else {
+        const turnAdvanced = turnCount === null
+          ? (s.lastTurnCount === null ? true : Boolean(s.wasStreaming))
+          : Boolean(s.wasStreaming || (s.lastTurnCount !== null && turnCount > s.lastTurnCount));
+        const delta = pct - s.lastCommittedPct;
+        s.lastPct = pct;
+        const endedStream = s.wasStreaming;
+        s.wasStreaming = false;
+        if (turnCount !== null) s.lastTurnCount = Math.max(s.lastTurnCount ?? 0, turnCount);
+        if ((turnAdvanced || endedStream) && delta >= 1) {
+          s.lastCommittedPct = pct;
           s.deltas.push(delta);
           if (s.deltas.length > MAX_DELTAS) s.deltas.shift();
           s.lastDeltaPct = delta;
           s.spikeDetected = delta >= SPIKE_DELTA_PCT;
+        } else if (pct !== s.lastCommittedPct && (turnAdvanced || endedStream)) {
+          s.lastCommittedPct = pct;
         }
       }
 
@@ -273,6 +310,16 @@
       }
     }
 
+    function reanchorProgressTimestamps() {
+      const ts = nowFn();
+      for (const s of stateByCid.values()) {
+        if (s.streamingSince !== null && !s.stalled) {
+          s.lastProgressAt = ts;
+          s.stalledForSec = 0;
+        }
+      }
+    }
+
     function resetAll() {
       stateByCid.clear();
     }
@@ -305,6 +352,7 @@
       snoozeStall,
       dismissStall,
       setConfig,
+      reanchorProgressTimestamps,
       resetAll,
       getDebugState,
     };

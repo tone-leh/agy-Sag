@@ -376,42 +376,56 @@ test('buildInjectExpression preloads __agSagExtPacks within 1.6 MB and REMOVE_EX
   assert.ok(removedAttrs.includes('data-ag-sag-host-i18n'));
 });
 
-test('SagWatchDaemon._handleHostBridgePayload serves sag:ext_pack strictly by allowlist and rejects traversal', () => {
-  const daemon = new SagWatchDaemon({ port: 9222, intervalMs: 5000 });
-
-  // Valid zh-CN request
-  const okRes = daemon._handleHostBridgePayload(
-    JSON.stringify({ reqId: 'req-1', type: 'sag:ext_pack', payload: { locale: 'zh-CN' } })
-  );
-  assert.equal(okRes.ok, true);
-  assert.equal(okRes.reqId, 'req-1');
-  assert.equal(okRes.data.locale, 'zh-CN');
-  assert.ok(okRes.data.pack && typeof okRes.data.pack.exact === 'object');
-
-  // Path traversal & invalid locales
-  for (const badLoc of ['../en', '../../package', 'en', 'xx-YY', 'zh-CN\0', '', 123]) {
-    const badRes = daemon._handleHostBridgePayload(
-      JSON.stringify({ reqId: 'req-bad', type: 'sag:ext_pack', payload: { locale: badLoc } })
+test('SagWatchDaemon._handleHostBridgePayload serves sag:ext_pack strictly by allowlist and rejects traversal', async () => {
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const tmpIso = path.join(os.tmpdir(), 'ag-sag-ext-isolated-test');
+  const daemon = new SagWatchDaemon({
+    port: 9222,
+    intervalMs: 5000,
+    enableHostBridge: false,
+    discoverPort: () => null,
+    homeDir: tmpIso,
+    env: {},
+    translatorOpts: { cachePath: false },
+  });
+  try {
+    // Valid zh-CN request
+    const okRes = daemon._handleHostBridgePayload(
+      JSON.stringify({ reqId: 'req-1', type: 'sag:ext_pack', payload: { locale: 'zh-CN' } })
     );
-    assert.equal(badRes.ok, false, `locale ${JSON.stringify(badLoc)} must be rejected`);
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.reqId, 'req-1');
+    assert.equal(okRes.data.locale, 'zh-CN');
+    assert.ok(okRes.data.pack && typeof okRes.data.pack.exact === 'object');
+
+    // Path traversal & invalid locales
+    for (const badLoc of ['../en', '../../package', 'en', 'xx-YY', 'zh-CN\0', '', 123]) {
+      const badRes = daemon._handleHostBridgePayload(
+        JSON.stringify({ reqId: 'req-bad', type: 'sag:ext_pack', payload: { locale: badLoc } })
+      );
+      assert.equal(badRes.ok, false, `locale ${JSON.stringify(badLoc)} must be rejected`);
+    }
+
+    // Oversized payload (> 64KB)
+    const hugeRes = daemon._handleHostBridgePayload(
+      JSON.stringify({
+        reqId: 'req-huge',
+        type: 'sag:ext_pack',
+        payload: { locale: 'zh-CN', pad: 'a'.repeat(70000) },
+      })
+    );
+    assert.equal(hugeRes.ok, false);
+
+    // Stopped daemon rejects requests
+    daemon._stopped = true;
+    const stoppedRes = daemon._handleHostBridgePayload(
+      JSON.stringify({ reqId: 'req-stop', type: 'sag:ext_pack', payload: { locale: 'zh-CN' } })
+    );
+    assert.equal(stoppedRes.ok, false);
+  } finally {
+    daemon.stop();
   }
-
-  // Oversized payload (> 64KB)
-  const hugeRes = daemon._handleHostBridgePayload(
-    JSON.stringify({
-      reqId: 'req-huge',
-      type: 'sag:ext_pack',
-      payload: { locale: 'zh-CN', pad: 'a'.repeat(70000) },
-    })
-  );
-  assert.equal(hugeRes.ok, false);
-
-  // Stopped daemon rejects requests
-  daemon._stopped = true;
-  const stoppedRes = daemon._handleHostBridgePayload(
-    JSON.stringify({ reqId: 'req-stop', type: 'sag:ext_pack', payload: { locale: 'zh-CN' } })
-  );
-  assert.equal(stoppedRes.ok, false);
 });
 
 test('workbench /ext/<loc>.json serves valid locale packs and rejects traversal or unsupported locales', async () => {

@@ -24,29 +24,42 @@ import {
   getEnvCI,
 } from './constants.mjs';
 import { maskProxyUrl, validateEndpointUrl, validateProxyUrl } from './proxy-ssrf.mjs';
+import { readSafeJsonFile } from '../shared/bounded-io.mjs';
 
 let atomicWriteCounter = 0;
+
+export function resolveSagConfigDir({
+  platform = process.platform,
+  homeDir = os.homedir(),
+  env = process.env,
+} = {}) {
+  if (platform === 'win32') {
+    const rawHome = String(homeDir || os.homedir());
+    const winHome = /^[A-Za-z]:[\\/]/.test(rawHome) || rawHome.includes('\\') ? rawHome : path.win32.resolve(rawHome);
+    const appData = getEnvCI(env, 'APPDATA') || path.win32.join(winHome, 'AppData', 'Roaming');
+    return path.win32.join(appData, 'agy-sag');
+  }
+  const resolvedHome = path.resolve(String(homeDir || os.homedir()));
+  const xdgConfig = getEnvCI(env, 'XDG_CONFIG_HOME')
+    ? expandTildePath(getEnvCI(env, 'XDG_CONFIG_HOME'), resolvedHome)
+    : path.join(resolvedHome, '.config');
+  return path.join(path.resolve(xdgConfig), 'agy-sag');
+}
 
 export function resolveSecretsPath({
   platform = process.platform,
   homeDir = os.homedir(),
   env = process.env,
   explicitPath = null,
+  secretsPath = null,
 } = {}) {
-  if (explicitPath) {
-    return path.resolve(expandTildePath(String(explicitPath), homeDir));
+  const overridePath = explicitPath || secretsPath;
+  if (overridePath) {
+    return path.resolve(expandTildePath(String(overridePath), homeDir));
   }
-  if (platform === 'win32') {
-    const rawHome = String(homeDir || os.homedir());
-    const winHome = /^[A-Za-z]:[\\/]/.test(rawHome) || rawHome.includes('\\') ? rawHome : path.win32.resolve(rawHome);
-    const appData = getEnvCI(env, 'APPDATA') || path.win32.join(winHome, 'AppData', 'Roaming');
-    return path.win32.join(appData, 'agy-sag', 'translator-secrets.json');
-  }
-  const resolvedHome = path.resolve(String(homeDir || os.homedir()));
-  const xdgConfig = getEnvCI(env, 'XDG_CONFIG_HOME')
-    ? expandTildePath(getEnvCI(env, 'XDG_CONFIG_HOME'), resolvedHome)
-    : path.join(resolvedHome, '.config');
-  return path.join(path.resolve(xdgConfig), 'agy-sag', 'translator-secrets.json');
+  const cfgDir = resolveSagConfigDir({ platform, homeDir, env });
+  const pathMod = platform === 'win32' ? path.win32 : path;
+  return pathMod.join(cfgDir, 'translator-secrets.json');
 }
 
 export function resolveCachePath(opts = {}) {
@@ -125,6 +138,7 @@ function normalizeProviderStore(raw) {
     version: 1,
     proxyMode,
     customProxyUrl,
+    trustProxyDns: src.trustProxyDns === true,
     stylePreset,
     customPrompt,
     activeProfileId,
@@ -196,17 +210,20 @@ export function writeFileAtomic0600(filePath, payload, { platform = process.plat
 export function readProviderSecrets(opts = {}) {
   const filePath = resolveSecretsPath(opts);
   const platform = opts.platform || process.platform;
-  try {
-    assertNoSymlinkAncestors(filePath, { platform });
-    const st = fs.lstatSync(filePath);
-    if (st.isSymbolicLink() || !st.isFile() || st.size > 256 * 1024) {
-      return normalizeProviderStore(null);
-    }
-    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return normalizeProviderStore(raw);
-  } catch {
+  const resolvedHome = path.resolve(expandTildePath(String(opts.homeDir || os.homedir())));
+  const dir = path.dirname(path.resolve(filePath));
+  const res = readSafeJsonFile(filePath, {
+    maxBytes: 256 * 1024,
+    baseDir: dir,
+    homeDir: resolvedHome,
+    platform,
+    rejectForbiddenKeys: true,
+    deepForbiddenCheck: true,
+  });
+  if (!res.ok || !res.exists || !res.data || typeof res.data !== 'object' || Array.isArray(res.data)) {
     return normalizeProviderStore(null);
   }
+  return normalizeProviderStore(res.data);
 }
 
 export function writeProviderSecrets(nextStore, opts = {}) {
@@ -262,6 +279,7 @@ export function getSafeProviderStatus(opts = {}) {
     proxyEnvDetected,
     proxyMode: store.proxyMode,
     customProxyUrl: maskProxyUrl(store.customProxyUrl),
+    trustProxyDns: Boolean(store.trustProxyDns),
     stylePreset: store.stylePreset,
     customPrompt: store.customPrompt,
     activeProfileId: store.activeProfileId,
@@ -287,6 +305,13 @@ export function updateProviderConfig(payload, opts = {}) {
       const v = validateProxyUrl(payload.customProxyUrl);
       if (!v.ok) return { ok: false, error: v.error };
       store.customProxyUrl = v.url;
+      touched = true;
+    }
+    if (payload.trustProxyDns !== undefined) {
+      if (typeof payload.trustProxyDns !== 'boolean') {
+        return { ok: false, error: 'trustProxyDns must be a boolean' };
+      }
+      store.trustProxyDns = payload.trustProxyDns;
       touched = true;
     }
     if (payload.stylePreset !== undefined) {

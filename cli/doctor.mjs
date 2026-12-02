@@ -9,6 +9,7 @@ export {
   DOCTOR_PROBE_EXPRESSION,
   buildRemediationHints,
   checkNodeRuntime,
+  evaluateDoctorHealth,
   formatDoctorHuman,
   inspectMarketplaceCompliance,
   inspectNovInstall,

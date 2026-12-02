@@ -1059,7 +1059,11 @@ test('v1.8.0 P1-1: fetchLocalQuotaSummary enforces origin/redirect/streaming UTF
       requestViaHttpProxy(
         'https://api.openai.com/v1/chat/completions',
         { method: 'POST', body: '{}', signal: tunnelAbortCtrl.signal },
-        { proxyUrl: 'http://127.0.0.1:3128', timeoutMs: 800 }
+        {
+          proxyUrl: 'http://127.0.0.1:3128',
+          timeoutMs: 800,
+          lookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+        }
       ),
       /tunnel-end-sync-boom/
     );

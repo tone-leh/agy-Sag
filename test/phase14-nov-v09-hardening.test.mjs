@@ -237,7 +237,7 @@ test('Phase 14: promptLibrary exposes agy-NOV v0.9 playbooks when connected & HU
   });
   const novSeg = segs.find((s) => s.id === 'nov');
   assert.ok(novSeg);
-  assert.equal(novSeg.text, 'NOV !');
+  assert.equal(novSeg.text, 'Check failed');
   assert.equal(novSeg.tone, 'warn');
   assert.match(novSeg.title, /Verify fail/);
   assert.match(novSeg.title, /Guard confirm 2/);

@@ -93,15 +93,15 @@
 
   const MODULE_META = Object.freeze({
     hostI18n: Object.freeze({ id: 'hostI18n', group: 'ui', layer: 'L1', settingsTab: 'ui', labelKey: 'modHostI18n', descKey: 'modDescHostI18n', defaultEnabled: true, aggressive: false, parentId: null }),
-    thoughtTranslate: Object.freeze({ id: 'thoughtTranslate', group: 'ui', layer: 'L1', settingsTab: 'ui', labelKey: 'modThoughtTranslate', descKey: 'modDescThoughtTranslate', defaultEnabled: false, aggressive: false, parentId: null }),
     themeStudio: Object.freeze({ id: 'themeStudio', group: 'ui', layer: 'L1', settingsTab: 'ui', labelKey: 'modThemeStudio', descKey: 'modDescThemeStudio', defaultEnabled: false, aggressive: false, parentId: null }),
-    readingNav: Object.freeze({ id: 'readingNav', group: 'ui', layer: 'L1', settingsTab: 'ui', labelKey: 'modReadingNav', descKey: 'modDescReadingNav', defaultEnabled: false, aggressive: false, parentId: null }),
     compactGuard: Object.freeze({ id: 'compactGuard', group: 'conversation', layer: 'L2', settingsTab: 'conversation', labelKey: 'modCompactGuard', descKey: 'modDescCompactGuard', defaultEnabled: true, aggressive: false, parentId: null }),
     precompactExport: Object.freeze({ id: 'precompactExport', group: 'conversation', layer: 'L2', settingsTab: 'conversation', labelKey: 'modPrecompactExport', descKey: 'modDescPrecompactExport', defaultEnabled: true, aggressive: false, parentId: 'compactGuard' }),
     draftGuard: Object.freeze({ id: 'draftGuard', group: 'conversation', layer: 'L2', settingsTab: 'conversation', labelKey: 'cfgModDraftGuard', descKey: 'modDescDraftGuard', defaultEnabled: true, aggressive: false, parentId: null }),
     promptQueue: Object.freeze({ id: 'promptQueue', group: 'conversation', layer: 'L2', settingsTab: 'conversation', labelKey: 'modPromptQueue', descKey: 'modDescPromptQueue', defaultEnabled: true, aggressive: false, parentId: null }),
     promptLibrary: Object.freeze({ id: 'promptLibrary', group: 'conversation', layer: 'L2', settingsTab: 'conversation', labelKey: 'modPromptLibrary', descKey: 'modDescPromptLibrary', defaultEnabled: false, aggressive: false, parentId: null }),
     outlineBookmarks: Object.freeze({ id: 'outlineBookmarks', group: 'conversation', layer: 'L2', settingsTab: 'conversation', labelKey: 'cfgModBookmarks', descKey: 'modDescBookmarks', defaultEnabled: false, aggressive: false, parentId: null }),
+    readingNav: Object.freeze({ id: 'readingNav', group: 'conversation', layer: 'L2', settingsTab: 'conversation', labelKey: 'modReadingNav', descKey: 'modDescReadingNav', defaultEnabled: false, aggressive: false, parentId: null }),
+    thoughtTranslate: Object.freeze({ id: 'thoughtTranslate', group: 'conversation', layer: 'L2', settingsTab: 'conversation', labelKey: 'modThoughtTranslate', descKey: 'modDescThoughtTranslate', defaultEnabled: false, aggressive: false, parentId: null }),
     sessionWatchdog: Object.freeze({ id: 'sessionWatchdog', group: 'guard', layer: 'L3', settingsTab: 'guard', labelKey: 'cfgModWatchdog', descKey: 'modDescWatchdog', defaultEnabled: true, aggressive: false, parentId: null }),
     sessionRadar: Object.freeze({ id: 'sessionRadar', group: 'guard', layer: 'L3', settingsTab: 'guard', labelKey: 'cfgModRadar', descKey: 'modDescRadar', defaultEnabled: false, aggressive: false, parentId: null }),
     safeAutoAccept: Object.freeze({ id: 'safeAutoAccept', group: 'guard', layer: 'L3', settingsTab: 'guard', labelKey: 'modSafeAutoAccept', descKey: 'modDescSafeAutoAccept', defaultEnabled: false, aggressive: true, parentId: null }),
@@ -133,6 +133,7 @@
     autoAcceptCustomPatterns: Object.freeze([]), // string[] allow patterns (always subordinate to HARD_DENY_PATTERNS)
     autoAcceptDryRun: false, // audit-only simulation mode
     autoAcceptPaused: false, // persisted pause toggle when safeAutoAccept is enabled
+    themeUserDisabled: false, // true when user explicitly turned off themeStudio
     themePreset: 'native', // 16 presets: native + 15 dark/light/stylized optical skins
     themeAutoPair: false, // opt-in automatic dark/light skin pairing with host color scheme
     themeAccent: 'follow', // 'follow' | 'cobalt' | 'iris' | 'amber' | 'emerald' | 'rose' | 'mono'
@@ -232,6 +233,7 @@
     'full-auto': Object.freeze({
       id: 'full-auto',
       autoAcceptPolicy: 'readonly-safe',
+      autoAcceptDryRun: true,
       modules: Object.freeze({
         hostI18n: true,
         thoughtTranslate: false,
@@ -251,17 +253,51 @@
     }),
   });
 
+  function hasCustomAppearanceLock(cfg) {
+    if (!cfg || !cfg.modules?.themeStudio) return false;
+    return (
+      (cfg.themePreset || 'native') !== 'native' ||
+      (cfg.themeAccent || 'follow') !== 'follow' ||
+      (cfg.themeSurface || 'smoked') !== 'smoked' ||
+      (cfg.themeCorners || 'balanced') !== 'balanced' ||
+      (cfg.themeDensity || 'balanced') !== 'balanced' ||
+      (cfg.themeCodeFont || 'default') !== 'default' ||
+      (cfg.themeChatFont || 'default') !== 'default' ||
+      Boolean(cfg.themeCodeLigatures) ||
+      Boolean(cfg.themeAutoPair) ||
+      cfg.themeCjkFont === false ||
+      (cfg.themeAmbientGlow || 'subtle') !== 'subtle' ||
+      cfg.themeStreamFade === false ||
+      cfg.themeSmoothCaret === false ||
+      Boolean(cfg.themeCompactSidebar) ||
+      Boolean(cfg.themeWideReadable) ||
+      Boolean(String(cfg.themeCustomCss || '').trim())
+    );
+  }
+
+  function isAppearancePresetException(cfg) {
+    return Boolean(
+      hasCustomAppearanceLock(cfg) ||
+        (cfg?.themeUserDisabled === true && !cfg?.modules?.themeStudio)
+    );
+  }
+
   function resolvePresetPatch(presetId, currentConfig = null) {
     const key = String(presetId || '').trim().toLowerCase();
     const spec = PRESETS[key];
     if (!spec) return null;
     const patch = { modules: { ...spec.modules } };
-    if (key === 'essential' && currentConfig?.modules?.themeStudio && currentConfig.themePreset && currentConfig.themePreset !== 'native') {
+    if (currentConfig?.themeUserDisabled === true && !currentConfig?.modules?.themeStudio) {
+      patch.modules.themeStudio = false;
+    } else if (hasCustomAppearanceLock(currentConfig)) {
       patch.modules.themeStudio = true;
     }
     if (spec.autoAcceptPolicy) patch.autoAcceptPolicy = spec.autoAcceptPolicy;
+    if (typeof spec.autoAcceptDryRun === 'boolean') patch.autoAcceptDryRun = spec.autoAcceptDryRun;
     return patch;
   }
+
+  const strictBool = (value, fb) => (typeof value === 'boolean' ? value : fb);
 
   function sanitizeConfig(raw, fallback = DEFAULT_CONFIG) {
     const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
@@ -324,10 +360,7 @@
       ? src.hostI18nConflictPolicy
       : fallback.hostI18nConflictPolicy || 'yield';
 
-    const hostI18nCollectMissing =
-      src.hostI18nCollectMissing !== undefined
-        ? Boolean(src.hostI18nCollectMissing)
-        : Boolean(fallback.hostI18nCollectMissing);
+    const hostI18nCollectMissing = strictBool(src.hostI18nCollectMissing, Boolean(fallback.hostI18nCollectMissing));
 
     const thoughtEngine = ALLOWED_THOUGHT_ENGINES.includes(src.thoughtEngine)
       ? src.thoughtEngine
@@ -349,10 +382,7 @@
       ? src.thoughtStylePreset
       : fallback.thoughtStylePreset || 'technical';
 
-    const thoughtTranslateTitles =
-      src.thoughtTranslateTitles !== undefined
-        ? Boolean(src.thoughtTranslateTitles)
-        : Boolean(fallback.thoughtTranslateTitles);
+    const thoughtTranslateTitles = strictBool(src.thoughtTranslateTitles, Boolean(fallback.thoughtTranslateTitles));
 
     const autoAcceptPolicy = ALLOWED_AUTO_ACCEPT_POLICIES.includes(src.autoAcceptPolicy)
       ? src.autoAcceptPolicy
@@ -367,18 +397,17 @@
         ? [...fallback.autoAcceptCustomPatterns]
         : [];
 
-    const autoAcceptDryRun =
-      src.autoAcceptDryRun !== undefined ? Boolean(src.autoAcceptDryRun) : Boolean(fallback.autoAcceptDryRun);
+    const autoAcceptDryRun = strictBool(src.autoAcceptDryRun, Boolean(fallback.autoAcceptDryRun));
 
-    const autoAcceptPaused =
-      src.autoAcceptPaused !== undefined ? Boolean(src.autoAcceptPaused) : Boolean(fallback.autoAcceptPaused);
+    const autoAcceptPaused = strictBool(src.autoAcceptPaused, Boolean(fallback.autoAcceptPaused));
+
+    const themeUserDisabled = strictBool(src.themeUserDisabled, Boolean(fallback.themeUserDisabled));
 
     const themePreset = ALLOWED_THEME_PRESETS.includes(src.themePreset)
       ? src.themePreset
       : fallback.themePreset || 'native';
 
-    const themeAutoPair =
-      src.themeAutoPair !== undefined ? Boolean(src.themeAutoPair) : Boolean(fallback.themeAutoPair);
+    const themeAutoPair = strictBool(src.themeAutoPair, Boolean(fallback.themeAutoPair));
 
     const themeAccent = ALLOWED_THEME_ACCENTS.includes(src.themeAccent)
       ? src.themeAccent
@@ -400,37 +429,25 @@
       ? src.themeChatFont
       : fallback.themeChatFont || 'default';
 
-    const themeCodeLigatures =
-      src.themeCodeLigatures !== undefined
-        ? Boolean(src.themeCodeLigatures)
-        : Boolean(fallback.themeCodeLigatures);
+    const themeCodeLigatures = strictBool(src.themeCodeLigatures, Boolean(fallback.themeCodeLigatures));
 
     const themeAmbientGlow = ALLOWED_THEME_AMBIENT_GLOWS.includes(src.themeAmbientGlow)
       ? src.themeAmbientGlow
       : fallback.themeAmbientGlow || 'subtle';
 
-    const themeStreamFade =
-      src.themeStreamFade !== undefined ? Boolean(src.themeStreamFade) : fallback.themeStreamFade !== false;
+    const themeStreamFade = strictBool(src.themeStreamFade, fallback.themeStreamFade !== false);
 
-    const themeSmoothCaret =
-      src.themeSmoothCaret !== undefined ? Boolean(src.themeSmoothCaret) : fallback.themeSmoothCaret !== false;
+    const themeSmoothCaret = strictBool(src.themeSmoothCaret, fallback.themeSmoothCaret !== false);
 
-    const themeCjkFont =
-      src.themeCjkFont !== undefined ? Boolean(src.themeCjkFont) : fallback.themeCjkFont !== false;
+    const themeCjkFont = strictBool(src.themeCjkFont, fallback.themeCjkFont !== false);
 
     const themeDensity = ALLOWED_THEME_DENSITIES.includes(src.themeDensity)
       ? src.themeDensity
       : fallback.themeDensity || 'balanced';
 
-    const themeCompactSidebar =
-      src.themeCompactSidebar !== undefined
-        ? Boolean(src.themeCompactSidebar)
-        : Boolean(fallback.themeCompactSidebar);
+    const themeCompactSidebar = strictBool(src.themeCompactSidebar, Boolean(fallback.themeCompactSidebar));
 
-    const themeWideReadable =
-      src.themeWideReadable !== undefined
-        ? Boolean(src.themeWideReadable)
-        : Boolean(fallback.themeWideReadable);
+    const themeWideReadable = strictBool(src.themeWideReadable, Boolean(fallback.themeWideReadable));
 
     const themeCustomCss =
       typeof src.themeCustomCss === 'string'
@@ -458,23 +475,23 @@
       ? Math.max(30, Math.min(5000, Math.round(q7Raw)))
       : fallback.quotaSoftTurns7d || 350;
 
-    const mSrc = src.modules && typeof src.modules === 'object' ? src.modules : {};
+    const mSrc = src.modules && typeof src.modules === 'object' && !Array.isArray(src.modules) ? src.modules : {};
     const fbMods = fallback.modules || DEFAULT_CONFIG.modules;
     const modules = {
-      hostI18n: mSrc.hostI18n !== undefined ? Boolean(mSrc.hostI18n) : fbMods.hostI18n !== false,
-      thoughtTranslate: mSrc.thoughtTranslate !== undefined ? Boolean(mSrc.thoughtTranslate) : Boolean(fbMods.thoughtTranslate),
-      compactGuard: mSrc.compactGuard !== undefined ? Boolean(mSrc.compactGuard) : fbMods.compactGuard,
-      precompactExport: mSrc.precompactExport !== undefined ? Boolean(mSrc.precompactExport) : fbMods.precompactExport,
-      outlineBookmarks: mSrc.outlineBookmarks !== undefined ? Boolean(mSrc.outlineBookmarks) : fbMods.outlineBookmarks,
-      draftGuard: mSrc.draftGuard !== undefined ? Boolean(mSrc.draftGuard) : fbMods.draftGuard !== false,
-      promptQueue: mSrc.promptQueue !== undefined ? Boolean(mSrc.promptQueue) : fbMods.promptQueue !== false,
-      promptLibrary: mSrc.promptLibrary !== undefined ? Boolean(mSrc.promptLibrary) : Boolean(fbMods.promptLibrary),
-      sessionRadar: mSrc.sessionRadar !== undefined ? Boolean(mSrc.sessionRadar) : fbMods.sessionRadar,
-      sessionWatchdog: mSrc.sessionWatchdog !== undefined ? Boolean(mSrc.sessionWatchdog) : fbMods.sessionWatchdog !== false,
-      safeAutoAccept: mSrc.safeAutoAccept !== undefined ? Boolean(mSrc.safeAutoAccept) : Boolean(fbMods.safeAutoAccept),
-      themeStudio: mSrc.themeStudio !== undefined ? Boolean(mSrc.themeStudio) : Boolean(fbMods.themeStudio),
-      readingNav: mSrc.readingNav !== undefined ? Boolean(mSrc.readingNav) : Boolean(fbMods.readingNav),
-      quotaPulse: mSrc.quotaPulse !== undefined ? Boolean(mSrc.quotaPulse) : Boolean(fbMods.quotaPulse),
+      hostI18n: strictBool(mSrc.hostI18n, fbMods.hostI18n !== false),
+      thoughtTranslate: strictBool(mSrc.thoughtTranslate, Boolean(fbMods.thoughtTranslate)),
+      compactGuard: strictBool(mSrc.compactGuard, fbMods.compactGuard),
+      precompactExport: strictBool(mSrc.precompactExport, fbMods.precompactExport),
+      outlineBookmarks: strictBool(mSrc.outlineBookmarks, fbMods.outlineBookmarks),
+      draftGuard: strictBool(mSrc.draftGuard, fbMods.draftGuard !== false),
+      promptQueue: strictBool(mSrc.promptQueue, fbMods.promptQueue !== false),
+      promptLibrary: strictBool(mSrc.promptLibrary, Boolean(fbMods.promptLibrary)),
+      sessionRadar: strictBool(mSrc.sessionRadar, fbMods.sessionRadar),
+      sessionWatchdog: strictBool(mSrc.sessionWatchdog, fbMods.sessionWatchdog !== false),
+      safeAutoAccept: strictBool(mSrc.safeAutoAccept, Boolean(fbMods.safeAutoAccept)),
+      themeStudio: strictBool(mSrc.themeStudio, Boolean(fbMods.themeStudio)),
+      readingNav: strictBool(mSrc.readingNav, Boolean(fbMods.readingNav)),
+      quotaPulse: strictBool(mSrc.quotaPulse, Boolean(fbMods.quotaPulse)),
     };
 
     return {
@@ -502,6 +519,7 @@
       autoAcceptCustomPatterns,
       autoAcceptDryRun,
       autoAcceptPaused,
+      themeUserDisabled,
       themePreset,
       themeAutoPair,
       themeAccent,
@@ -524,6 +542,419 @@
       quotaSoftTurns7d,
       modules,
     };
+  }
+
+  const MAX_CUSTOM_ALLOW_RULES = 30;
+  const MAX_CUSTOM_ALLOW_CHARS = 200;
+
+  function _mkMask(all = false) {
+    return all ? { m: [-1, -1, -1, -1], na: true } : { m: [0, 0, 0, 0], na: false };
+  }
+
+  function _setCode(mk, c, foldCase = false) {
+    if (c >= 0 && c < 128) {
+      mk.m[c >>> 5] |= 1 << (c & 31);
+      if (foldCase) {
+        if (c >= 65 && c <= 90) mk.m[(c + 32) >>> 5] |= 1 << ((c + 32) & 31);
+        else if (c >= 97 && c <= 122) mk.m[(c - 32) >>> 5] |= 1 << ((c - 32) & 31);
+      }
+    } else if (c >= 128) mk.na = true;
+  }
+
+  function _foldMaskAsciiCase(mk) {
+    if (!mk) return mk;
+    for (let c = 65; c <= 90; c += 1) {
+      const up = (mk.m[c >>> 5] & (1 << (c & 31))) !== 0;
+      const lo = (mk.m[(c + 32) >>> 5] & (1 << ((c + 32) & 31))) !== 0;
+      if (up || lo) {
+        mk.m[c >>> 5] |= 1 << (c & 31);
+        mk.m[(c + 32) >>> 5] |= 1 << ((c + 32) & 31);
+      }
+    }
+    return mk;
+  }
+
+  function _addShort(mk, ch) {
+    if (ch === 'd' || ch === 'w') for (let c = 48; c <= 57; c += 1) _setCode(mk, c);
+    if (ch === 'w') {
+      for (let c = 65; c <= 90; c += 1) _setCode(mk, c);
+      for (let c = 97; c <= 122; c += 1) _setCode(mk, c);
+      _setCode(mk, 95);
+    } else if (ch === 's') {
+      for (const c of [9, 10, 11, 12, 13, 32]) _setCode(mk, c);
+      mk.na = true;
+    } else if (ch === 'D' || ch === 'W' || ch === 'S') {
+      const b = _mkMask(false);
+      _addShort(b, ch.toLowerCase());
+      for (let i = 0; i < 4; i += 1) mk.m[i] |= ~b.m[i];
+      mk.na = true;
+    } else _setCode(mk, ch.charCodeAt(0));
+  }
+
+  function _parseClassMask(src, idx) {
+    let i = idx + 1;
+    const neg = src[i] === '^';
+    if (neg) i += 1;
+    const mk = _mkMask(false);
+    let prev = -1;
+    let range = false;
+    while (i < src.length) {
+      const ch = src[i];
+      if (ch === ']' && i > idx + (neg ? 2 : 1)) {
+        if (neg) {
+          for (let k = 0; k < 4; k += 1) mk.m[k] = ~mk.m[k];
+          mk.na = true;
+        }
+        return { mk, end: i };
+      }
+      if (ch === '\\' && i + 1 < src.length) {
+        const e = src[i + 1];
+        i += 2;
+        if ('dDwWsS'.includes(e)) {
+          _addShort(mk, e);
+          prev = -1;
+          range = false;
+        } else {
+          const c = e === 'n' ? 10 : e === 'r' ? 13 : e === 't' ? 9 : e.charCodeAt(0);
+          if (range && prev >= 0 && c >= prev) {
+            for (let k = prev; k <= Math.min(127, c); k += 1) _setCode(mk, k);
+            if (c >= 128) mk.na = true;
+            range = false;
+            prev = -1;
+          } else {
+            _setCode(mk, c);
+            prev = c;
+          }
+        }
+        continue;
+      }
+      if (ch === '-' && prev >= 0 && i + 1 < src.length && src[i + 1] !== ']') {
+        range = true;
+        i += 1;
+        continue;
+      }
+      const c = ch.charCodeAt(0);
+      if (range && prev >= 0 && c >= prev) {
+        for (let k = prev; k <= Math.min(127, c); k += 1) _setCode(mk, k);
+        if (c >= 128) mk.na = true;
+        range = false;
+        prev = -1;
+      } else {
+        _setCode(mk, c);
+        prev = c;
+      }
+      i += 1;
+    }
+    return { mk: _mkMask(true), end: src.length - 1 };
+  }
+
+  function _masksHit(a, b) {
+    if (!a || !b || (a.na && b.na)) return true;
+    for (let i = 0; i < 4; i += 1) if ((a.m[i] & b.m[i]) !== 0) return true;
+    return false;
+  }
+
+  function _readQuant(src, pos) {
+    const ch = src[pos];
+    if (ch === '*' || ch === '+') return { ex: true, v: true, u: true, n: src[pos + 1] === '?' ? pos + 2 : pos + 1 };
+    if (ch === '?') return { ex: true, v: true, u: false, n: src[pos + 1] === '?' ? pos + 2 : pos + 1 };
+    if (ch === '{') {
+      const m = /^\{(\d+)(?:,(\d*))?\}/.exec(src.slice(pos));
+      if (m) {
+        const min = Number(m[1]);
+        const max = m[2] === undefined || m[2] === '' ? (m[0].includes(',') ? Infinity : min) : Number(m[2]);
+        const n = pos + m[0].length + (src[pos + m[0].length] === '?' ? 1 : 0);
+        return { ex: true, v: max > min, u: max === Infinity, n };
+      }
+    }
+    return { ex: false, v: false, u: false, n: pos };
+  }
+
+  function hasUnsafeCustomRegex(source, flags = 'i') {
+    const foldCase = String(flags || '').includes('i');
+    if (typeof source !== 'string' || !source || source.length > MAX_CUSTOM_ALLOW_CHARS) return true;
+    if (/\([^)]*[+*][^)]*\)[+*?{]/.test(source) || /\([^)]*\{\d+,\d*\}[^)]*\)[+*?{]/.test(source)) return true;
+    if (/(?:^|[^\\])\\[1-9]/.test(source)) return true;
+
+    const stk = [{ q: false, alt: false, prev: null }];
+    let wilds = 0;
+    let i = 0;
+    while (i < source.length) {
+      const ch = source[i];
+      const top = stk[stk.length - 1];
+      if (ch === '(') {
+        stk.push({ q: false, alt: false, prev: null });
+        i += 1;
+        if (source[i] === '?') {
+          i += 1;
+          if (':=!'.includes(source[i] || '')) i += 1;
+          else if (source[i] === '<' && '=!'.includes(source[i + 1] || '')) i += 2;
+        }
+        continue;
+      }
+      if (ch === '|') { top.alt = true; top.prev = null; i += 1; continue; }
+      if (ch === ')') {
+        if (stk.length === 1) { i += 1; continue; }
+        const f = stk.pop();
+        const p = stk[stk.length - 1];
+        const q = _readQuant(source, i + 1);
+        if ((f.q && q.ex) || (f.alt && (q.v || q.u))) return true;
+        if (stk.length > 1 && (f.q || q.v || q.u)) p.q = true;
+        if (q.v && p.prev?.v) return true;
+        p.prev = { v: q.v, mk: null };
+        i = q.n;
+        continue;
+      }
+      if (ch === '^' || ch === '$') { top.prev = null; i += 1; continue; }
+
+      let mk = null;
+      let wild = false;
+      let end = i + 1;
+      if (ch === '.') { wild = true; mk = _mkMask(true); }
+      else if (ch === '[') { const p = _parseClassMask(source, i); mk = foldCase ? _foldMaskAsciiCase(p.mk) : p.mk; end = p.end + 1; }
+      else if (ch === '\\') {
+        if (i + 1 >= source.length) { i += 1; continue; }
+        const e = source[i + 1];
+        end = i + 2;
+        if (e === 'b' || e === 'B') { top.prev = null; i = end; continue; }
+        mk = _mkMask(false);
+        _addShort(mk, e);
+        if (foldCase) _foldMaskAsciiCase(mk);
+      } else { mk = _mkMask(false); _setCode(mk, ch.charCodeAt(0), foldCase); }
+
+      const q = _readQuant(source, end);
+      if (wild && q.u && ++wilds >= 3) return true;
+      if (stk.length > 1 && (q.v || q.u)) top.q = true;
+      if (q.v && top.prev?.v && _masksHit(top.prev.mk, mk)) return true;
+      top.prev = { v: q.v, mk };
+      i = q.n;
+    }
+    return false;
+  }
+
+  function analyzeCustomAllowPattern(entry) {
+    if (!entry) return { ok: false, reason: 'empty', normalized: '', regex: null };
+    if (entry instanceof RegExp) {
+      const flags = entry.flags.replace(/g/g, '');
+      if (entry.source.length > MAX_CUSTOM_ALLOW_CHARS) return { ok: false, reason: 'too-long', normalized: entry.toString(), regex: null };
+      if (hasUnsafeCustomRegex(entry.source, flags)) return { ok: false, reason: 'unsafe-regex', normalized: entry.toString(), regex: null };
+      try {
+        return { ok: true, reason: null, normalized: entry.toString(), regex: new RegExp(entry.source, flags) };
+      } catch {
+        return { ok: false, reason: 'invalid-regex', normalized: entry.toString(), regex: null };
+      }
+    }
+    if (typeof entry !== 'string') return { ok: false, reason: 'not-string', normalized: '', regex: null };
+    const trimmed = entry.trim();
+    if (!trimmed) return { ok: false, reason: 'empty', normalized: '', regex: null };
+    if (trimmed.length > MAX_CUSTOM_ALLOW_CHARS) return { ok: false, reason: 'too-long', normalized: trimmed, regex: null };
+
+    const slashMatch = trimmed.match(/^\/(.+)\/([a-zA-Z]*)$/);
+    const source = slashMatch ? slashMatch[1] : trimmed;
+    const flags = slashMatch ? slashMatch[2].replace(/g/g, '') : 'i';
+    if (hasUnsafeCustomRegex(source, flags)) {
+      return { ok: false, reason: 'unsafe-regex', normalized: trimmed, regex: null };
+    }
+    try {
+      return { ok: true, reason: null, normalized: trimmed, regex: new RegExp(source, flags) };
+    } catch {
+      return { ok: false, reason: 'invalid-regex', normalized: trimmed, regex: null };
+    }
+  }
+
+  function compileCustomAllowPattern(entry) {
+    const res = analyzeCustomAllowPattern(entry);
+    return res.ok ? { raw: res.normalized, regex: res.regex } : null;
+  }
+
+  function validateCustomAllowPattern(entry) {
+    return analyzeCustomAllowPattern(entry).ok;
+  }
+
+  function validateCustomAllowPatternList(rawList) {
+    if (!Array.isArray(rawList)) {
+      return { ok: false, reason: 'not-array', normalized: [], invalidItems: [{ index: -1, pattern: '', reason: 'not-array' }] };
+    }
+    if (rawList.some((item) => typeof item !== 'string')) {
+      const idx = rawList.findIndex((item) => typeof item !== 'string');
+      return { ok: false, reason: 'not-string', normalized: [], invalidItems: [{ index: idx, pattern: String(rawList[idx] ?? ''), reason: 'not-string' }] };
+    }
+    const normalized = [];
+    const invalidItems = [];
+    rawList.forEach((raw, idx) => {
+      const s = raw.trim();
+      if (!s) return;
+      const check = analyzeCustomAllowPattern(s);
+      if (!check.ok) invalidItems.push({ index: idx, pattern: s, reason: check.reason });
+      else normalized.push(check.normalized);
+    });
+    if (invalidItems.length > 0) {
+      return { ok: false, reason: invalidItems[0].reason || 'invalid-regex', normalized, invalidItems };
+    }
+    if (normalized.length > MAX_CUSTOM_ALLOW_RULES) {
+      return {
+        ok: false,
+        reason: 'too-many',
+        normalized,
+        invalidItems: [{ index: MAX_CUSTOM_ALLOW_RULES, pattern: normalized[MAX_CUSTOM_ALLOW_RULES], reason: 'too-many' }],
+      };
+    }
+    return { ok: true, reason: null, normalized, invalidItems: [] };
+  }
+
+  function inspectConfigPatch(rawObj, currentConfig = DEFAULT_CONFIG) {
+    if (!rawObj || typeof rawObj !== 'object' || Array.isArray(rawObj)) {
+      return { ok: false, errorType: 'not-object', validKeys: 0, invalidFields: [], invalidDetails: {}, changes: [], mergedConfig: null, enablesLiveAutoAccept: false };
+    }
+    const base = sanitizeConfig(currentConfig, DEFAULT_CONFIG);
+    const keys = Object.keys(rawObj).filter((k) => k !== '__proto__' && k !== 'constructor' && k !== 'prototype');
+    if (keys.length === 0) {
+      return { ok: false, errorType: 'empty', validKeys: 0, invalidFields: [], invalidDetails: {}, changes: [], mergedConfig: null, enablesLiveAutoAccept: false };
+    }
+    const knownTopKeys = new Set(Object.keys(DEFAULT_CONFIG));
+    const knownModKeys = new Set(Object.keys(DEFAULT_CONFIG.modules));
+    const invalidFields = [];
+    const invalidDetails = {};
+    const acceptedPatch = {};
+    let recognizedCount = 0;
+
+    for (const k of keys) {
+      if (!knownTopKeys.has(k)) {
+        invalidFields.push(k);
+        continue;
+      }
+      const val = rawObj[k];
+      if (k === 'modules') {
+        if (!val || typeof val !== 'object' || Array.isArray(val)) {
+          invalidFields.push('modules');
+          continue;
+        }
+        const modPatch = {};
+        for (const [mk, mv] of Object.entries(val)) {
+          if (!knownModKeys.has(mk) || typeof mv !== 'boolean') {
+            invalidFields.push(`modules.${mk}`);
+          } else {
+            modPatch[mk] = mv;
+            recognizedCount += 1;
+          }
+        }
+        if (Object.keys(modPatch).length > 0) acceptedPatch.modules = modPatch;
+        continue;
+      }
+      const defVal = DEFAULT_CONFIG[k];
+      if (typeof defVal === 'boolean') {
+        if (typeof val !== 'boolean') { invalidFields.push(k); continue; }
+      } else if (k === 'compactThreshold') {
+        if (val !== 'off' && (!Number.isFinite(Number(val)) || Number(val) < 50 || Number(val) > 98)) {
+          invalidFields.push(k); continue;
+        }
+      } else if (k === 'stallThresholdSeconds') {
+        if (val !== 'off' && (!Number.isFinite(Number(val)) || Number(val) < 30 || Number(val) > 900)) {
+          invalidFields.push(k); continue;
+        }
+      } else if (k === 'quotaSoftTurns5h') {
+        if (!Number.isFinite(Number(val)) || Number(val) < 10 || Number(val) > 500) { invalidFields.push(k); continue; }
+      } else if (k === 'quotaSoftTurns7d') {
+        if (!Number.isFinite(Number(val)) || Number(val) < 30 || Number(val) > 5000) { invalidFields.push(k); continue; }
+      } else if (k === 'autoAcceptCustomPatterns') {
+        const listCheck = validateCustomAllowPatternList(val);
+        if (!listCheck.ok) {
+          invalidFields.push(k);
+          invalidDetails[k] = {
+            reason: listCheck.reason,
+            count: listCheck.normalized.length,
+            invalidItems: listCheck.invalidItems,
+          };
+          continue;
+        }
+        acceptedPatch[k] = listCheck.normalized;
+        recognizedCount += 1;
+        continue;
+      }
+      acceptedPatch[k] = val;
+      recognizedCount += 1;
+    }
+
+    if (recognizedCount === 0) {
+      return {
+        ok: false,
+        errorType: invalidFields.length > 0 ? 'invalid-fields' : 'no-recognized',
+        validKeys: 0,
+        invalidFields,
+        invalidDetails,
+        changes: [],
+        mergedConfig: null,
+        enablesLiveAutoAccept: false,
+      };
+    }
+
+    const mergedConfig = sanitizeConfig(
+      {
+        ...base,
+        ...acceptedPatch,
+        modules: acceptedPatch.modules ? { ...base.modules, ...acceptedPatch.modules } : { ...base.modules },
+      },
+      base
+    );
+
+    const changes = [];
+    for (const k of Object.keys(DEFAULT_CONFIG)) {
+      if (k === 'modules') {
+        for (const mk of Object.keys(DEFAULT_CONFIG.modules)) {
+          if (Boolean(base.modules[mk]) !== Boolean(mergedConfig.modules[mk])) {
+            changes.push({ key: `modules.${mk}`, modId: mk, from: Boolean(base.modules[mk]), to: Boolean(mergedConfig.modules[mk]) });
+          }
+        }
+        continue;
+      }
+      if (JSON.stringify(base[k]) !== JSON.stringify(mergedConfig[k])) {
+        changes.push({ key: k, from: base[k], to: mergedConfig[k] });
+      }
+    }
+
+    const evalTransition = evaluateLiveApprovalTransition(base, mergedConfig);
+    const enablesLiveAutoAccept = evalTransition.needsConfirm;
+
+    return {
+      ok: true,
+      errorType: null,
+      validKeys: recognizedCount,
+      invalidFields,
+      invalidDetails,
+      changes,
+      mergedConfig,
+      enablesLiveAutoAccept,
+      approvalTransition: evalTransition,
+    };
+  }
+
+  function evaluateLiveApprovalTransition(baseCfg, nextCfg) {
+    const base = baseCfg && typeof baseCfg === 'object' ? baseCfg : DEFAULT_CONFIG;
+    const next = nextCfg && typeof nextCfg === 'object' ? nextCfg : DEFAULT_CONFIG;
+    const baseMods = base.modules || {};
+    const nextMods = next.modules || {};
+    const nextLive = Boolean(nextMods.safeAutoAccept && !next.autoAcceptDryRun && !next.autoAcceptPaused);
+    if (!nextLive) {
+      return { needsConfirm: false, reason: null, addedRules: [], removedRules: [] };
+    }
+    const baseLive = Boolean(baseMods.safeAutoAccept && !base.autoAcceptDryRun && !base.autoAcceptPaused);
+    const baseRules = Array.isArray(base.autoAcceptCustomPatterns) ? base.autoAcceptCustomPatterns.map((x) => String(x)) : [];
+    const nextRules = Array.isArray(next.autoAcceptCustomPatterns) ? next.autoAcceptCustomPatterns.map((x) => String(x)) : [];
+    const baseSet = new Set(baseRules);
+    const nextSet = new Set(nextRules);
+    const addedRules = nextRules.filter((r) => !baseSet.has(r));
+    const removedRules = baseRules.filter((r) => !nextSet.has(r));
+    const rulesChanged = JSON.stringify(baseRules) !== JSON.stringify(nextRules);
+    if (!baseLive) {
+      return { needsConfirm: true, reason: 'enable-live', addedRules, removedRules };
+    }
+    if ((next.autoAcceptPolicy || 'readonly-safe') !== (base.autoAcceptPolicy || 'readonly-safe')) {
+      return { needsConfirm: true, reason: 'widen-policy', addedRules, removedRules };
+    }
+    if ((next.autoAcceptPolicy || 'readonly-safe') === 'custom' && rulesChanged) {
+      return { needsConfirm: true, reason: 'custom-rules-changed', addedRules, removedRules };
+    }
+    return { needsConfirm: false, reason: null, addedRules: [], removedRules: [] };
   }
 
   function readHostOwner(win) {
@@ -1487,8 +1918,17 @@
     MODULE_META,
     PRESETS,
     DEFAULT_CONFIG,
+    hasCustomAppearanceLock,
+    isAppearancePresetException,
     resolvePresetPatch,
     sanitizeConfig,
+    inspectConfigPatch,
+    hasUnsafeCustomRegex,
+    analyzeCustomAllowPattern,
+    compileCustomAllowPattern,
+    validateCustomAllowPattern,
+    validateCustomAllowPatternList,
+    evaluateLiveApprovalTransition,
     readHostOwner,
     shouldYieldToHostIntegrator,
     isWindowHibernated,

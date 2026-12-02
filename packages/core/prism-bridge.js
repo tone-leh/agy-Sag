@@ -138,7 +138,9 @@
     'ui customPackCollectBtn collectMissing 未翻译 待译',
     'ui themeReduceMotion reduceMotion 减少动画',
     'conversation thoughtEngineLabel thoughtTranslate engine mt openai anthropic gemini ollama',
-    'conversation thoughtTriggerLabel thoughtTrigger thoughtViewMode thoughtTranslateTitles bilingual',
+    'conversation thoughtTriggerWhenLabel thoughtTrigger thoughtTriggerAuto thoughtTriggerManual',
+    'conversation thoughtViewModeLabel thoughtViewMode bilingual thoughtViewBilingual thoughtViewTranslated',
+    'conversation thoughtTitlesToggle thoughtTranslateTitles thoughtTitlesDesc',
     'conversation translationLanguage thoughtTargetLang 译文语言',
     'conversation thoughtToolsLabel thoughtTools apikey model baseUrl 服务地址 模型 密钥',
     'conversation thoughtStyleLabel thoughtStylePreset technical concise prompt',
@@ -148,8 +150,8 @@
     'conversation convBookmarksLabel outlineBookmarks vault',
     'conversation convQueueLabel promptQueue',
     'conversation cfgModDraftGuard draftGuard',
-    'conversation modPromptLibrary promptLibrary snippet template slash import export 提示词 词库',
-    'conversation convExportChatLabel export markdown chat archive download',
+    'conversation modPromptLibrary promptLibrary pl snippet template slash import export 提示词 词库',
+    'conversation convExportChatLabel precompactExport export markdown chat archive download',
     'guard cfgStall sessionWatchdog stallThresholdSeconds',
     'guard cfgRadarNotify sessionRadar radarNotifyMode',
     'guard guardAudioLabel radarAudioMode radarQuietHours chime tts audio quiet hours',
@@ -560,21 +562,156 @@
       const sagStrings = typeof i18n.getSagStrings === 'function' ? i18n.getSagStrings(getLang()) : {};
       const lang = getLang();
       const isZh = lang === 'zh-CN' || lang === 'zh-TW' || lang === 'yue';
+      const isMac = /mac|iphone|ipad|ipod|darwin/i.test(String(win?.navigator?.platform || win?.navigator?.userAgent || ''));
       const novState = novSynergy?.getState ? novSynergy.getState() : null;
       const novConnected = Boolean(novState?.installed && novState?.bridgeConnected);
       const t = (key, fallback = '') => sagStrings?.[key] ?? strings?.[key] ?? fallback;
 
       const detectActiveSagPreset = () => {
         const presets = coexist?.PRESETS || {};
+        const appearanceException = coexist?.isAppearancePresetException
+          ? coexist.isAppearancePresetException(cfg)
+          : Boolean(
+              (cfg.themeUserDisabled === true && !cfg.modules?.themeStudio) ||
+                (cfg.modules?.themeStudio && ((cfg.themePreset && cfg.themePreset !== 'native') || (cfg.themeAccent && cfg.themeAccent !== 'follow')))
+            );
         for (const pid of ['essential', 'i18n-only', 'power', 'full-auto']) {
           const spec = presets[pid];
           if (!spec || !spec.modules) continue;
           const keys = Object.keys(spec.modules);
-          if (keys.every((k) => Boolean(cfg.modules?.[k]) === Boolean(spec.modules[k]))) {
+          if (
+            keys.every((k) => {
+              if (k === 'themeStudio' && appearanceException) return true;
+              return Boolean(cfg.modules?.[k]) === Boolean(spec.modules[k]);
+            })
+          ) {
             return pid;
           }
         }
         return '';
+      };
+
+      const mkActionBtn = ({ label, tone = 'secondary', testId, disabled, title, attr, val, onClick }) => {
+        const cls =
+          tone === 'primary'
+            ? 'ag-sag-btn ag-sag-btn-primary'
+            : tone === 'danger'
+              ? 'ag-sag-btn ag-sag-btn-danger'
+              : 'ag-sag-btn';
+        return uiBtn(
+          cls,
+          label,
+          {
+            title: title || false,
+            'data-testid': testId || false,
+            ...(attr && val !== undefined ? { [attr]: String(val) } : {}),
+            disabled: Boolean(disabled),
+          },
+          onClick,
+          1
+        );
+      };
+
+      const mkRadioGroup = ({ options: items = [], value, ariaLabel, onChange }) => {
+        const group = uiEl('div', 'ag-sag-seg-group', '', {
+          role: 'radiogroup',
+          'aria-label': ariaLabel || false,
+        });
+        const refs = items.map((opt) => {
+          const optVal = opt.value;
+          const b = uiBtn(
+            'ag-sag-seg-opt',
+            opt.label,
+            {
+              role: 'radio',
+              'aria-checked': String(optVal === value),
+              'data-risk': opt.risk || false,
+              'data-testid': opt.testId || false,
+              title: opt.title || false,
+              ...(opt.attr ? { [opt.attr]: String(opt.attrVal ?? optVal) } : {}),
+              disabled: Boolean(opt.disabled),
+            },
+            () => {
+              if (!opt.disabled && typeof onChange === 'function') onChange(optVal);
+            },
+            1
+          );
+          if (opt.extraAttrs && typeof opt.extraAttrs === 'object') {
+            for (const [k, v] of Object.entries(opt.extraAttrs)) {
+              if (v !== undefined && v !== null && v !== false) b.setAttribute?.(k, String(v));
+            }
+          }
+          group.appendChild(b);
+          return { b, opt };
+        });
+        group.addEventListener?.('keydown', (ev) => {
+          if (ev?.key !== 'ArrowRight' && ev?.key !== 'ArrowLeft') return;
+          const curIdx = refs.findIndex((x) => x.b === doc.activeElement);
+          if (curIdx < 0) return;
+          ev?.preventDefault?.();
+          const dir = ev.key === 'ArrowRight' ? 1 : -1;
+          for (let step = 1; step <= refs.length; step += 1) {
+            const cand = refs[(curIdx + dir * step + refs.length * 2) % refs.length];
+            if (cand && !cand.opt.disabled) {
+              cand.b.focus?.();
+              if (typeof onChange === 'function') onChange(cand.opt.value);
+              break;
+            }
+          }
+        });
+        return group;
+      };
+
+      const mkNumInput = ({ value, unit = '', min = 1, max = 9999, testId, ariaLabel, placeholder, errMessage, onCommit }) => {
+        const field = uiEl('div', 'ag-sag-field');
+        const wrap = uiEl('div', 'ag-sag-num-wrap');
+        const inp = uiEl('input', 'ag-sag-num-input', '', {
+          type: 'number',
+          inputmode: 'numeric',
+          min: String(min),
+          max: String(max),
+          'aria-label': ariaLabel || false,
+          'data-testid': testId || false,
+          placeholder: placeholder || false,
+          value: String(value ?? ''),
+        });
+        const errEl = uiEl('div', 'ag-sag-field-err', '', {
+          hidden: true,
+          'data-testid': testId ? `${testId}-err` : false,
+        });
+        inp.addEventListener('input', () => {
+          errEl.hidden = true;
+          errEl.textContent = '';
+        });
+        inp.addEventListener('change', () => {
+          const raw = String(inp.value || '').trim();
+          const num = Number(raw);
+          if (!raw || !Number.isFinite(num) || !Number.isInteger(num) || num < min || num > max) {
+            errEl.textContent = errMessage || `${min}–${max}`;
+            errEl.hidden = false;
+            return;
+          }
+          errEl.hidden = true;
+          errEl.textContent = '';
+          if (typeof onCommit === 'function') onCommit(num);
+        });
+        wrap.appendChild(inp);
+        if (unit) wrap.appendChild(uiEl('span', 'ag-sag-num-unit', unit));
+        field.appendChild(wrap);
+        field.appendChild(errEl);
+        return { field, input: inp, errEl };
+      };
+
+      const mkGroupCard = (title, extraEl, rows = []) => {
+        const card = uiEl('div', 'ag-sag-group-card');
+        if (title || extraEl) {
+          const head = uiEl('div', 'ag-sag-group-card-head');
+          if (title) head.appendChild(uiEl('h4', '', title));
+          if (extraEl) head.appendChild(extraEl);
+          card.appendChild(head);
+        }
+        for (const r of rows) if (r) card.appendChild(r);
+        return card;
       };
 
       const mkChip = ({ label, active, attr, val, risk, title, testId, disabled, onClick }) =>
@@ -621,6 +758,7 @@
         sagStrings,
         lang,
         isZh,
+        isMac,
         inPrism,
         inDrawer,
         novState,
@@ -631,6 +769,10 @@
         activeSagPreset: detectActiveSagPreset(),
         el: uiEl,
         btn: uiBtn,
+        mkActionBtn,
+        mkRadioGroup,
+        mkNumInput,
+        mkGroupCard,
         mkChip,
         mkSwitch,
         mkSuiteRow,
@@ -762,23 +904,88 @@
 
     function renderPresetRow(foldBody, ctx) {
       if (typeof options.onApplyPreset !== 'function') return;
-      const { t, activeSagPreset, mkChip } = ctx;
+      const { t, activeSagPreset, mkChip, mkActionBtn } = ctx;
+      const presetDescs = {
+        essential: t('presetDescEssential', 'Auto-compact, draft backup, UI translation & stall alerts'),
+        'i18n-only': t('presetDescI18nOnly', 'UI language translation only (keeps your chosen or disabled theme)'),
+        power: t('presetDescPower', 'All productivity, reading & bookmark helpers'),
+        'full-auto': t('presetDescFullAuto', 'Adds prompt queue, session radar & trial auto-approval'),
+      };
       foldBody.appendChild(
         uiEl('div', 'ag-sag-topdeck', '', { 'data-testid': 'ag-sag-topdeck' }, [
-          uiEl('div', 'ag-sag-suite-label', '', null, [uiEl('strong', '', t('presetLabel', 'Presets'))]),
+          uiEl('div', 'ag-sag-suite-label', '', null, [
+            uiEl('strong', '', t('presetLabel', 'Presets')),
+            uiEl(
+              'span',
+              '',
+              uiState.confirmFullAuto
+                ? t('presetFullAutoExplain', 'Confirm below to switch preset')
+                : presetDescs[activeSagPreset] || t('presetDesc', 'Quickly switch recommended feature sets')
+            ),
+          ]),
           uiEl('div', 'ag-sag-ext-grid', '', null, [
-            ...[['essential', 'presetEssential', 'Essential'], ['i18n-only', 'presetI18nOnly', 'i18n Only'], ['power', 'presetPower', 'Power'], ['full-auto', 'presetFullAuto', 'Full Auto']]
-              .map(([pId, pKey, fb]) => mkChip({
+            ...[
+              ['essential', 'presetEssential', 'Essential'],
+              ['i18n-only', 'presetI18nOnly', 'i18n Only'],
+              ['power', 'presetPower', 'Power'],
+              ['full-auto', 'presetFullAuto', 'Full Auto'],
+            ].map(([pId, pKey, fb]) =>
+              mkChip({
                 label: t(pKey, fb),
                 active: activeSagPreset === pId,
                 attr: 'data-ag-sag-preset',
                 val: pId,
-                onClick: () => options.onApplyPreset(pId),
-              })),
+                risk: pId === 'full-auto' ? 'high' : '',
+                title: presetDescs[pId] || '',
+                onClick: () => {
+                  if (pId === 'full-auto' && activeSagPreset !== 'full-auto') {
+                    uiState.confirmFullAuto = true;
+                    refreshAllViews();
+                    return;
+                  }
+                  uiState.confirmFullAuto = false;
+                  options.onApplyPreset(pId);
+                },
+              })
+            ),
             !activeSagPreset ? uiEl('span', 'ag-sag-meta-pill', t('presetCustomTag', 'Custom'), { 'data-testid': 'ag-sag-preset-custom' }) : null,
           ]),
         ])
       );
+      if (uiState.confirmFullAuto) {
+        foldBody.appendChild(
+          uiEl('div', 'ag-sag-confirm-box', '', { 'data-testid': 'ag-sag-full-auto-confirm' }, [
+            uiEl('strong', '', t('presetFullAutoConfirmTitle', 'Apply Full Productivity preset?')),
+            uiEl(
+              'span',
+              '',
+              t(
+                'presetFullAutoConfirmBody',
+                'Turns on Prompt Queue, Session Radar alerts, and Auto-Approval in safe log-only mode first. Automatic clicks stay off until you confirm them.'
+              )
+            ),
+            uiEl('div', 'ag-sag-ext-grid', '', null, [
+              mkActionBtn({
+                label: t('presetFullAutoConfirmBtn', 'Apply preset'),
+                tone: 'primary',
+                testId: 'ag-sag-full-auto-confirm-yes',
+                onClick: () => {
+                  uiState.confirmFullAuto = false;
+                  options.onApplyPreset('full-auto');
+                },
+              }),
+              mkActionBtn({
+                label: t('advResetCancelBtn', 'Cancel'),
+                testId: 'ag-sag-full-auto-confirm-no',
+                onClick: () => {
+                  uiState.confirmFullAuto = false;
+                  refreshAllViews();
+                },
+              }),
+            ]),
+          ])
+        );
+      }
     }
 
     function renderTabBar(foldBody, ctx, rootHost) {
@@ -890,9 +1097,8 @@
       searchInp.setAttribute('aria-label', searchInp.placeholder);
       searchInp.value = searchQuery;
 
-      const clearSearchBtn = ctx.mkChip({
+      const clearSearchBtn = ctx.mkActionBtn({
         label: ctx.t('searchClear', 'Clear'),
-        active: false,
         testId: 'ag-sag-search-clear',
         onClick: () => {
           searchQuery = '';
@@ -904,11 +1110,17 @@
       clearSearchBtn.hidden = !searchQuery.trim();
       searchWrap.appendChild(searchInp);
       searchWrap.appendChild(clearSearchBtn);
-      foldBody.appendChild(searchWrap);
+
+      const stickyWrap = doc.createElement('div');
+      stickyWrap.className = 'ag-sag-suite-sticky';
+      const tabsBarHost = doc.createElement('div');
+      renderTabBar(tabsBarHost, ctx, section);
+      stickyWrap.appendChild(searchWrap);
+      stickyWrap.appendChild(tabsBarHost);
+      foldBody.appendChild(stickyWrap);
 
       const presetAndTabsWrap = doc.createElement('div');
       presetAndTabsWrap.className = 'ag-sag-pane';
-      renderTabBar(presetAndTabsWrap, ctx, section);
 
       const effectiveTab = activeSubTab;
       const panePrefix = inDrawer ? 'ag-sag-d' : 'ag-sag-p';
@@ -921,11 +1133,13 @@
       if (effectiveTab === 'overview') {
         renderPresetRow(pane, ctx);
         renderOverview(pane, ctx);
-        pane.appendChild(ctx.mkChip({
-          label: ctx.t('companionPlugin'),
-          testId: 'ag-sag-dual-star-pill',
-          onClick: () => showSetting('nov', 'nov', section),
-        }));
+        pane.appendChild(
+          ctx.mkActionBtn({
+            label: ctx.t('companionPlugin'),
+            testId: 'ag-sag-dual-star-pill',
+            onClick: () => showSetting('nov', 'nov', section),
+          })
+        );
       }
       else if (effectiveTab === 'ui') renderUiTab(pane, ctx);
       else if (effectiveTab === 'conversation') renderConversationTab(pane, ctx);
@@ -952,10 +1166,18 @@
               uiState.novAutoRefreshInFlight = false;
             });
         });
-        pane.appendChild(ctx.mkSuiteRow(ctx.t('scSheetTitle'), '', ctx.mkChip({
-          label: ctx.t('scBtnTitle'),
-          onClick: openShortcutSheet,
-        }), { searchExtra: 'shortcuts' }));
+        pane.appendChild(
+          ctx.mkSuiteRow(
+            ctx.t('scSheetTitle'),
+            ctx.t('scSheetDesc', 'View active keyboard shortcuts for this workspace'),
+            ctx.mkActionBtn({
+              label: ctx.t('scOpenBtn', ctx.t('scBtnTitle', 'View shortcuts')),
+              testId: 'ag-sag-shortcuts-open',
+              onClick: openShortcutSheet,
+            }),
+            { searchExtra: 'shortcuts' }
+          )
+        );
         pane.appendChild(companion);
         renderAdvancedTab(pane, ctx);
       }
@@ -965,39 +1187,101 @@
       searchResultsHost.className = 'ag-sag-pane';
       searchResultsHost.setAttribute('data-testid', 'ag-sag-search-results');
 
+      const tabLabelKeyMap = {
+        overview: 'tabOverview',
+        ui: 'tabUi',
+        conversation: 'tabConversation',
+        guard: 'tabGuard',
+        advanced: 'tabAdvanced',
+      };
+
       const updateSearchView = () => {
         const q = searchQuery.trim().toLowerCase();
         clearSearchBtn.hidden = !q;
         while (searchResultsHost.firstChild) searchResultsHost.removeChild(searchResultsHost.firstChild);
         if (!q) {
+          tabsBarHost.hidden = false;
           presetAndTabsWrap.hidden = false;
           searchResultsHost.hidden = true;
           return;
         }
+        tabsBarHost.hidden = true;
         presetAndTabsWrap.hidden = true;
         searchResultsHost.hidden = false;
 
         const terms = q.split(/\s+/);
-        const index = SETTINGS_INDEX.concat(Object.values(coexist.MODULE_META || {}).map(
-          (m) => ['overview', m.labelKey, m.id, m.descKey]
-        ));
-        for (const [tab, labelKey, id, ...aliases] of index) {
-          const label = ctx.t(labelKey, id);
-          const keywords = [label, id, ...aliases.map((key) => ctx.t(key, key))].join(' ').toLowerCase();
-          if (!terms.every((word) => keywords.includes(word))) continue;
-          searchResultsHost.appendChild(ctx.mkChip({
-            label,
-            title: ctx.t({ overview: 'tabOverview', ui: 'tabUi', conversation: 'tabConversation', guard: 'tabGuard', advanced: 'tabAdvanced' }[tab]),
-            attr: 'data-ag-sag-result',
-            val: id,
-            onClick: () => showSetting(tab, id, section),
-          }));
+        const modAliasesInIndex = new Set();
+        for (const row of SETTINGS_INDEX) {
+          for (let i = 2; i < row.length; i += 1) modAliasesInIndex.add(row[i]);
         }
-        if (!searchResultsHost.firstChild) {
-          const emptyEl = doc.createElement('div');
-          emptyEl.className = 'ag-sag-badge-note';
-          emptyEl.setAttribute('data-testid', 'ag-sag-search-empty');
-          emptyEl.textContent = ctx.t('searchEmpty', 'No matching settings');
+        const index = SETTINGS_INDEX.slice();
+        for (const m of Object.values(coexist.MODULE_META || {})) {
+          if (!modAliasesInIndex.has(m.id)) index.push(['overview', m.labelKey, m.id, m.descKey]);
+        }
+
+        const listEl = doc.createElement('div');
+        listEl.className = 'ag-sag-search-list';
+        const seenKeys = new Set();
+        for (const [tab, labelKey, id, ...aliases] of index) {
+          const dedupKey = `${tab}:${labelKey}`;
+          if (seenKeys.has(dedupKey)) continue;
+          const label = ctx.t(labelKey, id);
+          const tabTitle = ctx.t(tabLabelKeyMap[tab], tab);
+          const keywords = [label, id, tabTitle, ...aliases.map((key) => ctx.t(key, key))].join(' ').toLowerCase();
+          if (!terms.every((word) => keywords.includes(word))) continue;
+          seenKeys.add(dedupKey);
+          const descHint = aliases.find((a) => /Desc|Hint|Summary/.test(a));
+          const rowDesc = descHint ? ctx.t(descHint, '') : '';
+          const rowBtn = ctx.btn(
+            'ag-sag-search-row',
+            '',
+            {
+              'data-ag-sag-result': id,
+              'data-ag-sag-search-jump': tab,
+              'data-ag-sag-search-target': id,
+            },
+            () => showSetting(tab, id, section),
+            1,
+            [
+              ctx.el('div', 'ag-sag-search-row-main', '', null, [
+                ctx.el('span', 'ag-sag-search-row-title', label),
+                rowDesc ? ctx.el('span', 'ag-sag-search-row-desc', rowDesc) : null,
+              ]),
+              ctx.el('span', 'ag-sag-search-row-tab', `${tabTitle} →`),
+            ]
+          );
+          listEl.appendChild(rowBtn);
+        }
+        if (listEl.firstChild) {
+          searchResultsHost.appendChild(listEl);
+        } else {
+          const hintWords = [
+            ctx.t('searchHintTheme', 'Theme'),
+            ctx.t('searchHintCompact', 'Compact'),
+            ctx.t('searchHintTranslate', 'Translate'),
+            ctx.t('searchHintApproval', 'Approval'),
+            ctx.t('searchHintBackup', 'Backup'),
+          ].filter(Boolean);
+          const emptyEl = ctx.el('div', 'ag-sag-search-empty', '', { 'data-testid': 'ag-sag-search-empty' }, [
+            ctx.el('span', '', ctx.t('searchEmpty', 'No matching settings')),
+            ctx.el(
+              'div',
+              'ag-sag-search-hints',
+              '',
+              null,
+              hintWords.map((hw) =>
+                ctx.mkActionBtn({
+                  label: hw,
+                  onClick: () => {
+                    searchQuery = hw;
+                    searchInp.value = hw;
+                    updateSearchView();
+                    searchInp.focus?.();
+                  },
+                })
+              )
+            ),
+          ]);
           searchResultsHost.appendChild(emptyEl);
         }
       };
@@ -1036,7 +1320,7 @@
               uiEl('span', '', getStr()?.drawerTitle || 'agy-Sag', { id: 'ag-sag-drawer-title', 'data-testid': 'ag-sag-drawer-title' }),
             ]),
             uiEl('div', 'ag-sag-code-acts', '', null, [
-              uiBtn('ag-sag-chip', getStr()?.drawerClose || 'Close', { 'data-testid': 'ag-sag-drawer-close' }, () => closeDrawer(), 1),
+              uiBtn('ag-sag-btn', getStr()?.drawerClose || 'Close', { 'data-testid': 'ag-sag-drawer-close' }, () => closeDrawer(), 1),
             ]),
           ]),
           drawerBodyEl,
@@ -1050,19 +1334,24 @@
       return drawerBackdropEl;
     }
 
-    function openDrawer(tabId) {
+    function openDrawer(tabId, settingKey) {
       if (destroyed || !doc) return false;
       if (!drawerOpen) drawerReturnFocus = doc.activeElement || null;
       if (tabId) {
         activeSubTab = normalizeSubTab(tabId);
-        if (tabId === 'nov') openDetails.add('nov');
+        if (tabId === 'nov' || settingKey === 'nov') openDetails.add('nov');
+        if (settingKey === 'thought' || settingKey === 'thoughtTranslate') openDetails.add('thought');
         writeUiState(SUBTAB_STORAGE_KEY, activeSubTab);
       }
       drawerOpen = true;
       const bd = ensureDrawerDom();
       if (!bd || !drawerBodyEl) return false;
       bd.hidden = false;
-      renderHub(drawerBodyEl, { inPrism: false, inDrawer: true });
+      if (settingKey) {
+        showSetting(activeSubTab, settingKey, drawerBodyEl);
+      } else {
+        renderHub(drawerBodyEl, { inPrism: false, inDrawer: true });
+      }
       if (!doc.activeElement || !isNodeInside(drawerEl, doc.activeElement)) {
         try { drawerEl?.querySelector?.('[data-testid="ag-sag-search-input"], [data-testid="ag-sag-drawer-close"]')?.focus?.(); } catch {}
       }
@@ -1126,7 +1415,7 @@
         rows.push({ keys: 'Ctrl + ↑ / ↓', desc: sag.scSentHistory || 'Cycle recent sent prompts in empty composer' });
       }
 
-      const closeBtn = uiBtn('ag-sag-chip', sag.drawerClose || 'Close', { 'data-testid': 'ag-sag-shortcuts-close' }, () => closeShortcutSheet());
+      const closeBtn = uiBtn('ag-sag-btn', sag.drawerClose || 'Close', { 'data-testid': 'ag-sag-shortcuts-close' }, () => closeShortcutSheet());
       const bd = uiEl('div', 'ag-sag-shortcuts-modal', '', {
         'data-testid': 'ag-sag-shortcuts-modal',
         role: 'dialog',

@@ -580,10 +580,10 @@
 
   const VALID_POLICIES = new Set(Object.keys(POLICY_PRESETS));
 
-  const NEGATIVE_BUTTON_RE = /\b(?:deny|reject|cancel|abort|disallow|decline|dismiss|stop|close|don't|do not|never)\b|拒绝|取消|禁止|关闭|停止/i;
-  const PERSISTENT_ALLOW_BUTTON_RE = /\b(?:always\s+allow|allow\s+for\s+this\s+workspace|allow\s+all)\b|始终允许|本工作区内允许/i;
-  const POSITIVE_BUTTON_RE = /\b(?:allow|accept|approve|run|proceed|continue|confirm)\b|允许|批准|继续|运行/i;
-  const READONLY_BUTTON_RE = /^(?:proceed|continue|allow|allow\s+read|accept|approve|confirm|view|open|继续|允许|批准|允许读取|查看)$/i;
+  const NEGATIVE_BUTTON_RE = /\b(?:deny|reject|cancel|abort|disallow|decline|dismiss|stop|close|don't|do not|never)\b|拒绝|取消|禁止|关闭|停止|拒絕|拒否|キャンセル|中止|却下|거부|취소|중단|rechazar|cancelar|denegar|refuser|annuler|rejeter|ablehnen|abbrechen|verweigern|отклонить|отмена|отменить|запретить|recusar|negar|rejeitar/i;
+  const PERSISTENT_ALLOW_BUTTON_RE = /\b(?:always\s+allow|allow\s+for\s+this\s+workspace|allow\s+all)\b|始终允许|一律允许|全部允许|本工作区内允许|始終允許|一律允許|全部允許|本工作區內允許|常に許可|すべて許可|このワークスペースで許可|항상 허용|모두 허용|이 작업 영역에서 허용|permitir siempre|permitir todo|toujours autoriser|tout autoriser|immer erlauben|alle erlauben|всегда разрешать|разрешать всегда|разрешить все|sempre permitir|permitir sempre|permitir tudo/i;
+  const POSITIVE_BUTTON_RE = /\b(?:allow|accept|approve|run|proceed|continue|confirm)\b|允许|批准|继续|运行|允許|核准|繼續|執行|実行|承認|続行|許可|실행|승인|계속|허용|ejecutar|aprobar|continuar|permitir|exécuter|approuver|continuer|autoriser|ausführen|genehmigen|fortfahren|erlauben|выполнить|запустить|одобрить|продолжить|разрешить|prosseguir|executar|aprovar/i;
+  const READONLY_BUTTON_RE = /^(?:proceed|continue|allow|allow\s+read|accept|approve|confirm|view|open|继续|允许|批准|允许读取|查看|繼續|允許|核准|允許讀取|檢視|執行|続行|許可|承認|閲覧|開く|계속|허용|승인|읽기 허용|보기|continuar|permitir|aprobar|ver|abrir|continuer|autoriser|approuver|voir|ouvrir|fortfahren|erlauben|genehmigen|ansehen|öffnen|продолжить|разрешить|одобрить|открыть|prosseguir|executar)$/i;
   const CROSS_WORKSPACE_RE = /\b(?:outside\s+(?:the\s+)?(?:current\s+)?(?:workspace|project|repo(?:sitory)?)|non-workspace|cross-repo(?:sitory)?|(?:another|different)\s+(?:workspace|repo|repository|project))\b|工作区外|跨仓|外部仓库|其他项目/i;
   const PATH_TRAVERSAL_RE = /(?:^|[^.])\.\.[\/\\]/;
   const STRICT_READONLY_PROMPT_RE = new RegExp(
@@ -818,11 +818,24 @@
     return false;
   }
 
+  function resolveSharedValidator() {
+    const cx = resolveCoexist(null);
+    return cx && typeof cx.compileCustomAllowPattern === 'function' ? cx : null;
+  }
+
   function validateCustomPattern(entry) {
+    const shared = resolveSharedValidator();
+    if (shared && typeof shared.validateCustomAllowPattern === 'function') {
+      return shared.validateCustomAllowPattern(entry);
+    }
     return Boolean(compileCustomPattern(entry));
   }
 
   function compileCustomPattern(entry) {
+    const shared = resolveSharedValidator();
+    if (shared && typeof shared.compileCustomAllowPattern === 'function') {
+      return shared.compileCustomAllowPattern(entry);
+    }
     if (!entry) return null;
     if (entry instanceof RegExp) {
       const flags = entry.flags.replace(/g/g, '');
@@ -835,7 +848,7 @@
     }
     if (typeof entry !== 'string') return null;
     const trimmed = entry.trim();
-    if (!trimmed) return null;
+    if (!trimmed || trimmed.length > MAX_CUSTOM_PATTERN_CHARS) return null;
 
     // Support /pattern/flags literal syntax
     const slashMatch = trimmed.match(/^\/(.+)\/([a-zA-Z]*)$/);
@@ -1226,12 +1239,38 @@
     return raw;
   }
 
-  function isConfirmActionButton(btn, win) {
-    if (!btn || isOwnedNode(btn) || !isButtonEnabled(btn) || !isElementVisible(btn, win)) return false;
+  function classifyButtonRole(btn, hostI18n = null) {
+    if (!btn) return 'unknown';
+    const meta = [
+      btn.getAttribute?.('data-approval-action'),
+      btn.getAttribute?.('data-action'),
+      btn.getAttribute?.('data-testid'),
+      btn.getAttribute?.('name'),
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    if (/(?:deny|reject|cancel|abort|disallow|decline|dismiss)/.test(meta)) return 'negative';
+    if (/(?:always[-_]?allow|workspace[-_]?allow|allow[-_]?all)/.test(meta)) return 'persistent';
+    if (/(?:allow[-_]?read|accept|approve|confirm|proceed|allow|run[-_]?command|run)\b/.test(meta)) return 'positive';
+
+    const origAttr = String(btn.getAttribute?.('data-ag-orig-text') || '').trim();
+    const origWeak = typeof hostI18n?.getOriginalText === 'function' ? String(hostI18n.getOriginalText(btn) || '').trim() : '';
     const label = getButtonLabel(btn);
-    if (!label) return false;
-    if (NEGATIVE_BUTTON_RE.test(label) || PERSISTENT_ALLOW_BUTTON_RE.test(label)) return false;
-    return POSITIVE_BUTTON_RE.test(label);
+    const probes = [origAttr, origWeak, label].filter(Boolean);
+    for (const p of probes) {
+      if (NEGATIVE_BUTTON_RE.test(p)) return 'negative';
+      if (PERSISTENT_ALLOW_BUTTON_RE.test(p)) return 'persistent';
+    }
+    for (const p of probes) {
+      if (POSITIVE_BUTTON_RE.test(p)) return 'positive';
+    }
+    return 'unknown';
+  }
+
+  function isConfirmActionButton(btn, win, hostI18n = null) {
+    if (!btn || isOwnedNode(btn) || !isButtonEnabled(btn) || !isElementVisible(btn, win)) return false;
+    return classifyButtonRole(btn, hostI18n) === 'positive';
   }
 
   function extractCardTextWithoutButtons(container) {
@@ -1278,28 +1317,28 @@
       if (el.classList?.contains?.('approval-card')) return true;
       const tid = String(el.getAttribute?.('data-testid') || '').toLowerCase();
       if (tid.includes('approval') || tid.includes('permission')) return true;
+      if (el.hasAttribute?.('data-approval-id') || el.hasAttribute?.('data-request-id')) return true;
       return String(el.getAttribute?.('role') || '').toLowerCase() === 'alertdialog';
     };
     const isGenuineApprovalDialog = (el) => {
       if (hasExplicitMarker(el)) return true;
+      const ariaLabel = String(el.getAttribute?.('aria-label') || '').toLowerCase();
+      if (/\b(?:settings|preferences|bookmarks|vault|shortcuts|prompt|help|about|profile)\b|设置|書籤|快捷键|提示词/.test(ariaLabel)) {
+        return false;
+      }
+      if (el.closest?.('[data-testid="conversation-view"], [data-testid="sidebar"], [data-testid="conversation-list-sidebar"]')) {
+        return false;
+      }
       try {
         if (
           el.querySelector?.(
-            '.approval-card, [data-testid*="approval"], [data-testid*="permission"], [role="alertdialog"], [data-testid*="command"], [data-testid*="terminal"], [data-testid*="tool"], pre, code'
+            '.approval-card, [data-testid*="approval"], [data-testid*="permission"], [role="alertdialog"], [data-approval-id], [data-request-id], [data-tool-call-id]'
           )
         ) {
           return true;
         }
       } catch {}
-      const txt = extractCardTextWithoutButtons(el);
-      if (!txt || txt.length > MAX_CARD_TEXT_CHARS) return false;
-      const firstLine = txt.split(/\r?\n/)[0]?.trim() || '';
-      const segments = extractCommandSegments(txt);
-      const hasCommandHint =
-        /(?:^|\n)\s*\$\s+\S|(?:command|shell|terminal|tool)\s*[:：]/i.test(txt) ||
-        segments.some((seg) => Boolean(matchCommandSegment(seg, true))) ||
-        Boolean(matchHardDeny(txt));
-      return hasCommandHint || STRICT_READONLY_PROMPT_RE.test(txt) || HEADER_ONLY_LINE_RE.test(firstLine);
+      return false;
     };
     const addCandidate = (el) => {
       if (!el || seen.has(el) || isOwnedNode(el) || !isElementVisible(el, win)) return;
@@ -1351,6 +1390,14 @@
     const win = options.win || globalRoot;
     const doc = options.doc || win?.document || null;
     const coexist = resolveCoexist(options.coexist);
+    const hostI18n = options.hostI18n || null;
+    const requireVerifiedRequest = options.requireVerifiedRequest !== false;
+    const requireWorkspaceMatch = options.requireWorkspaceMatch !== false;
+    const verifyApprovalRequestFn = typeof options.verifyApprovalRequest === 'function' ? options.verifyApprovalRequest : null;
+    const hasHostVerifier = Boolean(verifyApprovalRequestFn);
+    const forceDryRunWhenUnverified = Boolean(options.forceDryRunWhenUnverified);
+    const isEffectiveDryRun = () => Boolean(dryRun || (requireVerifiedRequest && !hasHostVerifier));
+    const shouldRunDry = () => Boolean(dryRun || (forceDryRunWhenUnverified && requireVerifiedRequest && !hasHostVerifier));
     const nowFn = typeof options.now === 'function' ? options.now : () => Date.now();
     const cooldownMs = Math.max(0, Number(options.cooldownMs ?? DEFAULT_COOLDOWN_MS));
     const observeDebounceMs = Math.max(0, Number(options.observeDebounceMs ?? 150));
@@ -1379,30 +1426,215 @@
       }
     };
     let totalAccepted = 0;
+    let totalDispatched = 0;
     let totalDryRun = 0;
     let totalDeniedHard = 0;
     let totalSkippedPolicy = 0;
     let observer = null;
+    let rootObserver = null;
     let domBusUnsub = null;
+    let htmlBusUnsub = null;
     let observeTimer = null;
 
     const clickedButtons = new WeakSet();
     const clickedReqSig = new WeakMap();
     const clickedRequestIds = new Set();
+    const pendingDispatchedByReqId = new Map();
     const evaluatedSignature = new WeakMap();
     const auditLog = [];
 
+    function isHostConfirmedApproval(container, confirmBtn, requestId) {
+      const canReadCont = Boolean(container && container.isConnected !== false);
+      const canReadBtn = Boolean(confirmBtn && confirmBtn.isConnected !== false);
+      const attrState = String(
+        (canReadCont ? container.getAttribute?.('data-approval-state') : '') ||
+        (canReadBtn ? confirmBtn.getAttribute?.('data-approval-state') : '') ||
+        ''
+      ).trim().toLowerCase();
+      if (attrState === 'accepted' || attrState === 'confirmed') return true;
+      if (typeof options.isRequestConfirmed === 'function') {
+        try {
+          if (options.isRequestConfirmed({ container, button: confirmBtn, requestId }) === true) return true;
+        } catch {}
+      }
+      return false;
+    }
+
+    function reconcilePendingConfirmations(stats) {
+      if (pendingDispatchedByReqId.size === 0) return;
+      const ts = nowFn();
+      const liveByReqId = new Map();
+      for (const cont of findApprovalContainers(doc, win)) {
+        const contBtns = safeQueryAll(cont, 'button, [role="button"]');
+        const matchBtn = contBtns.find((b) => isConfirmActionButton(b, win, hostI18n)) || contBtns[0] || null;
+        const cid = extractHostRequestId(cont, matchBtn);
+        if (cid && !liveByReqId.has(cid)) {
+          liveByReqId.set(cid, {
+            container: cont,
+            button: matchBtn,
+            identityStamp: extractRequestIdentityStamp(cont, matchBtn),
+          });
+        }
+      }
+
+      for (const [reqId, rec] of Array.from(pendingDispatchedByReqId.entries())) {
+        const rawFreshMatch = liveByReqId.get(reqId) || null;
+        const freshIdentityMismatch = Boolean(
+          rawFreshMatch &&
+          rec.initialIdentityStamp !== undefined &&
+          rawFreshMatch.identityStamp !== rec.initialIdentityStamp
+        );
+        const freshMatch = rawFreshMatch && !freshIdentityMismatch ? rawFreshMatch : null;
+        let activeContainer = rec.container || null;
+        let activeBtn = rec.button || null;
+        const oldNodeReqId =
+          activeContainer && activeContainer.isConnected !== false
+            ? extractHostRequestId(activeContainer, activeBtn)
+            : '';
+        const oldIdentityStamp =
+          activeContainer && activeContainer.isConnected !== false
+            ? extractRequestIdentityStamp(activeContainer, activeBtn)
+            : '';
+        const nodeIdentityLost = Boolean(
+          freshIdentityMismatch ||
+          (activeContainer &&
+            activeContainer.isConnected !== false &&
+            (oldNodeReqId !== reqId ||
+              (rec.initialIdentityStamp !== undefined && oldIdentityStamp !== rec.initialIdentityStamp)))
+        );
+        if (freshMatch) {
+          activeContainer = freshMatch.container;
+          activeBtn = freshMatch.button;
+          rec.container = activeContainer;
+          rec.button = activeBtn;
+          rec.detachedFromNode = false;
+        } else if (nodeIdentityLost) {
+          // Host reused old DOM element or cleared requestId on container/button: never trust DOM attributes.
+          activeContainer = null;
+          activeBtn = null;
+          rec.container = null;
+          rec.button = null;
+          rec.detachedFromNode = true;
+        }
+
+        const confirmed = isHostConfirmedApproval(activeContainer, activeBtn, reqId);
+        if (confirmed) {
+          pendingDispatchedByReqId.delete(reqId);
+          if (!rec.auditEntry || rec.auditEntry.decision === 'accepted') continue;
+          rec.auditEntry.decision = 'accepted';
+          rec.auditEntry.reason = `${rec.baseReason}:confirmed`;
+          rec.auditEntry.ts = ts;
+          totalAccepted += 1;
+          if (stats) stats.accepted += 1;
+          if (typeof options.onDecision === 'function') {
+            try { options.onDecision({ ...rec.auditEntry }); } catch {}
+          }
+          continue;
+        }
+
+        if (
+          !rec.detachedFromNode &&
+          rec.auditEntry &&
+          rec.auditEntry.decision === 'dispatched' &&
+          rec.auditEntry.reason !== `${rec.baseReason}:dispatched-closed`
+        ) {
+          const closedOrGone =
+            !activeContainer ||
+            activeContainer.isConnected === false ||
+            !isElementVisible(activeContainer, win) ||
+            !activeBtn ||
+            activeBtn.isConnected === false ||
+            !isButtonEnabled(activeBtn);
+          if (closedOrGone) {
+            rec.auditEntry.reason = `${rec.baseReason}:dispatched-closed`;
+          }
+        }
+      }
+    }
+
+    function invokeHostVerifier({ container, button, requestId, workspace, cardText, buttonText }) {
+      if (!requireVerifiedRequest) return { ok: true, reason: null };
+      if (!verifyApprovalRequestFn) return { ok: false, reason: 'missing-host-verifier' };
+      const rawRequestId = String(requestId || '').replace(/^[^:]+:/, '');
+      let verifyRes;
+      try {
+        verifyRes = verifyApprovalRequestFn({
+          container,
+          button,
+          requestId,
+          rawRequestId,
+          workspace,
+          cardText,
+          buttonText,
+        });
+      } catch {
+        return { ok: false, reason: 'host-verify-error' };
+      }
+      if (verifyRes === true) return { ok: true, reason: null };
+      if (verifyRes && typeof verifyRes === 'object' && verifyRes.verified === true) {
+        const hasVerifyReqId =
+          Object.prototype.hasOwnProperty.call(verifyRes, 'requestId') &&
+          verifyRes.requestId !== undefined &&
+          verifyRes.requestId !== null;
+        if (
+          hasVerifyReqId &&
+          String(verifyRes.requestId) !== rawRequestId &&
+          String(verifyRes.requestId) !== String(requestId)
+        ) {
+          return { ok: false, reason: 'host-verify-rejected' };
+        }
+        const expectedWs = String(workspace?.cardWs || '').trim().toLowerCase();
+        const hasVerifyWs =
+          Object.prototype.hasOwnProperty.call(verifyRes, 'workspace') &&
+          verifyRes.workspace !== undefined &&
+          verifyRes.workspace !== null;
+        if (hasVerifyWs) {
+          const vWs = String(verifyRes.workspace).trim().toLowerCase();
+          if (!vWs || !expectedWs || vWs !== expectedWs) {
+            return { ok: false, reason: 'cross-workspace-mismatch' };
+          }
+        }
+        return { ok: true, reason: null };
+      }
+      const reason = verifyRes && typeof verifyRes === 'object' && typeof verifyRes.reason === 'string' && verifyRes.reason.trim()
+        ? verifyRes.reason.trim()
+        : 'host-verify-rejected';
+      return { ok: false, reason };
+    }
+
+    function isBtnWithinContainer(container, btn) {
+      if (!container || !btn) return false;
+      if (typeof container.contains === 'function') {
+        try { if (container.contains(btn)) return true; } catch {}
+      }
+      let cur = btn;
+      let depth = 0;
+      while (cur && depth < 32) {
+        if (cur === container) return true;
+        cur = cur.parentElement || null;
+        depth += 1;
+      }
+      return false;
+    }
+
+    const REQUEST_ID_ATTRS = [
+      'data-request-id',
+      'data-tool-call-id',
+      'data-approval-id',
+      'data-step-id',
+      'data-call-id',
+    ];
+
+    function extractNodeRequestId(node) {
+      if (!node || typeof node.getAttribute !== 'function') return '';
+      for (const attr of REQUEST_ID_ATTRS) {
+        const val = String(node.getAttribute(attr) || '').trim();
+        if (val && val !== 'approval-card') return `${attr}:${val}`;
+      }
+      return '';
+    }
+
     function extractHostRequestId(container, btn) {
-      const attrs = [
-        'data-request-id',
-        'data-tool-call-id',
-        'data-approval-id',
-        'data-step-id',
-        'data-call-id',
-        'data-message-id',
-        'data-item-id',
-        'id',
-      ];
       const candidates = [btn, container];
       let cur = btn?.parentElement || null;
       let hops = 0;
@@ -1412,13 +1644,31 @@
         hops += 1;
       }
       for (const node of candidates) {
-        if (!node || typeof node.getAttribute !== 'function') continue;
-        for (const attr of attrs) {
-          const val = String(node.getAttribute(attr) || '').trim();
-          if (val && val !== 'approval-card') return `${attr}:${val}`;
-        }
+        const id = extractNodeRequestId(node);
+        if (id) return id;
       }
       return '';
+    }
+
+    function extractNodeRequestStamp(node) {
+      if (!node || typeof node.getAttribute !== 'function') return '';
+      return REQUEST_ID_ATTRS.map((attr) => {
+        const val = String(node.getAttribute(attr) || '').trim();
+        return val && val !== 'approval-card' ? `${attr}:${val}` : '';
+      }).join('\u0001');
+    }
+
+    function extractRequestIdentityStamp(container, btn) {
+      const parts = [extractNodeRequestStamp(btn)];
+      let cur = btn?.parentElement || null;
+      let hops = 0;
+      while (cur && cur !== container && hops < 5) {
+        parts.push(extractNodeRequestStamp(cur));
+        cur = cur.parentElement || null;
+        hops += 1;
+      }
+      parts.push(extractNodeRequestStamp(container));
+      return parts.join('\u0000');
     }
 
     function computeSemanticActionIdentity(cardText, buttonText) {
@@ -1429,7 +1679,7 @@
 
     function getEvalSignature() {
       const customSig = customAllowPatterns.map((p) => String(p)).join('\u0000');
-      return `${policy}|${dryRun ? '1' : '0'}|${customSig}`;
+      return `${policy}|${dryRun ? '1' : '0'}|${hasHostVerifier ? '1' : '0'}|${customSig}`;
     }
 
     function pushAudit(entry) {
@@ -1440,6 +1690,7 @@
       if (typeof options.onDecision === 'function') {
         try { options.onDecision({ ...entry }); } catch {}
       }
+      return entry;
     }
 
     function stopObserver() {
@@ -1451,25 +1702,82 @@
         try { domBusUnsub(); } catch {}
         domBusUnsub = null;
       }
+      if (htmlBusUnsub) {
+        try { htmlBusUnsub(); } catch {}
+        htmlBusUnsub = null;
+      }
+      if (rootObserver) {
+        try { rootObserver.disconnect(); } catch {}
+        rootObserver = null;
+      }
       if (observer) {
         try { observer.disconnect(); } catch {}
         observer = null;
       }
     }
 
-    function scheduleObserverScan() {
+    function inspectWorkspaceStatus(container) {
+      let hostWs = '';
+      try {
+        const search = String(win?.location?.search || '');
+        const m = /[?&](?:workspace|project|repo)=([^&]+)/i.exec(search);
+        if (m) hostWs = decodeURIComponent(m[1]).trim().toLowerCase();
+      } catch {}
+      if (!hostWs) {
+        const root = doc?.documentElement;
+        hostWs = String(
+          root?.getAttribute?.('data-workspace') ||
+          root?.getAttribute?.('data-project') ||
+          root?.getAttribute?.('data-repo') ||
+          root?.getAttribute?.('data-workspace-root') ||
+          root?.getAttribute?.('data-workspace-path') ||
+          doc?.body?.getAttribute?.('data-workspace') ||
+          ''
+        ).trim().toLowerCase();
+      }
+      if (!container || typeof container.getAttribute !== 'function') {
+        return requireWorkspaceMatch
+          ? { ok: false, reason: 'workspace-unverified', cardWs: '', hostWs }
+          : { ok: true, reason: null, cardWs: '', hostWs };
+      }
+      const cardWs = String(
+        container.getAttribute('data-workspace') ||
+        container.getAttribute('data-project') ||
+        container.getAttribute('data-repo') ||
+        container.getAttribute('data-workspace-root') ||
+        container.getAttribute('data-workspace-path') ||
+        ''
+      ).trim().toLowerCase();
+      if (hostWs && cardWs) {
+        return hostWs === cardWs
+          ? { ok: true, reason: null, cardWs, hostWs }
+          : { ok: false, reason: 'cross-workspace-mismatch', cardWs, hostWs };
+      }
+      if (hostWs || cardWs || requireWorkspaceMatch) {
+        return { ok: false, reason: 'workspace-unverified', cardWs, hostWs };
+      }
+      return { ok: true, reason: null, cardWs, hostWs };
+    }
+
+    function scheduleObserverScan(delayMs = observeDebounceMs) {
+      if (!autoObserve || destroyed || !enabled || paused) return;
       if (observeTimer) clearTimeout(observeTimer);
       observeTimer = setTimeout(() => {
         observeTimer = null;
         if (!destroyed && enabled && !paused && !isHibernated()) {
           scanNow();
         }
-      }, observeDebounceMs);
+      }, Math.max(0, Number(delayMs) || 0));
       observeTimer?.unref?.();
     }
 
     function startObserver() {
       if (destroyed || !enabled || !autoObserve || !doc || observer || domBusUnsub) return;
+      const obsAttrs = [
+        'hidden', 'disabled', 'aria-disabled', 'data-testid', 'data-state', 'data-approval-state',
+        'data-request-id', 'data-approval-id', 'data-tool-call-id', 'data-step-id', 'data-call-id',
+        'data-workspace', 'data-project', 'data-repo', 'data-workspace-root', 'data-workspace-path', 'data-ag-orig-text',
+      ];
       const bus = coexist?.getDomMutationBus?.(doc, win);
       if (bus && typeof bus.subscribe === 'function') {
         try {
@@ -1480,17 +1788,33 @@
               if (!meta?.woken && isHibernated()) return;
               scheduleObserverScan();
             },
-            { attributes: true, attributeFilter: ['hidden', 'disabled', 'aria-disabled'], wakeOnResume: true }
+            { attributes: true, attributeFilter: obsAttrs, wakeOnResume: true }
           );
+          const htmlBus = coexist?.getHtmlAttrBus?.(doc, win);
+          if (htmlBus && typeof htmlBus.subscribe === 'function') {
+            htmlBusUnsub = htmlBus.subscribe(
+              'safe-auto-accept-ws',
+              (_attrs, meta) => {
+                if (destroyed || !enabled || paused) return;
+                if (!meta?.woken && isHibernated()) return;
+                scheduleObserverScan();
+              },
+              {
+                attributeFilter: ['data-workspace', 'data-project', 'data-repo', 'data-workspace-root', 'data-workspace-path'],
+                wakeOnResume: true,
+              }
+            );
+          }
           return;
         } catch {
           domBusUnsub = null;
+          if (htmlBusUnsub) { try { htmlBusUnsub(); } catch {} htmlBusUnsub = null; }
         }
       }
       const MO = win?.MutationObserver || globalThis.MutationObserver;
       const target = doc.body || doc.documentElement;
       if (typeof MO !== 'function' || !target) return;
-      observer = new MO((records) => {
+      const onMutate = (records) => {
         if (destroyed || !enabled || paused || isHibernated()) return;
         if (typeof coexist?.isMutationOwnedOnly === 'function') {
           if (coexist.isMutationOwnedOnly(records)) return;
@@ -1501,17 +1825,30 @@
           if (!hasExternal) return;
         }
         scheduleObserverScan();
-      });
+      };
+      observer = new MO(onMutate);
       try {
         observer.observe(target, {
           childList: true,
           subtree: true,
           attributes: true,
-          attributeFilter: ['hidden', 'disabled', 'aria-disabled'],
+          attributeFilter: obsAttrs,
         });
       } catch (err) {
         recordError('observer', err);
         observer = null;
+      }
+      if (target !== doc.documentElement && doc.documentElement && observer) {
+        rootObserver = new MO(onMutate);
+        try {
+          rootObserver.observe(doc.documentElement, {
+            attributes: true,
+            subtree: false,
+            attributeFilter: obsAttrs,
+          });
+        } catch {
+          rootObserver = null;
+        }
       }
     }
 
@@ -1520,6 +1857,7 @@
         active: !destroyed && enabled && !paused,
         scanned: 0,
         accepted: 0,
+        dispatched: 0,
         dryRun: 0,
         deniedHard: 0,
         skippedPolicy: 0,
@@ -1527,22 +1865,32 @@
       };
       if (destroyed || !enabled || paused || !doc) return stats;
 
+      reconcilePendingConfirmations(stats);
+
       const containers = findApprovalContainers(doc, win);
       const baseSig = getEvalSignature();
       const visitedButtons = new Set();
 
+      const resolveEvalButtonText = (btn, visibleLabel) => {
+        const attrOrig = String(btn?.getAttribute?.('data-ag-orig-text') || '').trim();
+        if (attrOrig) return attrOrig;
+        const weakOrig = typeof hostI18n?.getOriginalText === 'function' ? String(hostI18n.getOriginalText(btn) || '').trim() : '';
+        return weakOrig || visibleLabel;
+      };
       for (let i = 0; i < containers.length; i++) {
         const container = containers[i];
         const buttons = safeQueryAll(container, 'button, [role="button"]');
-        const confirmBtn = buttons.find((b) => !visitedButtons.has(b) && isConfirmActionButton(b, win));
+        const confirmBtn = buttons.find((b) => !visitedButtons.has(b) && isConfirmActionButton(b, win, hostI18n));
         if (!confirmBtn) continue;
         visitedButtons.add(confirmBtn);
 
         const buttonText = getButtonLabel(confirmBtn);
+        const evalBtnText = resolveEvalButtonText(confirmBtn, buttonText);
         const cardText = extractCardTextWithoutButtons(container);
         const hostReqId = extractHostRequestId(container, confirmBtn);
-        const reqSig = hostReqId ? `id:${hostReqId}` : `act:${computeSemanticActionIdentity(cardText, buttonText)}`;
-        const sig = `${baseSig}|${reqSig}|${cardText.length}`;
+        const wsCheck = inspectWorkspaceStatus(container);
+        const reqSig = hostReqId ? `id:${hostReqId}` : `act:${computeSemanticActionIdentity(cardText, evalBtnText)}`;
+        const sig = `${baseSig}|${reqSig}|ws:${wsCheck.ok ? '1' : '0'}:${wsCheck.cardWs}|${wsCheck.hostWs}|${cardText.length}`;
         if (hostReqId) {
           if (clickedRequestIds.has(hostReqId)) continue;
         } else if (clickedButtons.has(confirmBtn) && clickedReqSig.get(confirmBtn) === reqSig) {
@@ -1551,25 +1899,75 @@
         if (evaluatedSignature.get(confirmBtn) === sig) continue;
 
         stats.scanned += 1;
+        const ts = nowFn();
+        const snippet = redactSnippet(cardText || buttonText);
+        if (requireVerifiedRequest && !hostReqId) {
+          evaluatedSignature.set(confirmBtn, sig);
+          stats.skippedPolicy += 1;
+          totalSkippedPolicy += 1;
+          pushAudit({
+            ts,
+            decision: 'skipped-policy',
+            reason: 'missing-request-id',
+            buttonText,
+            snippet,
+            policy,
+          });
+          continue;
+        }
+        if (!wsCheck.ok) {
+          evaluatedSignature.set(confirmBtn, sig);
+          stats.skippedPolicy += 1;
+          totalSkippedPolicy += 1;
+          pushAudit({
+            ts,
+            decision: 'skipped-policy',
+            reason: wsCheck.reason || 'cross-workspace-mismatch',
+            buttonText,
+            snippet,
+            policy,
+          });
+          continue;
+        }
         const result = classifyApprovalCard({
           cardText,
-          buttonText,
+          buttonText: evalBtnText,
           policy,
           customAllowPatterns,
         });
 
-        const ts = nowFn();
-        const snippet = redactSnippet(cardText || buttonText);
-
         if (result.allowed) {
-          if (dryRun) {
+          if (shouldRunDry()) {
             evaluatedSignature.set(confirmBtn, sig);
             stats.dryRun += 1;
             totalDryRun += 1;
             pushAudit({
               ts,
               decision: 'dry-run',
-              reason: result.reason,
+              reason: dryRun ? result.reason : `${result.reason}:no-host-verifier`,
+              buttonText,
+              snippet,
+              policy,
+            });
+            continue;
+          }
+
+          const preVerify = invokeHostVerifier({
+            container,
+            button: confirmBtn,
+            requestId: hostReqId,
+            workspace: wsCheck,
+            cardText,
+            buttonText: evalBtnText,
+          });
+          if (!preVerify.ok) {
+            evaluatedSignature.set(confirmBtn, sig);
+            stats.skippedPolicy += 1;
+            totalSkippedPolicy += 1;
+            pushAudit({
+              ts,
+              decision: 'skipped-policy',
+              reason: preVerify.reason || 'host-verify-rejected',
               buttonText,
               snippet,
               policy,
@@ -1582,6 +1980,75 @@
             continue;
           }
 
+          // Re-verify live target, workspace, request ID, and action classification immediately before clicking (TOCTOU guard)
+          const liveBtnText = getButtonLabel(confirmBtn);
+          const liveEvalBtnText = resolveEvalButtonText(confirmBtn, liveBtnText);
+          const liveCardText = extractCardTextWithoutButtons(container);
+          const liveReqId = extractHostRequestId(container, confirmBtn);
+          const liveWsCheck = inspectWorkspaceStatus(container);
+          const liveVerify = classifyApprovalCard({
+            cardText: liveCardText,
+            buttonText: liveEvalBtnText,
+            policy,
+            customAllowPatterns,
+          });
+          const hostVerify = invokeHostVerifier({
+            container,
+            button: confirmBtn,
+            requestId: liveReqId,
+            workspace: liveWsCheck,
+            cardText: liveCardText,
+            buttonText: liveEvalBtnText,
+          });
+          const finalBtnText = getButtonLabel(confirmBtn);
+          const finalEvalBtnText = resolveEvalButtonText(confirmBtn, finalBtnText);
+          const finalCardText = extractCardTextWithoutButtons(container);
+          const finalReqId = extractHostRequestId(container, confirmBtn);
+          const finalWsCheck = inspectWorkspaceStatus(container);
+          if (
+            container.isConnected === false ||
+            confirmBtn.isConnected === false ||
+            !isBtnWithinContainer(container, confirmBtn) ||
+            !isButtonEnabled(confirmBtn) ||
+            !isElementVisible(confirmBtn, win) ||
+            !isConfirmActionButton(confirmBtn, win, hostI18n) ||
+            liveBtnText !== buttonText ||
+            liveEvalBtnText !== evalBtnText ||
+            liveCardText !== cardText ||
+            liveReqId !== hostReqId ||
+            finalBtnText !== liveBtnText ||
+            finalEvalBtnText !== liveEvalBtnText ||
+            finalCardText !== liveCardText ||
+            finalReqId !== liveReqId ||
+            (requireVerifiedRequest && !finalReqId) ||
+            !liveWsCheck.ok ||
+            !finalWsCheck.ok ||
+            liveWsCheck.cardWs !== wsCheck.cardWs ||
+            liveWsCheck.hostWs !== wsCheck.hostWs ||
+            finalWsCheck.cardWs !== wsCheck.cardWs ||
+            finalWsCheck.hostWs !== wsCheck.hostWs ||
+            !hostVerify.ok ||
+            !liveVerify.allowed ||
+            liveVerify.reason !== result.reason
+          ) {
+            stats.skippedPolicy += 1;
+            totalSkippedPolicy += 1;
+            pushAudit({
+              ts,
+              decision: 'skipped-policy',
+              reason: !hostVerify.ok ? (hostVerify.reason || 'host-verify-rejected') : 'request-changed-aborted',
+              buttonText: finalBtnText || liveBtnText || buttonText,
+              snippet: redactSnippet(finalCardText || liveCardText || snippet),
+              policy,
+            });
+            continue;
+          }
+
+          const verifiedReqId = finalReqId;
+          const verifiedIdentityStamp = extractRequestIdentityStamp(container, confirmBtn);
+          const verifiedButtonText = finalBtnText;
+          const verifiedSnippet = redactSnippet(finalCardText || verifiedButtonText);
+          const verifiedReqSig = verifiedReqId ? `id:${verifiedReqId}` : `act:${computeSemanticActionIdentity(finalCardText, finalEvalBtnText)}`;
           evaluatedSignature.set(confirmBtn, sig);
           try {
             confirmBtn.click?.();
@@ -1591,32 +2058,71 @@
               ts,
               decision: 'click-failed',
               reason: 'click-threw',
-              buttonText,
-              snippet,
+              buttonText: verifiedButtonText,
+              snippet: verifiedSnippet,
               policy,
             });
             continue;
           }
-          if (hostReqId) {
+          if (verifiedReqId) {
             if (clickedRequestIds.size >= 400) {
               const oldest = clickedRequestIds.values().next().value;
               if (oldest !== undefined) clickedRequestIds.delete(oldest);
             }
-            clickedRequestIds.add(hostReqId);
+            clickedRequestIds.add(verifiedReqId);
           }
           clickedButtons.add(confirmBtn);
-          clickedReqSig.set(confirmBtn, reqSig);
+          clickedReqSig.set(confirmBtn, verifiedReqSig);
           lastClickAtMs = ts;
-          stats.accepted += 1;
-          totalAccepted += 1;
-          pushAudit({
+          const postReqId = extractHostRequestId(container, confirmBtn);
+          const postIdentityStamp = extractRequestIdentityStamp(container, confirmBtn);
+          const nodeReplacedAfterClick = Boolean(
+            verifiedReqId &&
+            (
+              postReqId !== verifiedReqId ||
+              postIdentityStamp !== verifiedIdentityStamp
+            )
+          );
+          const hostConfirmed = isHostConfirmedApproval(
+            nodeReplacedAfterClick ? null : container,
+            nodeReplacedAfterClick ? null : confirmBtn,
+            verifiedReqId
+          );
+          const domClosedOrDisabled =
+            nodeReplacedAfterClick ||
+            confirmBtn.isConnected === false ||
+            container.isConnected === false ||
+            !isButtonEnabled(confirmBtn) ||
+            getButtonLabel(confirmBtn) !== verifiedButtonText;
+          if (hostConfirmed) {
+            stats.accepted += 1;
+            totalAccepted += 1;
+          } else {
+            stats.dispatched += 1;
+            totalDispatched += 1;
+          }
+          const auditEntry = pushAudit({
             ts,
-            decision: 'accepted',
-            reason: result.reason,
-            buttonText,
-            snippet,
+            decision: hostConfirmed ? 'accepted' : 'dispatched',
+            reason: `${result.reason}:${hostConfirmed ? 'confirmed' : domClosedOrDisabled ? 'dispatched-closed' : 'dispatched'}`,
+            buttonText: verifiedButtonText,
+            snippet: verifiedSnippet,
             policy,
           });
+          if (!hostConfirmed && verifiedReqId) {
+            if (pendingDispatchedByReqId.size >= 400) {
+              const oldestPending = pendingDispatchedByReqId.keys().next().value;
+              if (oldestPending !== undefined) pendingDispatchedByReqId.delete(oldestPending);
+            }
+            pendingDispatchedByReqId.set(verifiedReqId, {
+              auditEntry,
+              container: nodeReplacedAfterClick ? null : container,
+              button: nodeReplacedAfterClick ? null : confirmBtn,
+              initialIdentityStamp: verifiedIdentityStamp,
+              baseReason: result.reason,
+              detachedFromNode: nodeReplacedAfterClick,
+            });
+          }
         } else {
           evaluatedSignature.set(confirmBtn, sig);
           if (result.decision === 'denied-hard') {
@@ -1637,6 +2143,11 @@
         }
       }
 
+      if (stats.cooldownSkipped > 0 && autoObserve && !destroyed && enabled && !paused && !isHibernated()) {
+        const remaining = Math.max(25, cooldownMs - (nowFn() - lastClickAtMs) + 15);
+        scheduleObserverScan(remaining);
+      }
+
       return stats;
     }
 
@@ -1645,6 +2156,7 @@
       enabled = Boolean(val);
       if (enabled) {
         startObserver();
+        scheduleObserverScan(0);
       } else {
         stopObserver();
       }
@@ -1654,18 +2166,21 @@
     function setPolicy(nextPolicy) {
       if (destroyed) return policy;
       policy = normalizePolicy(nextPolicy);
+      if (enabled && !paused) scheduleObserverScan(0);
       return policy;
     }
 
     function setCustomAllowPatterns(list) {
       if (destroyed) return [];
       customAllowPatterns = Array.isArray(list) ? [...list] : [];
+      if (enabled && !paused) scheduleObserverScan(0);
       return [...customAllowPatterns];
     }
 
     function setDryRun(val) {
       if (destroyed) return dryRun;
       dryRun = Boolean(val);
+      if (enabled && !paused && !dryRun) scheduleObserverScan(0);
       return dryRun;
     }
 
@@ -1674,7 +2189,7 @@
       const wasPaused = paused;
       paused = Boolean(val);
       if (wasPaused && !paused && enabled) {
-        scheduleObserverScan();
+        scheduleObserverScan(0);
       }
       return paused;
     }
@@ -1688,16 +2203,25 @@
     }
 
     function getDebugState() {
+      const effectiveDryRun = isEffectiveDryRun();
+      const effectiveMode = !enabled ? 'off' : paused ? 'paused' : effectiveDryRun ? 'dry-run' : 'live';
       return {
         enabled,
         destroyed,
         paused,
         dryRun,
+        effectiveDryRun,
+        effectiveMode,
+        forceDryRunWhenUnverified,
         policy,
         cooldownMs,
+        hasHostVerifier,
+        requireVerifiedRequest,
+        requireWorkspaceMatch,
         customAllowCount: customAllowPatterns.length,
         auditCount: auditLog.length,
         totalAccepted,
+        totalDispatched,
         totalDryRun,
         totalDeniedHard,
         totalSkippedPolicy,

@@ -42,6 +42,7 @@
       getMountedRoots,
       uiState,
     } = ctx;
+    const mkActionBtn = ctx.mkActionBtn || ((o) => mkChip({ ...o, active: false }));
 
     const sel = el('select', 'ag-sag-select', '', { 'data-testid': 'ag-sag-host-locale-select' },
       localeChoices(t).map(([code, label]) => el('option', '', label, { value: code, selected: (cfg.hostI18nLocale || 'auto') === code }))
@@ -77,12 +78,15 @@
       if (motionReduced && nextPatch.themeAmbientGlow !== undefined) {
         nextPatch.themeAmbientGlow = 'off';
       }
+      const touchesTheme = Object.keys(nextPatch).some((k) => k !== 'themePreset');
+      const isDisableNative = nextPatch.themePreset === 'native' && !touchesTheme;
       ctx.updateTheme({
         ...nextPatch,
+        themeUserDisabled: isDisableNative,
         ...(nextPatch.themePreset && nextPatch.themePreset !== 'native' && nextPatch.themeAutoPair === undefined ? { themeAutoPair: false } : {}),
         modules: {
           ...current.modules,
-          themeStudio: nextPatch.themePreset === 'native' ? false : (nextPatch.themePreset !== undefined || Boolean(current.modules?.themeStudio)),
+          themeStudio: isDisableNative ? false : (nextPatch.themePreset !== undefined || touchesTheme || Boolean(current.modules?.themeStudio)),
         },
       });
     };
@@ -160,7 +164,23 @@
     const gallery = el('div', 'ag-sag-theme-gallery', '', null, galleryKids);
     const name = el('strong', '', '', { 'data-testid': 'ag-sag-current-theme', 'aria-live': 'polite' });
     const surfaceVars = ['--sidebar', '--content', '--card'];
-    const tiles = surfaceVars.map(() => el('span'));
+    const previewPill = el('span', 'ag-sag-theme-preview-pill');
+    const tiles = [
+      el('span', 'ag-sag-theme-preview-col', '', null, [
+        el('span', 'ag-sag-theme-preview-bar', '', { style: 'width:76%' }),
+        el('span', 'ag-sag-theme-preview-bar', '', { style: 'width:58%' }),
+        el('span', 'ag-sag-theme-preview-bar', '', { style: 'width:68%' }),
+      ]),
+      el('span', 'ag-sag-theme-preview-col', '', null, [
+        el('span', 'ag-sag-theme-preview-bar', '', { style: 'width:82%' }),
+        el('span', 'ag-sag-theme-preview-bar', '', { style: 'width:60%' }),
+        previewPill,
+      ]),
+      el('span', 'ag-sag-theme-preview-col', '', null, [
+        el('span', 'ag-sag-theme-preview-bar', '', { style: 'width:88%' }),
+        el('span', 'ag-sag-theme-preview-bar', '', { style: 'width:54%' }),
+      ]),
+    ];
     const surfaces = el('div', 'ag-sag-theme-preview', '', { 'aria-hidden': 'true' }, tiles);
     const hint = el('span', '', '', { 'data-testid': 'ag-sag-pair-hint' });
     const preview = el('div', 'ag-sag-pack-ctrl ag-sag-theme-summary', '', null, [
@@ -173,11 +193,32 @@
       attr: 'data-ag-sag-theme-autopair', val: cfg.themeAutoPair ? '1' : '0',
       onClick: () => pick({ themeAutoPair: !ctx.getConfig().themeAutoPair }),
     });
+    const pairRow = mkSuiteRow(
+      pairLabel,
+      t('themeAutoPairDesc', 'Switch light/dark variants automatically when choosing a skin'),
+      pair,
+      { searchExtra: 'themeAutoPair' }
+    );
+    const pairLabelSpan = pairRow.querySelector?.('.ag-sag-suite-label span');
     pane.appendChild(preview);
-    pane.appendChild(mkSuiteRow(pairLabel, '', pair, { searchExtra: 'themeAutoPair' }));
+    pane.appendChild(pairRow);
     pane.appendChild(mkSuiteRow(t('hostI18nLabel'), t('hostI18nDesc'), langCtrl, { searchExtra: 'hostI18n locale language' }));
-    pane.appendChild(mkSuiteRow(t('themeLabel'), '', gallery, { stacked: true, searchExtra: 'theme' }));
-    pane.appendChild(mkSuiteRow(t('themeLookLabel'), '', lookRow, { stacked: true, searchExtra: 'look' }));
+    pane.appendChild(
+      mkSuiteRow(
+        t('themeLabel'),
+        t('themeSkinDesc', 'Changes window background, sidebar, cards, and accent color'),
+        gallery,
+        { stacked: true, searchExtra: 'theme' }
+      )
+    );
+    pane.appendChild(
+      mkSuiteRow(
+        t('themeLookLabel'),
+        t('themeLookDesc', 'One-click combo of color skin, card material, corners, and typography'),
+        lookRow,
+        { stacked: true, searchExtra: 'look' }
+      )
+    );
 
     const syncTheme = () => {
       const current = ctx.getConfig();
@@ -186,19 +227,54 @@
       const html = doc.documentElement;
       const active = html?.getAttribute?.('data-ag-sag-theme-colors') === 'active';
       const prism = themeStudioMod?.detectPrismTheme(doc) && !(active && current.themeConflictPolicy === 'takeover');
+      const selectedPreset = themeOn ? (current.themePreset || 'native') : 'native';
       const effective = active ? html.getAttribute('data-ag-sag-theme-resolved') : 'native';
-      name.textContent = i18n.formatTemplate(t('themeUsing'), { name: prism ? 'Obsidian Prism' : themeLabels[effective] || themeLabels.native });
-      hint.textContent = prism ? t('themeManagedPrism') : active ? t('themeManagedSag') : '';
+      const selectedName = themeLabels[selectedPreset] || selectedPreset;
+      const effectiveName = prism ? 'Obsidian Prism' : themeLabels[effective] || themeLabels.native;
+      if (prism) {
+        name.textContent = i18n.formatTemplate(
+          t('themePrismSelectedFmt', 'Selected: {selected} · Active: {active}'),
+          { selected: selectedName, active: effectiveName }
+        );
+        hint.textContent = t('themePrismTypoNote', 'External theme plugin manages colors; typography, corners, and spacing below stay active.');
+      } else if (active && selectedPreset !== effective) {
+        name.textContent = i18n.formatTemplate(
+          t('themePairedActiveFmt', 'Active: {effective} (auto-paired from {selected})'),
+          { effective: effectiveName, selected: selectedName }
+        );
+        hint.textContent = t('themeManagedSag');
+      } else {
+        name.textContent = i18n.formatTemplate(t('themeUsing'), { name: effectiveName });
+        hint.textContent = active
+          ? t('themeManagedSag')
+          : t('themeHintNativeDesc', 'Host default style is active; pick any skin or bundle below to customize.');
+      }
       hint.hidden = !hint.textContent;
+      if (pairLabelSpan) {
+        const spec = themePresetMap[selectedPreset];
+        const pairSpec = spec?.pairId ? themePresetMap[spec.pairId] : null;
+        if (pairSpec) {
+          const pName = themeLabels[pairSpec.id] || pairSpec.label || pairSpec.id;
+          pairLabelSpan.textContent = `${t('themeAutoPairDesc')} (${i18n.formatTemplate(t('themeAutoPairPairFmt', 'Pairs: {a} ↔ {b}'), { a: selectedName, b: pName })})`;
+        } else if (!themeOn || selectedPreset === 'native') {
+          pairLabelSpan.textContent = `${t('themeAutoPairDesc')} (${t('themeAutoPairPickHint', 'Pick a color skin below to enable pairing')})`;
+        } else {
+          pairLabelSpan.textContent = t('themeAutoPairDesc');
+        }
+        pair.disabled = !pairSpec;
+        pair.setAttribute('aria-disabled', String(!pairSpec));
+      }
+      const hasPairableSkin = Boolean(themePresetMap[selectedPreset]?.pairId);
       const vars = active && themeStudioMod.buildEffectiveVars(themePresetMap[effective], current.themeAccent,
         themeStudioMod.detectHostColorScheme(doc, win));
       tiles.forEach((tile, index) => {
         const key = surfaceVars[index];
         if (tile.style) tile.style.backgroundColor = vars?.[key] || `var(${key},var(--background))`;
       });
-      if (surfaces.style) surfaces.style.borderBottomColor = vars?.['--primary'] || 'var(--primary,#3186ff)';
-      pair.setAttribute('aria-checked', String(themeOn && Boolean(current.themeAutoPair)));
-      pair.setAttribute('data-ag-sag-theme-autopair', current.themeAutoPair ? '1' : '0');
+      if (previewPill.style) previewPill.style.backgroundColor = vars?.['--primary'] || 'var(--primary,#2563eb)';
+      if (surfaces.style) surfaces.style.borderBottomColor = vars?.['--primary'] || 'var(--primary,#2563eb)';
+      pair.setAttribute('aria-checked', String(themeOn && hasPairableSkin && Boolean(current.themeAutoPair)));
+      pair.setAttribute('data-ag-sag-theme-autopair', hasPairableSkin && current.themeAutoPair ? '1' : '0');
       reduce.setAttribute('aria-checked', String(themeOn && current.themeStreamFade === false && current.themeSmoothCaret === false && current.themeAmbientGlow === 'off'));
       const values = {
         accent: current.themeAccent, surface: current.themeSurface, corners: current.themeCorners,
@@ -328,7 +404,7 @@
       ),
       mkLabeledSubRow(t('themeSubMotion', 'Motion Toggles'), [
         ['data-ag-sag-theme-ligatures', 'themeCodeLigatures', Boolean(cfg.themeCodeLigatures), t('themeLigatures', 'Ligatures')],
-        ['data-ag-sag-theme-stream-fade', 'themeStreamFade', cfg.themeStreamFade !== false, t('themeStreamFade', 'Velvet Stream Fade')],
+        ['data-ag-sag-theme-stream-fade', 'themeStreamFade', cfg.themeStreamFade !== false, t('themeStreamFade', 'Smooth reply reveal')],
         ['data-ag-sag-theme-smooth-caret', 'themeSmoothCaret', cfg.themeSmoothCaret !== false, t('themeSmoothCaret', 'Smooth Caret')],
       ].map(([attr, key, on, label]) =>
         mkChip({
@@ -456,9 +532,9 @@
     });
     cssTa.addEventListener('input', () => { uiState.customCssDraftText = cssTa.value; });
     const cssBtns = el('div', 'ag-sag-ext-grid', '', null, [
-      mkChip({
+      mkActionBtn({
         label: t('themeCustomCssApply', 'Apply CSS'),
-        active: true,
+        tone: 'primary',
         testId: 'ag-sag-theme-css-apply',
         onClick: () => {
           const val = cssTa.value;
@@ -480,9 +556,8 @@
           updateConfig({ themeCustomCss: sanitized, modules: { ...cfg.modules, themeStudio: true } });
         },
       }),
-      mkChip({
+      mkActionBtn({
         label: t('themeCustomCssClear', 'Clear CSS'),
-        active: false,
         testId: 'ag-sag-theme-css-clear',
         onClick: () => {
           uiState.customCssDraftText = cssTa.value = uiState.customCssStatusText = '';
@@ -553,9 +628,8 @@
       }
     };
 
-    const importBtn = mkChip({
+    const importBtn = mkActionBtn({
       label: t('customPackImportBtn', 'Import JSON'),
-      active: false,
       testId: 'ag-sag-pack-import-btn',
       onClick: () => fileInput.click?.(),
     });
@@ -602,9 +676,8 @@
       }
     });
 
-    const exportBtn = mkChip({
+    const exportBtn = mkActionBtn({
       label: t('customPackExportBtn', 'Export Custom Pack'),
-      active: false,
       testId: 'ag-sag-pack-export-btn',
       onClick: () => {
         const all = typeof options.onExportCustomPacks === 'function' ? options.onExportCustomPacks() : {};
@@ -628,9 +701,8 @@
       onClick: () => updateConfig({ hostI18nCollectMissing: !cfg.hostI18nCollectMissing }),
     });
 
-    const exportMissingBtn = mkChip({
+    const exportMissingBtn = mkActionBtn({
       label: t('customPackMissingBtn', 'Export Missing'),
-      active: false,
       testId: 'ag-sag-pack-missing-btn',
       title: cfg.hostI18nCollectMissing ? undefined : t('customPackMissingTip', ''),
       disabled: !cfg.hostI18nCollectMissing,
@@ -647,10 +719,9 @@
       },
     });
 
-    const clearBtn = mkChip({
+    const clearBtn = mkActionBtn({
       label: t('customPackClearBtn', 'Clear Custom Packs'),
-      active: false,
-      risk: 'high',
+      tone: 'danger',
       testId: 'ag-sag-pack-clear-btn',
       onClick: () => {
         if (typeof options.onClearCustomPacks === 'function') options.onClearCustomPacks();
@@ -664,9 +735,9 @@
     const collect = ctx.fold('collectMissing', t('customPackCollectBtn'));
     collect.appendChild(el('div', 'ag-sag-ext-grid', '', null, [collectMissingBtn, exportMissingBtn]));
 
-    const applyBtn = mkChip({
+    const applyBtn = mkActionBtn({
       label: t('customPackApplyBtn', 'Apply'),
-      active: true,
+      tone: 'primary',
       testId: 'ag-sag-pack-apply-btn',
       onClick: () => {
         const rawText = textarea.value;
@@ -706,81 +777,170 @@
 
   }
 
-  function renderReadingSettings(pane, { el, cfg, t, mkChip, mkSuiteRow, updateConfig }) {
-    const rnGrid = el('div', 'ag-sag-ext-grid');
-    for (const nLines of [20, 40, 60, 80]) {
-      rnGrid.appendChild(
-        mkChip({
-          label: `${nLines}`,
-          active: (cfg.readingCollapseLines || 40) === nLines,
-          attr: 'data-ag-sag-rnav-lines',
-          val: nLines,
-          onClick: () => updateConfig({ readingCollapseLines: nLines }),
-        })
-      );
-    }
+  function renderReadingSettings(pane, ctx) {
+    const { el, cfg, t, mkChip, mkSuiteRow, updateConfig } = ctx;
+    const mkRadioGroup =
+      ctx.mkRadioGroup ||
+      (({ options: items = [], value, ariaLabel, onChange }) =>
+        el(
+          'div',
+          'ag-sag-ext-grid',
+          '',
+          ariaLabel ? { 'aria-label': ariaLabel } : null,
+          items.map((opt) =>
+            mkChip({
+              label: opt.label,
+              active: opt.value === value,
+              attr: opt.attr,
+              val: opt.attrVal ?? opt.value,
+              onClick: () => onChange?.(opt.value),
+            })
+          )
+        ));
+    const mkGroupCard = ctx.mkGroupCard || ((title, extra, rows = []) => el('div', 'ag-sag-group-card', '', null, [title ? el('strong', '', title) : null, extra, ...rows]));
+    const rnGroup = mkRadioGroup({
+      ariaLabel: t('uiReadingCollapseLabel', 'Code Fold Threshold'),
+      value: cfg.readingCollapseLines || 40,
+      options: [20, 40, 60, 80].map((nLines) => ({
+        value: nLines,
+        label: `${nLines}`,
+        attr: 'data-ag-sag-rnav-lines',
+        attrVal: String(nLines),
+      })),
+      onChange: (nLines) => updateConfig({ readingCollapseLines: nLines }),
+    });
     pane.appendChild(
-      mkSuiteRow(t('uiReadingCollapseLabel', 'Code Fold Threshold'), t('uiReadingCollapseDesc', ''), rnGrid, {
-        searchExtra: 'readingNav readingCollapseLines fold code',
-      })
+      mkGroupCard(t('convGroupReading', 'Reading & Code Folding'), null, [
+        mkSuiteRow(t('uiReadingCollapseLabel', 'Code Fold Threshold'), t('uiReadingCollapseDesc', ''), rnGroup, {
+          searchExtra: 'readingNav readingCollapseLines fold code',
+        }),
+      ])
     );
-
   }
 
   function renderThoughtSettings(pane, ctx) {
-    const { options, cfg, t, el, mkChip, mkSuiteRow, updateConfig, getMountedRoots, uiState } = ctx;
+    const { doc, options, cfg, i18n, t, el, mkChip, mkSwitch, mkSuiteRow, updateConfig, getMountedRoots, resolveDep, syncStatusTarget, uiState } = ctx;
+    const formatTpl =
+      typeof i18n?.formatTemplate === 'function'
+        ? i18n.formatTemplate
+        : (tpl, vars) => String(tpl || '').replace(/\{([a-zA-Z0-9_]+)\}/g, (_, k) => (vars && Object.prototype.hasOwnProperty.call(vars, k) ? String(vars[k]) : ''));
+    const mkActionBtn = ctx.mkActionBtn || ((o) => mkChip({ ...o, active: false }));
+    const mkRadioGroup =
+      ctx.mkRadioGroup ||
+      (({ options: items = [], value, ariaLabel, onChange }) =>
+        el(
+          'div',
+          'ag-sag-ext-grid',
+          '',
+          ariaLabel ? { 'aria-label': ariaLabel } : null,
+          items.map((opt) =>
+            mkChip({
+              label: opt.label,
+              active: opt.value === value,
+              attr: opt.attr,
+              val: opt.attrVal ?? opt.value,
+              onClick: () => onChange?.(opt.value),
+            })
+          )
+        ));
     const thDetails = ctx.fold('thought', t('thoughtAdvSummary'));
     thDetails.setAttribute('data-testid', 'ag-sag-adv-thought');
     const thBody = el('div', 'ag-sag-details-body');
 
     const curEngine = cfg.thoughtEngine || 'mt';
+    const isMt = curEngine === 'mt';
+    const isOllama = curEngine === 'ollama';
+    const engineGroup = mkRadioGroup({
+      ariaLabel: t('thoughtEngineLabel', 'Translation Engine'),
+      value: curEngine,
+      options: [
+        { value: 'mt', label: t('thoughtEngineMt', 'Online MT'), attr: 'data-ag-sag-thought-engine', attrVal: 'mt' },
+        { value: 'openai', label: t('thoughtEngineOpenai', 'OpenAI'), attr: 'data-ag-sag-thought-engine', attrVal: 'openai' },
+        { value: 'anthropic', label: t('thoughtEngineAnthropic', 'Anthropic'), attr: 'data-ag-sag-thought-engine', attrVal: 'anthropic' },
+        { value: 'gemini', label: t('thoughtEngineGemini', 'Gemini'), attr: 'data-ag-sag-thought-engine', attrVal: 'gemini' },
+        { value: 'ollama', label: t('thoughtEngineOllama', 'Local Ollama'), attr: 'data-ag-sag-thought-engine', attrVal: 'ollama' },
+      ],
+      onChange: (eid) => updateConfig({ thoughtEngine: eid }),
+    });
+    const engineNotice = el(
+      'div',
+      'ag-sag-badge-note',
+      isOllama
+        ? t('thoughtLocalHint', 'Runs on your local Ollama service')
+        : t('thoughtSendHint', 'Sends thinking text to this translation service'),
+      { 'data-testid': 'ag-sag-thought-engine-notice' }
+    );
     thBody.appendChild(
       mkSuiteRow(
         t('thoughtEngineLabel', 'Translation Engine'),
         '',
-        el('div', 'ag-sag-ext-grid', '', null, [
-          ['mt', t('thoughtEngineMt', 'Machine Translate')],
-          ['openai', t('thoughtEngineOpenai', 'OpenAI-Compatible')],
-          ['anthropic', t('thoughtEngineAnthropic', 'Anthropic')],
-          ['gemini', t('thoughtEngineGemini', 'Gemini')],
-          ['ollama', t('thoughtEngineOllama', 'Local Ollama')],
-        ].map(([eid, eLbl]) => mkChip({
-          label: eLbl,
-          active: curEngine === eid,
-          attr: 'data-ag-sag-thought-engine',
-          val: eid,
-          onClick: () => updateConfig({ thoughtEngine: eid }),
-        }))),
+        el('div', 'ag-sag-pack-ctrl', '', null, [engineGroup, engineNotice]),
         { stacked: true, searchExtra: 'thoughtTranslate engine mt openai anthropic gemini ollama' }
       )
     );
 
-    const modeGrid = el('div', 'ag-sag-ext-grid', '', null, [
-      ...[['auto', t('thoughtTriggerAuto', 'Auto Translate')], ['manual', t('thoughtTriggerManual', 'Manual Click')]].map(([tk, tLbl]) =>
-        mkChip({ label: tLbl, active: (cfg.thoughtTrigger || 'auto') === tk, attr: 'data-ag-sag-thought-trigger', val: tk, onClick: () => updateConfig({ thoughtTrigger: tk }) })
-      ),
-      ...[['bilingual', t('thoughtViewBilingual', 'Bilingual')], ['translated', t('thoughtViewTranslated', 'Translated Only')]].map(([vk, vLbl]) =>
-        mkChip({ label: vLbl, active: (cfg.thoughtViewMode || 'bilingual') === vk, attr: 'data-ag-sag-thought-view', val: vk, onClick: () => updateConfig({ thoughtViewMode: vk }) })
-      ),
-      mkChip({
-        label: t('thoughtTitlesToggle', 'Translate Sidebar Titles'),
-        active: Boolean(cfg.thoughtTranslateTitles),
-        attr: 'data-ag-sag-thought-titles',
-        val: cfg.thoughtTranslateTitles ? '1' : '0',
-        onClick: () => updateConfig({ thoughtTranslateTitles: !cfg.thoughtTranslateTitles }),
-      }),
-    ]);
     const language = el('select', 'ag-sag-select', '', { 'aria-label': t('translationLanguage') },
       localeChoices(t).map(([id, label]) => el('option', '', label, { value: id }))
     );
     language.value = cfg.thoughtTargetLang || 'auto';
     language.addEventListener('change', () => updateConfig({ thoughtTargetLang: language.value }));
     thBody.appendChild(mkSuiteRow(t('translationLanguage'), '', language, { searchExtra: 'thoughtTargetLang' }));
+
+    const triggerGroup = mkRadioGroup({
+      ariaLabel: t('thoughtTriggerWhenLabel', 'When to translate thinking'),
+      value: cfg.thoughtTrigger || 'auto',
+      options: [
+        { value: 'auto', label: t('thoughtTriggerAuto', 'Auto Translate'), attr: 'data-ag-sag-thought-trigger', attrVal: 'auto' },
+        { value: 'manual', label: t('thoughtTriggerManual', 'Manual Click'), attr: 'data-ag-sag-thought-trigger', attrVal: 'manual' },
+      ],
+      onChange: (tk) => updateConfig({ thoughtTrigger: tk }),
+    });
+    const viewGroup = mkRadioGroup({
+      ariaLabel: t('thoughtViewModeLabel', 'Display format'),
+      value: cfg.thoughtViewMode || 'bilingual',
+      options: [
+        { value: 'bilingual', label: t('thoughtViewBilingual', 'Bilingual'), attr: 'data-ag-sag-thought-view', attrVal: 'bilingual' },
+        { value: 'translated', label: t('thoughtViewTranslated', 'Translated Only'), attr: 'data-ag-sag-thought-view', attrVal: 'translated' },
+      ],
+      onChange: (vk) => updateConfig({ thoughtViewMode: vk }),
+    });
+    const titlesSwitch = mkSwitch({
+      checked: Boolean(cfg.thoughtTranslateTitles),
+      attr: 'data-ag-sag-thought-titles',
+      val: cfg.thoughtTranslateTitles ? '1' : '0',
+      title: t('thoughtTitlesToggle', 'Translate Sidebar Titles'),
+      onClick: () => updateConfig({ thoughtTranslateTitles: !cfg.thoughtTranslateTitles }),
+    });
+
     thBody.appendChild(
-      mkSuiteRow(t('thoughtTriggerLabel', 'Trigger & Display Mode'), '', modeGrid, {
-        stacked: true,
-        searchExtra: 'thoughtTrigger thoughtViewMode thoughtTranslateTitles bilingual',
+      mkSuiteRow(t('thoughtTriggerWhenLabel', 'When to Translate'), '', triggerGroup, {
+        searchExtra: 'thoughtTrigger thoughtTriggerWhenLabel',
       })
+    );
+    thBody.appendChild(
+      mkSuiteRow(t('thoughtViewModeLabel', 'Display Format'), '', viewGroup, {
+        searchExtra: 'thoughtViewMode bilingual thoughtViewModeLabel',
+      })
+    );
+    const titlesEngineNameMap = {
+      mt: t('thoughtEngineMt', 'Machine translation'),
+      openai: t('thoughtEngineOpenai', 'OpenAI-Compatible'),
+      anthropic: t('thoughtEngineAnthropic', 'Anthropic'),
+      gemini: t('thoughtEngineGemini', 'Gemini'),
+      ollama: t('thoughtEngineOllama', 'Local Ollama'),
+    };
+    thBody.appendChild(
+      mkSuiteRow(
+        t('thoughtTitlesToggle', 'Translate Sidebar Titles'),
+        formatTpl(
+          t('thoughtTitlesDestDesc', 'Translate left-sidebar & history titles with "{engine}" while preserving originals on hover.'),
+          { engine: titlesEngineNameMap[curEngine] || curEngine }
+        ),
+        titlesSwitch,
+        {
+          searchExtra: 'thoughtTranslateTitles thoughtTitlesToggle',
+        }
+      )
     );
 
     const provWrap = el('div', 'ag-sag-pack-ctrl');
@@ -797,8 +957,6 @@
         .catch(() => {});
     }
 
-    const isMt = curEngine === 'mt';
-    const isOllama = curEngine === 'ollama';
     const field = (id, label, initial, secret = false) => {
       const drafts = (uiState.thoughtFields ||= {})[curEngine] ||= {};
       const input = el('input', 'ag-sag-search-input', '', {
@@ -814,9 +972,11 @@
     const baseInp = isMt ? null : field('baseurl', t('thoughtBaseUrlPh'), cachedProv?.baseUrl);
     const modelInp = isMt ? null : field('model', t('thoughtModelPh'), cachedProv?.model);
     const keyInp = isMt || isOllama ? null : field('apikey', t('thoughtApiKeyPh'), '', true);
-    provWrap.appendChild(
-      el('div', 'ag-sag-badge-note', (isOllama ? t('thoughtLocalHint') : t('thoughtSendHint')) + (keyInp ? ` ${t('thoughtPrivacyHint')}${cachedProv?.hasKey ? ' ' + t('thoughtKeyStored') : ''}` : ''))
-    );
+    if (keyInp) {
+      provWrap.appendChild(
+        el('div', 'ag-sag-badge-note', `${t('thoughtPrivacyHint')}${cachedProv?.hasKey ? ' ' + t('thoughtKeyStored') : ''}`)
+      );
+    }
 
     const thStatusEl = el('div', 'ag-sag-pack-status', uiState.thoughtStatusText || '', {
       'data-testid': 'ag-sag-thought-status',
@@ -826,16 +986,20 @@
     const setThStatus = (msg, tone = 'info') => {
       uiState.thoughtStatusText = String(msg || '');
       uiState.thoughtStatusTone = tone;
+      if (typeof syncStatusTarget === 'function') {
+        syncStatusTarget(thStatusEl, 'ag-sag-thought-status', uiState.thoughtStatusText, tone);
+        return;
+      }
       const { mountedEl, drawerBodyEl } = getMountedRoots();
       for (const node of new Set([
         thStatusEl,
         mountedEl?.querySelector?.('[data-testid="ag-sag-thought-status"]'),
         drawerBodyEl?.querySelector?.('[data-testid="ag-sag-thought-status"]'),
-        doc.querySelector?.('[data-testid="ag-sag-thought-status"]'),
+        doc?.querySelector?.('[data-testid="ag-sag-thought-status"]'),
       ])) {
         if (!node) continue;
         node.textContent = uiState.thoughtStatusText;
-        node.setAttribute('data-tone', tone);
+        node.setAttribute?.('data-tone', tone);
         node.hidden = !uiState.thoughtStatusText;
       }
     };
@@ -868,10 +1032,10 @@
                   setThStatus(t('thoughtSavedOk', 'Saved'), 'ok');
                   ctx.refreshAllViews?.();
                 } else {
-                  setThStatus(res?.error || t('thoughtOfflineErr', 'Save failed'), 'error');
+                  setThStatus(t('thoughtSaveErr', 'Failed to save translation settings'), 'error');
                 }
               })
-              .catch((err) => setThStatus(err?.message || 'Save failed', 'error'));
+              .catch(() => setThStatus(t('thoughtSaveErr', 'Failed to save translation settings'), 'error'));
           },
         })
       );
@@ -895,56 +1059,68 @@
                     setThStatus(t('thoughtSavedOk', 'Cleared'), 'ok');
                     ctx.refreshAllViews?.();
                   } else {
-                    setThStatus(res?.error || 'Clear failed', 'error');
+                    setThStatus(t('thoughtClearKeyErr', 'Failed to clear key'), 'error');
                   }
                 })
-                .catch((err) => setThStatus(err?.message || 'Clear failed', 'error'));
+                .catch(() => setThStatus(t('thoughtClearKeyErr', 'Failed to clear key'), 'error'));
             },
           })
         );
       }
     }
+    const formatProvErr = (rawErr) => {
+      const ttMod = typeof resolveDep === 'function' ? resolveDep('__agSagThoughtTranslator', './thought-translator.js') : null;
+      const diag = typeof ttMod?.classifyTranslateError === 'function' ? ttMod.classifyTranslateError(rawErr, ctx.lang || 'zh-CN', i18n) : null;
+      return diag?.message || t('thoughtErrUnknown', 'Translation unavailable, please retry');
+    };
     provBtns.appendChild(
-      mkChip({
-        label: t('thoughtTestBtn', 'Test Connection'),
-        active: false,
+      mkActionBtn({
+        label: t('thoughtTestBtn', 'Test Saved Connection'),
         testId: 'ag-sag-thought-test-btn',
         onClick: () => {
           if (typeof options.onTranslatorDiagnose !== 'function') {
             setThStatus(t('thoughtOfflineErr', 'Background service not ready'), 'error');
             return;
           }
+          const unsavedEdit =
+            !isMt &&
+            ((baseInp && baseInp.value.trim() !== String(cachedProv?.baseUrl || '').trim()) ||
+              (modelInp && modelInp.value.trim() !== String(cachedProv?.model || '').trim()) ||
+              (keyInp && keyInp.value.trim().length > 0));
           const targetLang = cfg.thoughtTargetLang && cfg.thoughtTargetLang !== 'auto'
             ? cfg.thoughtTargetLang
             : cfg.hostI18nLocale && cfg.hostI18nLocale !== 'auto' && cfg.hostI18nLocale !== 'en'
               ? cfg.hostI18nLocale
               : 'zh-CN';
-          setThStatus('…', 'info');
+          setThStatus(t('thoughtTesting', 'Testing saved configuration…'), 'info');
           Promise.resolve(options.onTranslatorDiagnose({ engine: curEngine, targetLang }))
             .then((res) => {
               if (res?.ok && res.data) {
-                setThStatus(`OK (${res.data.latencyMs ?? 0}ms): ${res.data.sample || ''}`, 'ok');
+                const draftNote = unsavedEdit ? ` · ${t('thoughtUnsavedTestNote', 'Note: tested saved config; save changes to test edits')}` : '';
+                const okLabel = i18n.formatTemplate(t('thoughtConnectedMsFmt', 'Connected ({ms}ms)'), {
+                  ms: res.data.latencyMs ?? 0,
+                });
+                setThStatus(`${okLabel}: ${res.data.sample || ''}${draftNote}`, 'ok');
               } else {
-                setThStatus(res?.error || t('thoughtOfflineErr', 'Test failed'), 'error');
+                setThStatus(formatProvErr(res?.error), 'error');
               }
             })
-            .catch((err) => setThStatus(err?.message || 'Test failed', 'error'));
+            .catch((err) => setThStatus(formatProvErr(err?.message), 'error'));
         },
       })
     );
     if (typeof options.onTranslatorClearCache === 'function') {
       provBtns.appendChild(
-        mkChip({
+        mkActionBtn({
           label: t('thoughtClearCacheBtn', 'Clear Cache'),
-          active: false,
           testId: 'ag-sag-thought-clearcache-btn',
           onClick: () => {
             Promise.resolve(options.onTranslatorClearCache())
               .then((res) => {
                 if (res?.ok) setThStatus(t('thoughtCacheCleared', 'Cache cleared'), 'ok');
-                else setThStatus(res?.error || 'Clear cache failed', 'error');
+                else setThStatus(t('thoughtClearCacheErr', 'Failed to clear cache'), 'error');
               })
-              .catch((err) => setThStatus(err?.message || 'Clear cache failed', 'error'));
+              .catch(() => setThStatus(t('thoughtClearCacheErr', 'Failed to clear cache'), 'error'));
           },
         })
       );

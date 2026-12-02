@@ -228,7 +228,7 @@ test('Standalone user (NO Obsidian Prism): sees calm composer % pill, floating q
 
   // Switch to conversation tab and confirm status card 75% threshold stayed synchronized
   nativeSec.querySelector('[data-ag-sag-subtab="conversation"]').click();
-  assert.equal(nativeSec.querySelector('[data-ag-sag-th="75"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(nativeSec.querySelector('[data-ag-sag-th="75"]').getAttribute('aria-checked'), 'true');
 
   // Turning off compactGuard hides ctx segment immediately
   guard.updateConfig({ modules: { ...guard.getConfig().modules, compactGuard: false } });
@@ -323,7 +323,7 @@ test('Composer measures native controls inside a full-width group and recovers f
       snap: { usedPct: 7 },
       quotaSummary: { groups: [{ id: 'gemini', fiveHour: { remainingPct: 67 }, weekly: { remainingPct: 22 } }] },
     });
-    for (const [edge, expected, inFooter] of [[944, '0', true], [650, '1', true], [500, '2', true], [470, '2', false], [944, '0', true]]) {
+    for (const [edge, expected, inFooter] of [[944, '0', true], [650, '1', true], [500, '0', false], [470, '0', false], [944, '0', true]]) {
       sendLeft = edge;
       rightEdge = edge + 90;
       ctl.sync();

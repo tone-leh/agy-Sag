@@ -89,6 +89,12 @@ export const DOCTOR_PROBE_EXPRESSION = `(() => {
       themePreset: sgState?.themeStudio?.settings?.preset || sgState?.compactGuard?.config?.themePreset || 'native',
       quotaHealth: quotaSummary?.health || (sgState?.quotaPulse?.observed?.rateLimited ? 'limited' : 'ok'),
     },
+    novSynergy: sgState?.novSynergy
+      ? {
+          bridgeConnected: Boolean(sgState.novSynergy.bridgeConnected),
+          bridgeAvailable: Boolean(sgState.novSynergy.bridgeAvailable),
+        }
+      : null,
     obsidianPrism: {
       active: Boolean(
         html?.hasAttribute?.('data-ag-cs-style') ||
@@ -115,8 +121,10 @@ export function parseDoctorArgs(argv) {
     prismDir: null,
     json: false,
   };
-  for (const a of argv || []) {
-    if (a === '--json') opts.json = true;
+  for (const raw of argv || []) {
+    const a = String(raw ?? '');
+    if (a === '--help' || a === '-h') opts.help = true;
+    else if (a === '--json') opts.json = true;
     else if (a.startsWith('--port=')) {
       const p = Number(a.slice('--port='.length));
       if (!Number.isInteger(p) || p <= 0 || p > 65535) throw new Error(`Invalid --port value: ${a}`);
@@ -125,6 +133,8 @@ export function parseDoctorArgs(argv) {
       const p = a.slice('--prism-dir='.length).trim();
       if (!p) throw new Error(`Invalid --prism-dir value: ${a}`);
       opts.prismDir = p;
+    } else if (a) {
+      throw new Error(`Unknown doctor option: ${a}`);
     }
   }
   return opts;
@@ -194,11 +204,17 @@ export function inspectPrismInstall({
     }
   }
 
-  const devCandidates = [
-    env?.AGY_PRISM_REPO ? path.resolve(env.AGY_PRISM_REPO) : null,
-    path.resolve(repoRoot, '..', 'obsidian-prism-dev'),
-    path.resolve(repoRoot, '..', 'obsidian-prism'),
-  ].filter(Boolean);
+  const inSandbox = env?.AGY_SAG_TEST_SANDBOX === '1';
+  const explicitRepo = env?.AGY_PRISM_REPO ? path.resolve(env.AGY_PRISM_REPO) : null;
+
+  const devCandidates = explicitRepo
+    ? [explicitRepo]
+    : !inSandbox
+      ? [
+          path.resolve(repoRoot, '..', 'obsidian-prism-dev'),
+          path.resolve(repoRoot, '..', 'obsidian-prism'),
+        ]
+      : [];
 
   let devCheckout = null;
   for (const dir of devCandidates) {
@@ -237,7 +253,7 @@ export function inspectMarketplaceCompliance(repoRoot = REPO_ROOT) {
   } catch {
     issues.push('plugin.json missing or invalid JSON');
   }
-  if (manifest && typeof manifest === 'object') {
+  if (manifest && typeof manifest === 'object' && !Array.isArray(manifest)) {
     for (const key of Object.keys(manifest)) {
       if (!ALLOWED_MANIFEST_KEYS.has(key)) {
         issues.push(`Unsupported plugin.json field: ${key}`);
@@ -256,11 +272,13 @@ export function inspectMarketplaceCompliance(repoRoot = REPO_ROOT) {
     if (manifest.logo && !fs.existsSync(path.join(repoRoot, String(manifest.logo)))) {
       issues.push(`plugin.json logo asset not found: ${manifest.logo}`);
     }
+  } else if (issues.length === 0) {
+    issues.push('plugin.json root must be a JSON object');
   }
   const sidecarPath = path.join(repoRoot, 'sidecars', 'daemon', 'sidecar.json');
   try {
     const sc = JSON.parse(fs.readFileSync(sidecarPath, 'utf8'));
-    if (!sc || typeof sc.command !== 'string' || !Array.isArray(sc.args)) {
+    if (!sc || typeof sc !== 'object' || Array.isArray(sc) || typeof sc.command !== 'string' || !Array.isArray(sc.args)) {
       issues.push('sidecars/daemon/sidecar.json missing command/args');
     }
   } catch {
@@ -284,13 +302,16 @@ export function inspectNovInstall({ homeDir = os.homedir(), env = process.env, e
     dataDir: state.dataDir,
     configPath: state.configPath,
     configExists: Boolean(state.configExists),
+    configCorrupt: Boolean(state.configCorrupt),
+    configError: state.configError || null,
+    configState: state.configCorrupt ? 'corrupt' : (state.configExists ? 'configured' : 'defaults'),
     preset: state.config?.preset || 'core',
     locale: state.config?.locale || 'auto',
     enabledModules,
     enabledCount: enabledModules.length,
     totalModules: NOV_MODULE_IDS.length,
     enabledToolsCount: state.enabledToolsCount ?? 0,
-    bridgeReady: Boolean(state.installed),
+    bridgeReady: false,
   };
 }
 
@@ -338,7 +359,7 @@ export function buildRemediationHints(report, platform = process.platform) {
   if (yieldedCount > 0) {
     hints.push('Obsidian Prism natively owns agy-Sag on yielded window(s); standalone auto-yielded cleanly with zero duplicates.');
   } else if (prismActive && missingCount === 0) {
-    hints.push('Obsidian Prism + agy-Sag are coexisting smoothly: open Prism Settings -> Modules tab to configure both in one place.');
+    hints.push('Obsidian Prism + agy-Sag are coexisting smoothly: open Antigravity Settings -> Appearance to configure both in one place.');
   }
 
   if (
@@ -352,6 +373,40 @@ export function buildRemediationHints(report, platform = process.platform) {
   }
   appendNovCompanionHint();
   return hints;
+}
+
+export function evaluateDoctorHealth(report) {
+  const r = report || {};
+  const nodeOk = Boolean(r.node?.ok);
+  const manifestOk = r.marketplace ? Boolean(r.marketplace.ok) : true;
+  const cdp = r.cdp || {};
+  const windows = Array.isArray(r.windows) ? r.windows : [];
+  const hostCount = windows.length || Number(cdp.hostWindowCount) || 0;
+  const mounted = windows.filter((w) => {
+    const sg = w.probe?.sag || w.probe?.sessionGuard;
+    return sg?.state === 'mounted' || sg?.state === 'yielded';
+  }).length;
+  const failed = windows.filter((w) => !w.ok || !w.probe).length;
+
+  if (!nodeOk || !manifestOk || Boolean(cdp.invalidResponse) || (cdp.port && !cdp.reachable) || (hostCount > 0 && mounted === 0 && failed > 0)) {
+    return { ok: false, healthStatus: 'unreachable', exitCode: 1 };
+  }
+  if (cdp.reachable && hostCount > 0 && mounted === hostCount && failed === 0) {
+    return { ok: true, healthStatus: 'healthy', exitCode: 0 };
+  }
+  if (cdp.reachable && hostCount > 0 && mounted > 0) {
+    return { ok: false, healthStatus: 'partial', exitCode: 1 };
+  }
+  return { ok: false, healthStatus: 'setup-required', exitCode: 1 };
+}
+
+function isWindowNovBridgeConnected(w) {
+  return Boolean(
+    w &&
+      w.ok &&
+      (w.probe?.sag || w.probe?.sessionGuard)?.state === 'mounted' &&
+      w.probe?.novSynergy?.bridgeConnected === true
+  );
 }
 
 export async function runDoctor(options = {}) {
@@ -387,29 +442,34 @@ export async function runDoctor(options = {}) {
   if (port) {
     try {
       const targets = await listFn(port);
-      const list = Array.isArray(targets) ? targets : [];
-      cdp.reachable = true;
-      cdp.totalTargets = list.length;
-      const hostPages = list.filter((t) => isAntigravityHostTarget(t, { expectedPort: port }));
-      cdp.hostWindowCount = hostPages.length;
+      if (!Array.isArray(targets)) {
+        cdp.reachable = false;
+        cdp.invalidResponse = true;
+        cdp.error = 'Malformed target list from Antigravity debug port (expected JSON array)';
+      } else {
+        cdp.reachable = true;
+        cdp.totalTargets = targets.length;
+        const hostPages = targets.filter((t) => isAntigravityHostTarget(t, { expectedPort: port }));
+        cdp.hostWindowCount = hostPages.length;
 
-      for (const page of hostPages) {
-        try {
-          const probe = await evalFn(page.webSocketDebuggerUrl, DOCTOR_PROBE_EXPRESSION);
-          windows.push({
-            title: page.title || '',
-            url: page.url || '',
-            ok: true,
-            probe: probe || null,
-          });
-        } catch (err) {
-          windows.push({
-            title: page.title || '',
-            url: page.url || '',
-            ok: false,
-            error: err?.message || String(err),
-            probe: null,
-          });
+        for (const page of hostPages) {
+          try {
+            const probe = await evalFn(page.webSocketDebuggerUrl, DOCTOR_PROBE_EXPRESSION);
+            windows.push({
+              title: page.title || '',
+              url: page.url || '',
+              ok: Boolean(probe && (probe.sag || probe.sessionGuard)),
+              probe: probe || null,
+            });
+          } catch (err) {
+            windows.push({
+              title: page.title || '',
+              url: page.url || '',
+              ok: false,
+              error: err?.message || String(err),
+              probe: null,
+            });
+          }
         }
       }
     } catch (err) {
@@ -417,13 +477,10 @@ export async function runDoctor(options = {}) {
     }
   }
 
-  const mountedCount = windows.filter((w) => (w.probe?.sag || w.probe?.sessionGuard)?.state === 'mounted').length;
-  const yieldedCount = windows.filter((w) => (w.probe?.sag || w.probe?.sessionGuard)?.state === 'yielded').length;
-  const ok = Boolean(nodeInfo.ok && cdp.reachable && cdp.hostWindowCount > 0 && mountedCount + yieldedCount > 0);
-
   const marketplace = options.marketplace || inspectMarketplaceCompliance(options.repoRoot || REPO_ROOT);
   const report = {
-    ok,
+    ok: false,
+    healthStatus: 'setup-required',
     checkedAt: new Date().toISOString(),
     platform,
     node: nodeInfo,
@@ -434,120 +491,151 @@ export async function runDoctor(options = {}) {
     windows,
     hints: [],
   };
+  const health = evaluateDoctorHealth(report);
+  report.ok = health.ok;
+  report.healthStatus = health.healthStatus;
+  if (report.novInstall && typeof report.novInstall === 'object') {
+    report.novInstall.bridgeReady = Boolean(
+      report.novInstall.found && windows.some((w) => isWindowNovBridgeConnected(w))
+    );
+  }
   report.hints = buildRemediationHints(report, platform);
   return report;
 }
 
 export function formatDoctorHuman(report) {
+  const health = evaluateDoctorHealth(report);
+  const statusLabels = {
+    healthy: '运行正常 (healthy)',
+    'setup-required': '待连接或挂载 (setup-required)',
+    partial: '部分窗口可用 (partial)',
+    unreachable: '环境异常或调试端口不可达 (unreachable)',
+  };
   const lines = [];
-  lines.push('agy-Sag · Environment Doctor');
-  lines.push('============================');
+  lines.push('agy-Sag · 环境体检 (Doctor)');
+  lines.push('===========================');
+  lines.push(`Overall: ${statusLabels[health.healthStatus] || health.healthStatus}`);
 
   const n = report.node;
   lines.push(`${n.ok ? '✔' : '✖'} Node.js: ${n.version} (WebSocket: ${n.hasWebSocket ? 'available' : 'missing'})`);
   if (report.marketplace) {
     lines.push(
       report.marketplace.ok
-        ? `✔ Marketplace Manifest: plugin.json v${report.marketplace.version || '?'} + sidecar.json compliant`
-        : `⚠ Marketplace Manifest: ${report.marketplace.issues.join('; ')}`
+        ? `✔ Plugin Manifest: plugin.json v${report.marketplace.version || '?'} + sidecar.json ok`
+        : `✖ Plugin Manifest: ${report.marketplace.issues.join('; ')}`
     );
   }
 
   const pi = report.prismInstall?.installed;
   const pd = report.prismInstall?.devCheckout;
   if (pi?.found) {
-    const hook = pi.unifiedSettingsHookReady ? 'unified settings hook OK' : 'settings hook unknown';
+    const hook = pi.unifiedSettingsHookReady ? 'settings unified' : 'settings hook unknown';
     lines.push(`✔ Obsidian Prism (installed): v${pi.version} [${pi.channel}] · ${hook}`);
   } else {
-    lines.push('ℹ Obsidian Prism (installed): not detected (standalone mode works out of the box)');
+    lines.push('ℹ Obsidian Prism (installed): not detected (standalone mode ready)');
   }
   if (pd?.found) {
-    const hook = pd.unifiedSettingsHookReady ? 'unified settings hook OK' : 'settings hook unknown';
+    const hook = pd.unifiedSettingsHookReady ? 'settings unified' : 'settings hook unknown';
     lines.push(`ℹ Obsidian Prism (dev checkout): v${pd.version} [${pd.channel}] · ${hook}`);
   }
 
   if (report.novInstall?.found) {
     const verPart = report.novInstall.version ? ` v${report.novInstall.version}` : '';
     lines.push(`✔ 双星协同：agy-NOV${verPart} + agy-Sag`);
-    if (report.novInstall.preset) {
-      const enabledCount = report.novInstall.enabledCount ?? 0;
-      const totalModules = report.novInstall.totalModules ?? NOV_MODULE_IDS.length;
-      const cfgPart = report.novInstall.configPath ? ` · config: ${report.novInstall.configPath}` : '';
-      const bridgePart = report.novInstall.bridgeReady ? ' · 双星协同桥就绪' : '';
+    const cfgPart = report.novInstall.configPath ? ` · 配置文件: ${report.novInstall.configPath}` : '';
+    if (report.novInstall.configCorrupt) {
       lines.push(
-        `  ↳ preset=${report.novInstall.preset} (${enabledCount}/${totalModules} modules, locale=${report.novInstall.locale || 'auto'})${cfgPart}${bridgePart}`
+        `  ⚠ NOV 配置损坏，当前回退默认设置（运行 agy-sag nov status 检查）：${report.novInstall.configError || '格式无效'}${cfgPart}`
+      );
+    } else if (report.novInstall.preset) {
+      const enabledCount = report.novInstall.enabledCount ?? 0;
+      const cfgStateTxt = report.novInstall.configExists ? '配置已生效' : '使用默认配置';
+      const activeWindowLinked = Array.isArray(report.windows) && report.windows.some((w) => isWindowNovBridgeConnected(w));
+      const linkTxt = activeWindowLinked ? '已在活跃窗口挂载' : '本机配置就绪（启动桌面后可用）';
+      lines.push(
+        `  ↳ 预设: ${report.novInstall.preset}（已开启 ${enabledCount} 项功能，语言: ${report.novInstall.locale || 'auto'}，${cfgStateTxt}，${linkTxt}）${cfgPart}`
       );
     }
   } else if (report.novInstall) {
-    lines.push('ℹ agy-NOV (companion): not installed (optional zero-CDP native MCP Apps workbench)');
+    lines.push('ℹ agy-NOV (配套插件): 未安装（可选安装以启用 PR Diff 审阅与安全护盾等功能）');
   }
 
   if (report.cdp.port && report.cdp.reachable) {
     lines.push(
-      `✔ Antigravity CDP: port ${report.cdp.port} reachable (${report.cdp.hostWindowCount} host window(s) / ${report.cdp.totalTargets} total targets)`
+      `✔ Antigravity 调试连接: 端口 ${report.cdp.port} 已连通（发现 ${report.cdp.hostWindowCount} 个主窗口 / 共 ${report.cdp.totalTargets} 个页面）`
     );
   } else if (report.cdp.port) {
-    lines.push(`✖ Antigravity CDP: port ${report.cdp.port} unreachable (${report.cdp.error || 'connection failed'})`);
+    lines.push(`✖ Antigravity 调试连接: 端口 ${report.cdp.port} 不可达（${report.cdp.error || 'connection failed'}）`);
   } else {
-    lines.push('⚠ Antigravity CDP: no DevToolsActivePort found');
+    lines.push('⚠ Antigravity 调试连接: 尚未找到激活端口（请通过 agy-sag launch --dry-run 查看启动方式）');
   }
 
-  if (report.windows.length > 0) {
+  const windows = Array.isArray(report.windows) ? report.windows : [];
+  if (windows.length > 0) {
     lines.push('');
     lines.push('Host Windows:');
-    for (const w of report.windows) {
-      if (!w.ok || !w.probe) {
+    for (const w of windows) {
+      if (!w.ok && !w.probe) {
         lines.push(`  ✖ ${w.title || w.url}: probe failed (${w.error || 'unknown'})`);
         continue;
       }
-      const sg = w.probe.sag || w.probe.sessionGuard;
+      const sg = w.probe?.sag || w.probe?.sessionGuard;
       if (!sg) {
-        lines.push(`  ✖ ${w.title || w.url}: probe missing agy-Sag payload`);
+        lines.push(`  ✖ ${w.title || w.url}: agy-Sag 尚未挂载到此窗口（可运行 agy-sag attach）`);
         continue;
       }
-      const pr = w.probe.obsidianPrism;
-      const sm = w.probe.sagModules;
+      const pr = w.probe?.obsidianPrism || {};
+      const sm = w.probe?.sagModules;
       const icon = sg.state === 'mounted' || sg.state === 'yielded' ? '✔' : '⚠';
-      const ctxTxt = w.probe.context?.usedPct !== null ? `${w.probe.context.usedPct}%` : 'n/a';
+      const usedPct = w.probe?.context?.usedPct ?? null;
+      const ctxTxt = usedPct !== null && usedPct !== undefined ? `${usedPct}%` : 'n/a';
       const prismTxt = pr.active
         ? `Prism ${pr.versionHint ? `v${pr.versionHint}` : 'active'}${sg.prismSettingsEmbedded ? ' (settings unified)' : ''}`
         : 'no Prism';
       lines.push(
-        `  ${icon} ${w.title || '(untitled)'} — agy-Sag: ${sg.state}${sg.threshold ? ` (${sg.threshold}%/${sg.mode})` : ''} | ${prismTxt} | ctx: ${ctxTxt} | ★ ${sg.bookmarkCount} | drafts: ${sg.draftCount}`
+        `  ${icon} ${w.title || '(untitled)'} — agy-Sag: ${sg.state}${sg.threshold ? ` (${sg.threshold}%/${sg.mode})` : ''} | ${prismTxt} | 上下文占用 ${ctxTxt} | 书签 ${sg.bookmarkCount ?? 0} | 草稿 ${sg.draftCount ?? 0}`
       );
       if (sm && typeof sm === 'object') {
-        const i18nTxt = sm.hostI18nActive ? `${sm.hostI18nLocale || 'active'}` : `off (${sm.hostI18nLocale || 'en'})`;
+        const i18nTxt = sm.hostI18nActive ? `${sm.hostI18nLocale || 'active'}` : `关闭 (${sm.hostI18nLocale || 'en'})`;
         lines.push(
-          `    Modules: hostI18n=${i18nTxt} | queue=${sm.queueCount ?? 0} | autoAccept=${sm.autoAcceptEnabled ? 'on' : 'off'} | theme=${sm.themePreset || 'native'} | quota=${sm.quotaHealth || 'ok'}`
+          `    功能概览 (Settings -> Appearance): 界面翻译 ${i18nTxt} · 排队 ${sm.queueCount ?? 0} · 自动审批 ${sm.autoAcceptEnabled ? '开启' : '关闭'} · 主题 ${sm.themePreset || 'native'} · 配额 ${sm.quotaHealth || 'ok'}`
         );
       }
     }
   }
 
-  if (report.hints.length > 0) {
+  const hints = Array.isArray(report.hints) ? report.hints : [];
+  if (hints.length > 0) {
     lines.push('');
     lines.push('Next Steps / Notes:');
-    for (const h of report.hints) {
+    for (const h of hints) {
       lines.push(`  • ${h}`);
     }
   }
-  if (report.prism?.installed?.found) {
-    lines.push('  • 如计划停用 Obsidian Prism 并切换至纯 agy-Sag：请勿删除 Prism 插件目录的 plugin.json（以保留系统冷启动 CDP 监听），并可运行 agy-sag migrate-from-prism --dry-run 预览配置平滑迁移。');
+  if (report.prismInstall?.installed?.found) {
+    lines.push('  • 如计划停用 Obsidian Prism 并切换至纯 agy-Sag：请勿删除 Prism 插件目录的 plugin.json（以保留桌面冷启动调试监听），并可运行 agy-sag migrate-from-prism --dry-run 预览配置平滑迁移。');
   }
 
   return lines.join('\n');
 }
 
-export async function runDoctorCli(argv = process.argv.slice(2)) {
+export async function runDoctorCli(argv = process.argv.slice(2), deps = {}) {
   const opts = parseDoctorArgs(argv);
-  const report = await runDoctor(opts);
-  if (opts.json) {
-    console.log(JSON.stringify(report, null, 2));
-  } else {
-    console.log(formatDoctorHuman(report));
+  const out = deps.out || { stdout: (s) => console.log(s), stderr: (s) => console.error(s) };
+  if (opts.help) {
+    const usage = 'Usage: agy-sag doctor [--port=<1..65535>] [--prism-dir=<path>] [--json] [--help]';
+    out.stdout(usage);
+    return { ok: true, help: true, data: usage };
   }
-  if (!report.node.ok || (report.cdp.port && !report.cdp.reachable) || report.windows.some((w) => !w.ok)) {
-    process.exitCode = 1;
+  const report = await runDoctor({ ...opts, ...deps });
+  if (opts.json) {
+    out.stdout(JSON.stringify(report, null, 2));
+  } else {
+    out.stdout(formatDoctorHuman(report));
+  }
+  const health = evaluateDoctorHealth(report);
+  if (health.exitCode !== 0) {
+    process.exitCode = health.exitCode;
   }
   return report;
 }

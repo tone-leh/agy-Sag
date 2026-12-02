@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { assertNoSymlinkAncestors, expandTildePath } from '../platform-utils.mjs';
+import { expandTildePath } from '../platform-utils.mjs';
+import { readSafeJsonFile } from '../shared/bounded-io.mjs';
 import { resolveRepoRoot } from '../shared/paths.mjs';
 
 const require = createRequire(import.meta.url);
@@ -18,6 +19,53 @@ const ALLOWED_MODULE_KEYS = new Set(Object.keys(coexist.DEFAULT_CONFIG?.modules 
 const ALLOWED_LOCAL_CONFIG_KEYS = new Set(
   Object.keys(coexist.DEFAULT_CONFIG || {}).filter((k) => k !== 'modules' && k !== 'themeCustomCss')
 );
+
+const PRESET_DEFAULT_THOUGHT_OFF_SYM = Symbol('sagPresetDefaultThoughtOff');
+const SANITIZE_S1 = '__sag_probe_s1__';
+const SANITIZE_S2 = '__sag_probe_s2__';
+
+function buildSentinelConfig(boolVal, numVal, strVal) {
+  const cfg = {};
+  for (const [k, def] of Object.entries(coexist.DEFAULT_CONFIG || {})) {
+    if (k === 'modules' || k === 'themeCustomCss') continue;
+    if (Array.isArray(def)) cfg[k] = [strVal];
+    else if (typeof def === 'boolean') cfg[k] = boolVal;
+    else if (typeof def === 'number') cfg[k] = numVal;
+    else cfg[k] = strVal;
+  }
+  cfg.modules = {};
+  return cfg;
+}
+
+const SANITIZE_PROBE_A = buildSentinelConfig(true, -9991, SANITIZE_S1);
+const SANITIZE_PROBE_B = buildSentinelConfig(false, -9992, SANITIZE_S2);
+const OFFABLE_NUMERIC_KEYS = new Set(['compactThreshold', 'stallThresholdSeconds']);
+
+function validateMigratedFieldValue(key, val) {
+  const def = coexist.DEFAULT_CONFIG?.[key];
+  if (Array.isArray(def)) {
+    if (!Array.isArray(val)) return { ok: false };
+    const cleanArr = coexist.sanitizeConfig({ [key]: val }, coexist.DEFAULT_CONFIG)[key];
+    return { ok: true, value: Array.isArray(cleanArr) ? cleanArr : [] };
+  }
+  if (typeof def === 'boolean') {
+    return typeof val === 'boolean' ? { ok: true, value: val } : { ok: false };
+  }
+  if (typeof def === 'number') {
+    const isOff = OFFABLE_NUMERIC_KEYS.has(key) && (val === 'off' || val === false);
+    if (!isOff && (typeof val !== 'number' || !Number.isFinite(val))) {
+      return { ok: false };
+    }
+  } else if (typeof val !== 'string') {
+    return { ok: false };
+  }
+
+  const probeInput = { [key]: val };
+  const resA = coexist.sanitizeConfig(probeInput, SANITIZE_PROBE_A)[key];
+  const resB = coexist.sanitizeConfig(probeInput, SANITIZE_PROBE_B)[key];
+  if (resA !== resB) return { ok: false };
+  return { ok: true, value: resA };
+}
 
 export function resolveLocalSagConfigPath({
   platform = process.platform,
@@ -43,35 +91,35 @@ export function resolveLocalSagConfigPath({
 
 export function readLocalSagConfig(opts = {}) {
   const filePath = resolveLocalSagConfigPath(opts);
-  try {
-    const st = fs.lstatSync(filePath);
-    if (!st || st.isSymbolicLink() || !st.isFile() || st.size <= 0 || st.size > 64 * 1024) {
-      return null;
-    }
-    assertNoSymlinkAncestors(path.resolve(filePath));
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    const clean = {};
-    for (const key of Object.keys(parsed)) {
-      if (!ALLOWED_LOCAL_CONFIG_KEYS.has(key)) continue;
-      const val = parsed[key];
-      if (typeof val === 'string' || typeof val === 'boolean' || (typeof val === 'number' && Number.isFinite(val))) {
-        clean[key] = val;
-      }
-    }
-    if (parsed.modules && typeof parsed.modules === 'object' && !Array.isArray(parsed.modules)) {
-      const mods = {};
-      for (const [mk, mv] of Object.entries(parsed.modules)) {
-        if (ALLOWED_MODULE_KEYS.has(mk) && typeof mv === 'boolean') {
-          mods[mk] = mv;
-        }
-      }
-      if (Object.keys(mods).length > 0) clean.modules = mods;
-    }
-    return Object.keys(clean).length > 0 ? clean : null;
-  } catch {
+  const resolvedHome = path.resolve(expandTildePath(String(opts.homeDir || os.homedir())));
+  const res = readSafeJsonFile(filePath, {
+    maxBytes: 64 * 1024,
+    baseDir: path.dirname(filePath),
+    homeDir: resolvedHome,
+    platform: opts.platform || process.platform,
+    rejectForbiddenKeys: true,
+    deepForbiddenCheck: true,
+  });
+  if (!res.ok || !res.exists || !res.data || typeof res.data !== 'object' || Array.isArray(res.data)) {
     return null;
   }
+  const parsed = res.data;
+  const clean = {};
+  for (const key of Object.keys(parsed)) {
+    if (!ALLOWED_LOCAL_CONFIG_KEYS.has(key)) continue;
+    const checked = validateMigratedFieldValue(key, parsed[key]);
+    if (checked.ok) clean[key] = checked.value;
+  }
+  if (parsed.modules && typeof parsed.modules === 'object' && !Array.isArray(parsed.modules)) {
+    const mods = {};
+    for (const [mk, mv] of Object.entries(parsed.modules)) {
+      if (ALLOWED_MODULE_KEYS.has(mk) && typeof mv === 'boolean') {
+        mods[mk] = mv;
+      }
+    }
+    if (Object.keys(mods).length > 0) clean.modules = mods;
+  }
+  return Object.keys(clean).length > 0 ? clean : null;
 }
 
 export function mergeMigratedConfigPatch(cliPatch = {}, localCfg = null) {
@@ -83,7 +131,8 @@ export function mergeMigratedConfigPatch(cliPatch = {}, localCfg = null) {
   const merged = { ...base, ...cli };
   if (base.modules || cli.modules) {
     const mergedMods = { ...(base.modules || {}), ...(cli.modules || {}) };
-    if (base.modules?.thoughtTranslate === true && mergedMods.thoughtTranslate === false) {
+    const preserveMigratedThought = Boolean(cli.modules?.[PRESET_DEFAULT_THOUGHT_OFF_SYM]);
+    if (preserveMigratedThought && base.modules?.thoughtTranslate === true && mergedMods.thoughtTranslate === false) {
       mergedMods.thoughtTranslate = true;
     }
     merged.modules = mergedMods;
@@ -109,11 +158,16 @@ export function validateHostLang(raw, flagText = `--lang=${raw}`) {
 
 export function buildConfigPatchFromOpts(opts = {}, localCfg = null) {
   const cfgPatch = {};
+  let preserveMigratedThought = false;
   if (opts.preset) {
     const presetPatch = coexist.resolvePresetPatch?.(opts.preset, localCfg);
     if (presetPatch) {
       Object.assign(cfgPatch, presetPatch);
-      if (presetPatch.modules) cfgPatch.modules = { ...presetPatch.modules };
+      if (presetPatch.modules) {
+        cfgPatch.modules = { ...presetPatch.modules };
+        const presetId = String(opts.preset).trim().toLowerCase();
+        preserveMigratedThought = presetId !== 'i18n-only' && cfgPatch.modules.thoughtTranslate === false;
+      }
     }
   }
   if (opts.threshold !== null && opts.threshold !== undefined) {
@@ -129,23 +183,39 @@ export function buildConfigPatchFromOpts(opts = {}, localCfg = null) {
       hostI18n: opts.lang !== 'en',
     };
   }
+  if (preserveMigratedThought && cfgPatch.modules && cfgPatch.modules.thoughtTranslate === false) {
+    Object.defineProperty(cfgPatch.modules, PRESET_DEFAULT_THOUGHT_OFF_SYM, {
+      value: true,
+      enumerable: false,
+      configurable: true,
+    });
+  }
   return cfgPatch;
 }
 
-export function parseCliArgs(argv) {
+export function parseCliArgs(argv = [], { fixedAction = null } = {}) {
   const opts = {
-    action: 'status',
+    action: fixedAction || 'status',
     port: null,
     threshold: null,
     mode: null,
     dryRun: false,
     json: false,
   };
+  let seenAction = fixedAction || null;
+  const setAction = (next, flag) => {
+    if (seenAction && seenAction !== next) {
+      throw new Error(`Conflicting action flag "${flag}" (action already set to "${seenAction}")`);
+    }
+    seenAction = next;
+    opts.action = next;
+  };
   for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a === '--attach') opts.action = 'attach';
-    else if (a === '--remove') opts.action = 'remove';
-    else if (a === '--status') opts.action = 'status';
+    const a = String(argv[i] ?? '');
+    if (a === '--help' || a === '-h') opts.help = true;
+    else if (a === '--attach') setAction('attach', a);
+    else if (a === '--remove') setAction('remove', a);
+    else if (a === '--status') setAction('status', a);
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--json') opts.json = true;
     else if (a.startsWith('--port=')) {
@@ -170,7 +240,16 @@ export function parseCliArgs(argv) {
       opts.preset = validatePresetName(a.slice('--preset='.length), a);
     } else if (a.startsWith('--lang=')) {
       opts.lang = validateHostLang(a.slice('--lang='.length), a);
+    } else if (a) {
+      throw new Error(`Unknown option: ${a}`);
     }
+  }
+  if (
+    !opts.help &&
+    (opts.action === 'status' || opts.action === 'remove') &&
+    (opts.preset !== undefined || opts.lang !== undefined || opts.threshold !== null || opts.mode !== null)
+  ) {
+    throw new Error(`Configuration flags (--preset/--lang/--threshold/--mode) are not valid with "${opts.action}"`);
   }
   return opts;
 }

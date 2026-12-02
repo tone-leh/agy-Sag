@@ -276,7 +276,7 @@ export async function evaluateLaunchPlan(options = {}) {
     nowFn,
     procDir: options.procDir ?? '/proc',
   });
-  const prism = shouldYieldToPrism({ homeDir, processes, killFn });
+  const prism = shouldYieldToPrism({ homeDir, processes, killFn, env, platform });
 
   let launchState;
   try {
@@ -503,6 +503,9 @@ export async function executeLaunchPlan(plan, options = {}) {
   if (options.dryRun) {
     return { ...plan, dryRun: true, executed: false };
   }
+  if (typeof options.isAbortedFn === 'function' && options.isAbortedFn()) {
+    return { ...plan, ok: false, aborted: true, action: 'aborted-by-stop', executed: false };
+  }
 
   const targetCheck = validateLaunchTargetBeforeExecute(plan, options);
   if (!targetCheck.ok) {
@@ -514,6 +517,9 @@ export async function executeLaunchPlan(plan, options = {}) {
       error: `Antigravity executable not found or not executable: ${targetCheck.targetPath}`,
       executed: false,
     };
+  }
+  if (typeof options.isAbortedFn === 'function' && options.isAbortedFn()) {
+    return { ...plan, ok: false, aborted: true, action: 'aborted-by-stop', executed: false };
   }
 
   const nowFn = options.nowFn || (() => Date.now());
@@ -528,6 +534,9 @@ export async function executeLaunchPlan(plan, options = {}) {
   });
 
   if (plan.action === 'graceful-relaunch') {
+    if (typeof options.isAbortedFn === 'function' && options.isAbortedFn()) {
+      return { ...plan, ok: false, aborted: true, action: 'aborted-by-stop', updatedState, executed: false };
+    }
     const quitRes = await requestGracefulQuit({
       processes: plan.processes,
       platform: plan.platform,
@@ -540,8 +549,20 @@ export async function executeLaunchPlan(plan, options = {}) {
       nowFn,
       timeoutMs: options.gracefulQuitTimeoutMs ?? DEFAULT_GRACEFUL_QUIT_TIMEOUT_MS,
       pollMs: options.gracefulPollMs ?? DEFAULT_GRACEFUL_POLL_MS,
+      isAbortedFn: options.isAbortedFn,
     });
     if (!quitRes.ok) {
+      if ((quitRes.aborted || quitRes.code === 'ABORTED_BEFORE_SIGNAL') && !quitRes.signaled) {
+        return {
+          ...plan,
+          ok: false,
+          aborted: true,
+          action: 'aborted-by-stop',
+          quitResult: quitRes,
+          updatedState,
+          executed: false,
+        };
+      }
       return {
         ...plan,
         ok: false,
@@ -553,6 +574,21 @@ export async function executeLaunchPlan(plan, options = {}) {
         executed: false,
       };
     }
+    if (!quitRes.signaled && typeof options.isAbortedFn === 'function' && options.isAbortedFn()) {
+      return {
+        ...plan,
+        ok: false,
+        aborted: true,
+        action: 'aborted-by-stop',
+        quitResult: quitRes,
+        updatedState,
+        executed: false,
+      };
+    }
+    // Note: if graceful-relaunch already signaled and terminated the running IDE, proceed to spawn replacement
+    // so stop() mid-relaunch never strands the user with a closed IDE.
+  } else if (typeof options.isAbortedFn === 'function' && options.isAbortedFn()) {
+    return { ...plan, ok: false, aborted: true, action: 'aborted-by-stop', updatedState, executed: false };
   }
 
   let child;
@@ -581,7 +617,17 @@ export async function executeLaunchPlan(plan, options = {}) {
 
 export async function runLaunchCli(argv = [], deps = {}) {
   const opts = parseLauncherArgs(argv);
-  const out = deps.out || { stdout: (s) => console.log(s), stderr: (s) => console.error(s) };
+  const out = deps.out || {
+    stdout: typeof deps.stdout === 'function' ? deps.stdout : (s) => console.log(s),
+    stderr: typeof deps.stderr === 'function' ? deps.stderr : (s) => console.error(s),
+  };
+  if (opts.help) {
+    const usage = [
+      'Usage: agy-sag launch [--port=<1024..65535>] [--dry-run] [--auto-relaunch-cold-start] [--state-path=<path>] [--print-launchagent] [--json] [--help]',
+    ].join('\n');
+    out.stdout(usage);
+    return { ok: true, help: true, data: usage };
+  }
   const evalOpts = {
     ...deps,
     port: opts.explicitPort ? opts.port : (deps.port ?? opts.port),
@@ -639,6 +685,7 @@ export class SagKeepaliveController {
     this.activePort = this.explicitPort ? this.port : null;
     this.running = false;
     this._stopped = false;
+    this._runGen = 0;
     this.timer = null;
     this._externalDaemon = Boolean(options.daemon);
 
@@ -650,6 +697,9 @@ export class SagKeepaliveController {
       new SagWatchDaemon({
         port: this.explicitPort ? this.port : null,
         config: options.config || null,
+        homeDir: this.homeDir,
+        env: this.env,
+        platform: this.platform,
         intervalMs: options.intervalMs ?? 3000,
         maxBackoffMs: options.maxBackoffMs ?? 30000,
         discoverPort: (p) => {
@@ -662,6 +712,11 @@ export class SagKeepaliveController {
         listTargets: options.listTargets || ((p) => httpGetJson(`http://127.0.0.1:${p}/json/list`)),
         evalTarget: options.evalTarget,
         enableHostBridge: options.enableHostBridge,
+        translatorService: options.translatorService,
+        ownTranslatorService: options.ownTranslatorService,
+        translatorServiceFactory: options.translatorServiceFactory,
+        translatorOpts: options.translatorOpts,
+        novBridgeOpts: options.novBridgeOpts,
         now: this.nowFn,
         onEvent: (ev) => this.emit(`watch:${ev.event}`, ev),
       });
@@ -677,9 +732,10 @@ export class SagKeepaliveController {
     if (this._stopped) {
       return { status: 'stopped', launchResult: null, watchResult: null, nextDelayMs: this.daemon.currentDelayMs };
     }
+    const callGen = this._runGen;
 
     const watchResult = await this.daemon.reconcileOnce();
-    if (this._stopped) {
+    if (this._stopped || this._runGen !== callGen) {
       return { status: 'stopped', launchResult: null, watchResult, nextDelayMs: watchResult.nextDelayMs };
     }
 
@@ -723,9 +779,13 @@ export class SagKeepaliveController {
       killFn: this.killFn,
       existsSyncFn: this.existsSyncFn,
     });
+    if (this._stopped || this._runGen !== callGen) {
+      return { status: 'stopped', launchResult: null, watchResult, nextDelayMs: watchResult.nextDelayMs };
+    }
 
     const launchResult = await executeLaunchPlan(plan, {
       dryRun: this.dryRun,
+      isAbortedFn: () => this._stopped || this._runGen !== callGen,
       platform: this.platform,
       homeDir: this.homeDir,
       env: this.env,
@@ -744,6 +804,13 @@ export class SagKeepaliveController {
       maxWindowAttempts: this.maxWindowAttempts,
       cooldownMs: this.cooldownMs,
     });
+    if (this._stopped || this._runGen !== callGen) {
+      if (launchResult.executed) {
+        const verifiedPort = launchResult.activePort || launchResult.port || this.port;
+        this.activePort = verifiedPort;
+      }
+      return { status: 'stopped', launchResult: launchResult.executed ? launchResult : null, watchResult, nextDelayMs: watchResult.nextDelayMs };
+    }
 
     if (launchResult.updatedState) {
       this.sessionAttempts += 1;
@@ -778,25 +845,30 @@ export class SagKeepaliveController {
 
   start() {
     if (this.running) return;
+    this._runGen += 1;
+    const startGen = this._runGen;
     this._stopped = false;
     this.running = true;
+    this.daemon?.prepareForStart?.();
     const tick = async () => {
-      if (!this.running || this._stopped) return;
+      if (!this.running || this._stopped || this._runGen !== startGen) return;
       let nextDelayMs = this.daemon?.currentDelayMs || 3000;
       try {
         const res = await this.reconcileOnce();
+        if (!this.running || this._stopped || this._runGen !== startGen) return;
         if (res && typeof res.nextDelayMs === 'number' && Number.isFinite(res.nextDelayMs)) {
           nextDelayMs = res.nextDelayMs;
         }
       } catch (err) {
+        if (!this.running || this._stopped || this._runGen !== startGen) return;
         if (typeof this.daemon?._bumpBackoff === 'function') {
           nextDelayMs = this.daemon._bumpBackoff(2);
         } else {
           nextDelayMs = Math.min(30000, Math.round(nextDelayMs * 2));
         }
-        this.emit('keepalive-error', { error: err?.message || String(err), nextDelayMs });
+        this.emit('error', { error: err?.message || String(err), nextDelayMs });
       } finally {
-        if (this.running && !this._stopped) {
+        if (this.running && !this._stopped && this._runGen === startGen) {
           this.timer = this.setTimer(tick, nextDelayMs);
           this.timer?.unref?.();
         }
@@ -807,6 +879,7 @@ export class SagKeepaliveController {
 
   stop() {
     this._stopped = true;
+    this._runGen += 1;
     this.running = false;
     if (this.timer) {
       this.clearTimer(this.timer);
@@ -885,24 +958,71 @@ export function buildLaunchAgentPlist({
 
 export async function runKeepaliveCli(argv = [], deps = {}) {
   const opts = parseLauncherArgs(argv);
+  const out = deps.out || {
+    stdout: typeof deps.stdout === 'function' ? deps.stdout : (s) => console.log(s),
+    stderr: typeof deps.stderr === 'function' ? deps.stderr : (s) => console.error(s),
+  };
+  if (opts.help) {
+    const usage = [
+      'Usage: agy-sag keepalive [--port=<1024..65535>] [--interval=<ms>] [--max-backoff=<ms>] [--auto-relaunch] [--auto-relaunch-cold-start] [--once] [--dry-run] [--json] [--help]',
+    ].join('\n');
+    out.stdout(usage);
+    return { ok: true, help: true, data: usage };
+  }
+
   const isMockedCall = Boolean(deps.listTargets || deps.evalTarget || deps.spawnFn || deps.execFileFn || deps.discoverPort);
   const shouldLoadLocal =
     deps.loadLocalConfig === true || (deps.loadLocalConfig !== false && !isMockedCall);
-  const localCfg = shouldLoadLocal ? readLocalSagConfig({ explicitPath: deps.localConfigPath || null }) : null;
+  const localCfg = shouldLoadLocal
+    ? readLocalSagConfig({
+        explicitPath: deps.localConfigPath || null,
+        platform: deps.platform,
+        homeDir: deps.homeDir,
+        env: deps.env,
+      })
+    : null;
   const rawCliPatch = buildConfigPatchFromOpts(opts, localCfg);
   const cfgPatch = mergeMigratedConfigPatch(rawCliPatch, localCfg);
-  const out = deps.out || { stdout: (s) => console.log(s), stderr: (s) => console.error(s) };
+  const effectivePort = opts.explicitPort ? opts.port : (deps.port ?? opts.port);
+
+  // Strict preflight-only behavior on --dry-run: build plan cleanly without probing or attaching live IDE windows
+  if (opts.dryRun || Boolean(deps.dryRun)) {
+    const plan = await evaluateLaunchPlan({
+      ...deps,
+      port: effectivePort,
+      autoRelaunchColdStart: opts.autoRelaunchColdStart || Boolean(deps.autoRelaunchColdStart),
+      statePath: opts.statePath || deps.statePath,
+    });
+    const launchResult = await executeLaunchPlan(plan, {
+      ...deps,
+      dryRun: true,
+      statePath: opts.statePath || deps.statePath,
+    });
+    const preview = {
+      ok: Boolean(launchResult.ok),
+      dryRun: true,
+      status: 'dry-run',
+      executed: false,
+      port: effectivePort,
+      configPatch: cfgPatch,
+      launchResult,
+      nextDelayMs: opts.intervalMs,
+    };
+    if (opts.json) out.stdout(JSON.stringify(preview, null, 2));
+    else out.stdout(`[agy-Sag:keepalive] Dry-run only (action=${launchResult.action}, port=${effectivePort}, targets not modified)`);
+    return preview;
+  }
 
   const controller = new SagKeepaliveController({
     ...deps,
-    port: opts.explicitPort ? opts.port : (deps.port ?? opts.port),
+    port: effectivePort,
     explicitPort: opts.explicitPort || Boolean(deps.explicitPort),
     config: Object.keys(cfgPatch).length ? cfgPatch : deps.config,
     intervalMs: opts.intervalMs,
     maxBackoffMs: opts.maxBackoffMs,
     autoRelaunch: opts.autoRelaunch || opts.autoRelaunchColdStart || Boolean(deps.autoRelaunch),
     autoRelaunchColdStart: opts.autoRelaunchColdStart || Boolean(deps.autoRelaunchColdStart),
-    dryRun: opts.dryRun || Boolean(deps.dryRun),
+    dryRun: false,
     statePath: opts.statePath || deps.statePath,
     enableHostBridge: opts.once ? false : deps.enableHostBridge,
     onEvent:
@@ -922,14 +1042,25 @@ export async function runKeepaliveCli(argv = [], deps = {}) {
     return res;
   }
 
-  const shutdown = () => {
+  const keepAliveHandle = setInterval(() => {}, 60_000);
+  const baseStop = controller.stop.bind(controller);
+  let cleaned = false;
+  const onSig = () => {
     controller.stop();
-    process.exit(0);
+    process.exitCode = 0;
   };
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
+  controller.stop = () => {
+    if (!cleaned) {
+      cleaned = true;
+      clearInterval(keepAliveHandle);
+      process.off('SIGINT', onSig);
+      process.off('SIGTERM', onSig);
+    }
+    baseStop();
+  };
+  process.on('SIGINT', onSig);
+  process.on('SIGTERM', onSig);
 
   controller.start();
-  const keepAliveHandle = setInterval(() => {}, 60_000);
   return { controller, keepAliveHandle };
 }

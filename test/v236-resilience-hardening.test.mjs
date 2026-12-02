@@ -1050,9 +1050,14 @@ test('6. Round-2 CLI & Bundle hardening: fail-closed truncation orphans, backup 
   assert.equal(validateEndpointUrl('http://[febf::1]/v1/chat').ok, false, 'fe80::/10 range (febf::1) must be blocked');
   assert.equal(validateEndpointUrl('http://[fe90::1]/v1/chat').ok, false, 'fe80::/10 range (fe90::1) must be blocked');
 
+  const tmpSvcRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-sg-v236-svc-'));
   let live = 0;
   let peak = 0;
   const svc = new TranslatorService({
+    homeDir: tmpSvcRoot,
+    env: {},
+    explicitPath: path.join(tmpSvcRoot, 'secrets.json'),
+    cachePath: false,
     fetchFn: async () => {
       live += 1;
       peak = Math.max(peak, live);
@@ -1067,13 +1072,18 @@ test('6. Round-2 CLI & Bundle hardening: fail-closed truncation orphans, backup 
       };
     },
   });
-  const results = await Promise.all(
-    Array.from({ length: 10 }, (_, idx) =>
-      svc.translate({ engine: 'mt', text: `sample text ${idx}`, targetLang: 'zh-CN' })
-    )
-  );
-  assert.equal(results.every((r) => r.ok), true);
-  assert.ok(peak <= 3, `TranslatorService peak concurrency must never exceed 3, got ${peak}`);
+  try {
+    const results = await Promise.all(
+      Array.from({ length: 10 }, (_, idx) =>
+        svc.translate({ engine: 'mt', text: `sample text ${idx}`, targetLang: 'zh-CN' })
+      )
+    );
+    assert.equal(results.every((r) => r.ok), true);
+    assert.ok(peak <= 3, `TranslatorService peak concurrency must never exceed 3, got ${peak}`);
+  } finally {
+    svc.close();
+    fs.rmSync(tmpSvcRoot, { recursive: true, force: true });
+  }
 
   // 6d. [P2] Launcher rejects explicit missing executable path fail-closed
   const missingPlan = {

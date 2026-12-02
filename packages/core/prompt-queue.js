@@ -102,13 +102,18 @@
   flex-direction:column;
   gap:4px;
   margin:0 0 6px 0;
-  padding:0;
+  padding:0 2px 0 0;
   list-style:none;
-  max-height:160px;
+  max-height:168px;
   overflow-y:auto;
+  scrollbar-width:thin;
+  scrollbar-color:var(--sag-scroll-thumb,rgba(148,163,184,.36)) transparent;
 }
+.ag-sag-queue-list::-webkit-scrollbar{width:6px;height:6px;}
+.ag-sag-queue-list::-webkit-scrollbar-thumb{background:var(--sag-scroll-thumb,rgba(148,163,184,.36));border-radius:999px;}
 .ag-sag-queue-list[hidden]{display:none!important;}
 .ag-sag-queue-item{
+  position:relative;
   display:flex;
   align-items:center;
   flex-wrap:wrap;
@@ -132,6 +137,7 @@
   text-overflow:ellipsis;
 }
 .ag-sag-queue-item-acts{
+  position:relative;
   display:flex;
   align-items:center;
   flex-wrap:wrap;
@@ -140,6 +146,37 @@
   max-width:100%;
   min-width:0;
   flex:0 1 auto;
+}
+.ag-sag-queue-more-menu{
+  display:inline-flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:3px;
+  padding:2px 4px;
+  border-radius:var(--sag-radius-btn,8px);
+  border:1px solid var(--border,rgba(148,163,184,.26));
+  background:color-mix(in srgb,var(--popover,var(--card,#0f172a)) 95%,transparent);
+}
+.ag-sag-queue-more-menu[hidden]{display:none!important;}
+.ag-sag-queue-notice,.ag-sag-queue-edit-err{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  gap:6px;
+  margin:0 0 6px 0;
+  padding:4px 8px;
+  border-radius:var(--sag-radius-btn,8px);
+  font-size:11px;
+  border:1px solid var(--border,rgba(148,163,184,.24));
+  background:color-mix(in srgb,var(--secondary,rgba(148,163,184,.14)) 70%,transparent);
+}
+.ag-sag-queue-notice[hidden],.ag-sag-queue-edit-err[hidden]{display:none!important;}
+.ag-sag-queue-edit-err{
+  width:100%;
+  margin:3px 0 0 0;
+  color:var(--sag-danger,#f87171);
+  border-color:color-mix(in srgb,var(--sag-danger,#f87171) 45%,transparent);
 }
 .ag-sag-queue-composer{
   display:flex;
@@ -378,6 +415,7 @@
     let enabled = options.enabled !== undefined ? Boolean(options.enabled) : true;
     let paused = Boolean(options.paused);
     let panelOpen = false;
+    let userCollapsed = false;
     let destroyed = false;
     let currentCid = '';
     let currentScope = null;
@@ -385,10 +423,17 @@
     let items = [];
     let seq = 0;
     let lastSkipReason = null;
+    let lastSkipDetail = null;
     let dispatchedCount = 0;
     let editingItemId = null;
     let editingDraftText = '';
+    let editErrorMsg = '';
     let isEditComposing = false;
+    let openMoreId = null;
+    let removedUndo = null;
+    let undoTimer = null;
+    let feedbackMsg = '';
+    let feedbackTimer = null;
     let inputRenderedCid = '';
     let inputRenderedScope = null;
     const retryArmedByCid = new Map();
@@ -404,6 +449,7 @@
     let panelEl = null;
     let titleTextEl = null;
     let statusEl = null;
+    let noticeEl = null;
     let pauseBtn = null;
     let clearBtn = null;
     let collapseBtn = null;
@@ -411,6 +457,30 @@
     let inputEl = null;
     let addBtn = null;
     let retryUnlockBtn = null;
+    let focusComposerBtn = null;
+
+    const clearFeedback = () => {
+      if (feedbackTimer) { clearTimeout(feedbackTimer); feedbackTimer = null; }
+      feedbackMsg = '';
+    };
+    const persistOrMem = (list = items) => (!storage || typeof storage.setItem !== 'function' ? true : saveQueue(storage, currentCid, list));
+    const clearOrMem = () => (!storage || typeof storage.removeItem !== 'function' ? true : clearQueue(storage, currentCid));
+    const showFeedback = (msg, ttlMs = 3600) => {
+      clearFeedback();
+      feedbackMsg = String(msg || '');
+      if (feedbackMsg) {
+        feedbackTimer = setTimeout(() => {
+          feedbackTimer = null;
+          feedbackMsg = '';
+          if (!destroyed) renderBar();
+        }, ttlMs);
+        feedbackTimer?.unref?.();
+      }
+    };
+    const clearRemoveUndo = () => {
+      if (undoTimer) { clearTimeout(undoTimer); undoTimer = null; }
+      removedUndo = null;
+    };
     const composerDraftByCid = new Map();
     const styleState = { releaseStyle: null, createdStyleEl: null };
     const queueStyleSpec = { STYLE_ID, CORE_CSS: QUEUE_CSS };
@@ -624,34 +694,48 @@
     }
 
     function evaluateReadiness() {
-      if (destroyed) return { ready: false, reason: 'destroyed' };
-      if (!enabled) return { ready: false, reason: 'disabled' };
-      if (paused) return { ready: false, reason: 'paused' };
-      if (items.length === 0) return { ready: false, reason: 'empty' };
+      if (destroyed) return { ready: false, reason: 'destroyed', detailReason: 'destroyed' };
+      if (!enabled) return { ready: false, reason: 'disabled', detailReason: 'disabled' };
+      if (paused) return { ready: false, reason: 'paused', detailReason: 'paused' };
+      if (items.length === 0) return { ready: false, reason: 'empty', detailReason: 'empty' };
 
       const scope = getScope();
-      if (editingItemId && items.some((it) => it.id === editingItemId)) return { ready: false, reason: 'editing' };
-      if (pendingSends.has(currentCid)) return { ready: false, reason: 'submit-unconfirmed' };
-      if (coexist?.isComposing?.(findComposerEditor(scope))) return { ready: false, reason: 'composer-occupied' };
+      if (editingItemId && items.some((it) => it.id === editingItemId)) {
+        return { ready: false, reason: 'editing', detailReason: 'editing' };
+      }
+      if (pendingSends.has(currentCid)) {
+        return { ready: false, reason: 'submit-unconfirmed', detailReason: 'submit-unconfirmed' };
+      }
+      if (coexist?.isComposing?.(findComposerEditor(scope))) {
+        return { ready: false, reason: 'composer-occupied', detailReason: 'ime-composing' };
+      }
       if (checkStreaming(scope)) {
-        return { ready: false, reason: 'streaming' };
+        return { ready: false, reason: 'streaming', detailReason: 'streaming' };
       }
       if (readComposerText(scope).length > 0) {
-        return { ready: false, reason: 'composer-occupied' };
+        return { ready: false, reason: 'composer-occupied', detailReason: 'composer-draft' };
       }
       if (checkBlockingApproval(scope)) {
-        return { ready: false, reason: 'blocking-approval' };
+        return { ready: false, reason: 'blocking-approval', detailReason: 'blocking-approval' };
       }
       if (typeof options.isComposerProtected === 'function' && options.isComposerProtected({ scope, cid: currentCid })) {
-        return { ready: false, reason: 'composer-occupied' };
+        const sub =
+          typeof options.getComposerProtectionReason === 'function'
+            ? String(options.getComposerProtectionReason({ scope, cid: currentCid }) || '')
+            : '';
+        return {
+          ready: false,
+          reason: 'composer-occupied',
+          detailReason: sub === 'compact-confirm' || sub === 'draft-recovery' ? sub : 'composer-protected',
+        };
       }
       if (typeof options.isSpecWriteLocked === 'function' && options.isSpecWriteLocked()) {
-        return { ready: false, reason: 'spec-write-lock' };
+        return { ready: false, reason: 'spec-write-lock', detailReason: 'spec-write-lock' };
       }
       if (checkNativeQueueActive(scope)) {
-        return { ready: false, reason: 'native-queue-active' };
+        return { ready: false, reason: 'native-queue-active', detailReason: 'native-queue-active' };
       }
-      return { ready: true, reason: null, scope };
+      return { ready: true, reason: null, detailReason: null, scope };
     }
 
     function dispatchInputEvent(target) {
@@ -811,13 +895,18 @@
         lastSkipReason = null;
         flushIfReady();
       }, 1);
+      focusComposerBtn = uiBtn('ag-sag-queue-btn', '', { 'data-ag-sag-act': 'queue-focus-composer', hidden: true }, () => {
+        const ed = findComposerEditor(getScope());
+        try { ed?.focus?.(); } catch {}
+      }, 1);
       pauseBtn = uiBtn('ag-sag-queue-btn', '', { 'data-ag-sag-act': 'queue-toggle-pause' }, () => setPaused(!paused), 1);
       clearBtn = uiBtn('ag-sag-queue-btn', '', { 'data-ag-sag-act': 'queue-clear' }, () => clear(), 1);
       collapseBtn = uiBtn('ag-sag-queue-btn', '', { 'data-ag-sag-act': 'queue-toggle-panel' }, () => togglePanel(false), 1);
       const head = uiEl('div', 'ag-sag-queue-head', '', null, [
         uiEl('div', 'ag-sag-queue-title', '', null, [titleTextEl, statusEl]),
-        uiEl('div', 'ag-sag-queue-actions', '', null, [retryUnlockBtn, pauseBtn, clearBtn, collapseBtn]),
+        uiEl('div', 'ag-sag-queue-actions', '', null, [focusComposerBtn, retryUnlockBtn, pauseBtn, clearBtn, collapseBtn]),
       ]);
+      noticeEl = uiEl('div', 'ag-sag-queue-notice', '', { hidden: true, 'data-testid': 'ag-sag-queue-notice' });
       listEl = uiEl('ul', 'ag-sag-queue-list', '', { 'data-testid': 'ag-sag-queue-list' });
       const composer = uiEl('div', 'ag-sag-queue-composer', '', { 'data-testid': 'ag-sag-queue-composer' });
       inputEl = uiEl('input', 'ag-sag-queue-input', '', { type: 'text', 'data-testid': 'ag-sag-queue-input' });
@@ -875,6 +964,7 @@
       composer.appendChild(addBtn);
 
       panelEl.appendChild(head);
+      panelEl.appendChild(noticeEl);
       panelEl.appendChild(listEl);
       panelEl.appendChild(composer);
 
@@ -893,6 +983,27 @@
       return safe.length > 72 ? `${safe.slice(0, 72)}…` : safe;
     }
 
+    function undoRemovedItem() {
+      if (destroyed || !removedUndo || removedUndo.cid !== currentCid) return false;
+      const { item, index } = removedUndo;
+      if (items.length >= MAX_QUEUE_ITEMS) return false;
+      const prev = items.slice();
+      const at = Math.max(0, Math.min(items.length, Number(index) || 0));
+      items.splice(at, 0, item);
+      if (!persistOrMem(items)) {
+        items = prev;
+        showFeedback(getUiStrings(detectLang(), i18n).errPersist || 'Failed to save queue');
+        renderBar();
+        return false;
+      }
+      clearRemoveUndo();
+      clearFeedback();
+      renderBar();
+      emitQueueChange();
+      if (enabled && !paused) scheduleDispatch();
+      return true;
+    }
+
     function renderBar() {
       if (destroyed || !doc) return;
       if (!enabled) {
@@ -903,17 +1014,26 @@
       if (!bar) return;
 
       const s = getUiStrings(detectLang(), i18n);
-      const expanded = items.length > 0 || panelOpen;
+      const zh = /^zh/i.test(detectLang());
+      const expanded =
+        panelOpen ||
+        (items.length > 0 && !userCollapsed) ||
+        Boolean(removedUndo && removedUndo.cid === currentCid) ||
+        Boolean(feedbackMsg);
 
       bar.hidden = false;
       bar.setAttribute('data-state', expanded ? 'expanded' : 'collapsed');
-      triggerBtn.textContent = s.addTrigger;
+      triggerBtn.textContent = items.length > 0 ? `${s.addTrigger} (${items.length})` : s.addTrigger;
       triggerBtn.hidden = expanded;
       panelEl.hidden = !expanded;
       inputRenderedCid = currentCid;
       inputRenderedScope = currentScope || getScope();
 
       if (!expanded) return;
+
+      const activeBtn = doc.activeElement;
+      const prevFocusAct = activeBtn?.getAttribute?.('data-ag-sag-act') || '';
+      const prevFocusQid = activeBtn?.getAttribute?.('data-queue-id') || '';
 
       titleTextEl.textContent = `${s.title} (${items.length}/${MAX_QUEUE_ITEMS})`;
       if (retryUnlockBtn) {
@@ -924,24 +1044,60 @@
         else retryUnlockBtn.removeAttribute?.('data-armed');
         retryUnlockBtn.hidden = lastSkipReason !== 'submit-unconfirmed';
       }
+      if (focusComposerBtn) {
+        focusComposerBtn.textContent = s.focusComposer || (zh ? '定位输入框' : 'Focus input');
+        focusComposerBtn.hidden = !(lastSkipReason === 'composer-occupied' && lastSkipDetail === 'composer-draft');
+      }
       if (lastSkipReason === 'submit-unconfirmed') statusEl.textContent = s.statusSubmitUnconfirmed;
-      else if (lastSkipReason === 'editing') statusEl.textContent = s.statusPaused;
+      else if (lastSkipReason === 'editing') statusEl.textContent = s.statusEditing || (zh ? '编辑条目中，已暂停发送' : 'Paused while editing');
       else if (paused) statusEl.textContent = s.statusPaused;
       else if (lastSkipReason === 'streaming') statusEl.textContent = s.statusStreaming;
-      else if (lastSkipReason === 'composer-occupied') statusEl.textContent = s.statusDraft;
-      else if (lastSkipReason === 'blocking-approval') statusEl.textContent = s.statusApproval;
-      else if (lastSkipReason === 'spec-write-lock') statusEl.textContent = s.statusSpecLock || 'Spec write-lock active, paused';
-      else if (lastSkipReason === 'native-queue-active') statusEl.textContent = s.statusNativeQueue || 'Paused: native Send Now queue active';
+      else if (lastSkipReason === 'composer-occupied') {
+        if (lastSkipDetail === 'ime-composing') {
+          statusEl.textContent = s.statusImeComposing || (zh ? '输入法选词中，等待完成' : 'Waiting for IME input');
+        } else if (lastSkipDetail === 'compact-confirm') {
+          statusEl.textContent = s.statusCompactConfirm || (zh ? '等待处理上下文压缩提示' : 'Waiting for compact banner');
+        } else if (lastSkipDetail === 'draft-recovery') {
+          statusEl.textContent = s.statusDraftRecovery || (zh ? '存在待恢复草稿，暂不覆盖' : 'Waiting for draft recovery action');
+        } else {
+          statusEl.textContent = s.statusDraft;
+        }
+      } else if (lastSkipReason === 'blocking-approval') statusEl.textContent = s.statusApproval;
+      else if (lastSkipReason === 'spec-write-lock') statusEl.textContent = s.statusSpecLock || 'Paused for spec lock';
+      else if (lastSkipReason === 'native-queue-active') statusEl.textContent = s.statusNativeQueue || 'Waiting for host queue';
       else statusEl.textContent = s.statusReady;
 
       pauseBtn.textContent = paused ? s.resume : s.pause;
       clearBtn.textContent = s.clear;
       clearBtn.disabled = items.length === 0;
       collapseBtn.textContent = s.collapse;
-      collapseBtn.hidden = items.length > 0;
+      collapseBtn.hidden = false;
       addBtn.textContent = s.add;
       addBtn.disabled = items.length >= MAX_QUEUE_ITEMS;
       inputEl.setAttribute('placeholder', s.placeholder);
+
+      if (noticeEl) {
+        while (noticeEl.firstChild) noticeEl.removeChild(noticeEl.firstChild);
+        if (feedbackMsg) {
+          noticeEl.hidden = false;
+          noticeEl.appendChild(uiEl('span', '', feedbackMsg));
+          noticeEl.appendChild(uiBtn('ag-sag-queue-btn', s.dismiss || (zh ? '关闭' : 'Close'), { 'data-ag-sag-act': 'queue-notice-close' }, () => {
+            clearFeedback();
+            renderBar();
+          }, 1));
+        } else if (removedUndo && removedUndo.cid === currentCid) {
+          noticeEl.hidden = false;
+          const undoMsg = zh
+            ? `已移除「${formatPreview(removedUndo.item.text).slice(0, 26)}」`
+            : `Removed "${formatPreview(removedUndo.item.text).slice(0, 26)}"`;
+          noticeEl.appendChild(uiEl('span', '', undoMsg));
+          noticeEl.appendChild(uiBtn('ag-sag-queue-btn', s.undo || (zh ? '撤销' : 'Undo'), { 'data-ag-sag-act': 'queue-undo-remove' }, () => {
+            undoRemovedItem();
+          }, 1));
+        } else {
+          noticeEl.hidden = true;
+        }
+      }
 
       const preservedEditLi = editingItemId
         ? Array.from(listEl.children || []).find(
@@ -954,6 +1110,11 @@
       if (preservedEditLi && typeof listEl.insertBefore === 'function') {
         for (const ch of Array.from(listEl.children || [])) {
           if (ch !== preservedEditLi) listEl.removeChild(ch);
+        }
+        const existingErr = preservedEditLi.querySelector?.('.ag-sag-queue-edit-err');
+        if (existingErr) {
+          existingErr.textContent = editErrorMsg || '';
+          existingErr.hidden = !editErrorMsg;
         }
       } else {
         while (listEl.firstChild) {
@@ -977,6 +1138,7 @@
         const idxEl = uiEl('span', 'ag-sag-queue-idx', `${i + 1}.`);
         const isEditing = editingItemId === it.id;
         let middleEl;
+        let errNode = null;
         const itemActs = uiEl('div', 'ag-sag-queue-item-acts');
 
         if (isEditing) {
@@ -988,6 +1150,10 @@
           });
           editInp.addEventListener('input', () => {
             editingDraftText = editInp.value;
+            if (editErrorMsg) {
+              editErrorMsg = '';
+              if (errNode) { errNode.textContent = ''; errNode.hidden = true; }
+            }
           });
           editInp.addEventListener('compositionstart', () => {
             isEditComposing = true;
@@ -999,19 +1165,40 @@
           const stopEdit = () => {
             editingItemId = null;
             editingDraftText = '';
+            editErrorMsg = '';
             isEditComposing = false;
             renderBar();
             if (!paused && enabled) scheduleDispatch();
           };
           const commitEdit = () => {
-            const ok = editItem(it.id, editInp.value);
+            const rawVal = String(editInp.value ?? '').replace(/\u200B/g, '').trim();
+            if (!rawVal) {
+              editErrorMsg = s.errEmpty || (zh ? '内容不能为空；如不再需要请在菜单中移除' : 'Prompt cannot be empty; remove it instead');
+              renderBar();
+              try { editInp.focus?.(); } catch {}
+              return;
+            }
+            if (rawVal.length > MAX_ITEM_CHARS) {
+              editErrorMsg = s.errTooLong || (zh ? `已超过 ${MAX_ITEM_CHARS} 字上限，请精简后再保存` : `Exceeds ${MAX_ITEM_CHARS} character limit`);
+              renderBar();
+              try { editInp.focus?.(); } catch {}
+              return;
+            }
+            if (pendingSends.get(currentCid)?.id === it.id) {
+              editErrorMsg = s.errLocked || (zh ? '该条正在等待发送确认，暂不可修改' : 'Locked while awaiting send confirmation');
+              renderBar();
+              return;
+            }
+            const ok = editItem(it.id, rawVal);
+            if (!ok) {
+              editErrorMsg = s.errPersist || (zh ? '保存失败，本地存储不可用' : 'Save failed: storage unavailable');
+              renderBar();
+              return;
+            }
             editingItemId = null;
             editingDraftText = '';
+            editErrorMsg = '';
             isEditComposing = false;
-            if (!ok) {
-              renderBar();
-              if (!paused && enabled) scheduleDispatch();
-            }
           };
           editInp.addEventListener('keydown', (ev) => {
             if (!ev || ev.isComposing || isEditComposing) return;
@@ -1023,51 +1210,88 @@
             }
           });
           middleEl = editInp;
+          errNode = uiEl('div', 'ag-sag-queue-edit-err', editErrorMsg, { hidden: !editErrorMsg });
           itemActs.appendChild(uiBtn('ag-sag-queue-btn', s.save || 'Save', { 'data-ag-sag-act': 'queue-edit-save' }, commitEdit, 1));
           itemActs.appendChild(uiBtn('ag-sag-queue-btn', s.cancel || 'Cancel', { 'data-ag-sag-act': 'queue-edit-cancel' }, stopEdit, 1));
         } else {
           const startEdit = () => {
+            openMoreId = null;
             editingItemId = it.id;
             editingDraftText = it.text;
+            editErrorMsg = '';
             isEditComposing = false;
             clearDispatchTimer();
             renderBar();
           };
-          const previewEl = uiEl('span', 'ag-sag-queue-preview', formatPreview(it.text));
+          const previewEl = uiEl('span', 'ag-sag-queue-preview', formatPreview(it.text), { title: formatPreview(it.text) });
           previewEl.addEventListener('dblclick', (ev) => {
             ev?.preventDefault?.();
             ev?.stopPropagation?.();
             startEdit();
           });
           middleEl = previewEl;
+          itemActs.appendChild(
+            uiBtn('ag-sag-queue-btn', s.edit || 'Edit', {
+              title: s.edit || 'Edit',
+              'data-ag-sag-act': 'queue-edit',
+              'data-queue-id': it.id,
+            }, startEdit, 1)
+          );
+          const moreOpen = openMoreId === it.id;
+          itemActs.appendChild(
+            uiBtn('ag-sag-queue-btn', s.more || (zh ? '更多 ▾' : 'More ▾'), {
+              'aria-expanded': String(moreOpen),
+              'data-ag-sag-act': 'queue-more',
+              'data-queue-id': it.id,
+            }, () => {
+              openMoreId = moreOpen ? null : it.id;
+              renderBar();
+            }, 1)
+          );
+          const moreMenu = uiEl('div', 'ag-sag-queue-more-menu', '', {
+            hidden: !moreOpen,
+            'data-queue-more-menu': it.id,
+          });
           for (const [act, txt, ttl, dis, fn] of [
-            ['queue-move-top', '⏫', s.moveTop || 'Top', i === 0, () => moveToTop(it.id)],
-            ['queue-edit', '✎', s.edit || 'Edit', false, startEdit],
-            ['queue-move-up', s.moveUp, false, i === 0, () => move(it.id, -1)],
-            ['queue-move-down', s.moveDown, false, i === items.length - 1, () => move(it.id, 1)],
+            ['queue-move-top', s.moveTop || 'Top', s.moveTop || 'Top', i === 0, () => moveToTop(it.id)],
+            ['queue-move-up', s.moveUp, s.moveUp, i === 0, () => move(it.id, -1)],
+            ['queue-move-down', s.moveDown, s.moveDown, i === items.length - 1, () => move(it.id, 1)],
           ]) {
-            itemActs.appendChild(uiBtn('ag-sag-queue-btn', txt, {
+            moreMenu.appendChild(uiBtn('ag-sag-queue-btn', txt, {
               title: ttl,
               disabled: dis,
               'data-ag-sag-act': act,
               'data-queue-id': it.id,
             }, fn, 1));
           }
-          const delBtn = uiBtn('ag-sag-queue-btn', s.remove, {
-            'data-ag-sag-act': 'queue-remove',
-            'data-queue-id': it.id,
-          }, () => remove(it.id), 1);
-          itemActs.appendChild(delBtn);
+          moreMenu.appendChild(
+            uiBtn('ag-sag-queue-btn', s.remove, {
+              'data-ag-sag-act': 'queue-remove',
+              'data-queue-id': it.id,
+            }, () => remove(it.id), 1)
+          );
+          itemActs.appendChild(moreMenu);
         }
 
         li.appendChild(idxEl);
         li.appendChild(middleEl);
         li.appendChild(itemActs);
+        if (errNode) li.appendChild(errNode);
         if (preservedEditLi && !passedEditNode && typeof listEl.insertBefore === 'function') {
           listEl.insertBefore(li, preservedEditLi);
         } else {
           listEl.appendChild(li);
         }
+      }
+
+      if (prevFocusAct && !preservedEditLi && prevFocusAct !== 'queue-edit') {
+        try {
+          const qSel = prevFocusQid
+            ? `[data-ag-sag-act="${prevFocusAct}"][data-queue-id="${prevFocusQid}"]`
+            : `[data-ag-sag-act="${prevFocusAct}"]`;
+          const restoreEl = listEl.querySelector?.(qSel) || panelEl.querySelector?.(qSel);
+          restoreEl?.focus?.({ preventScroll: true });
+        } catch {}
       }
     }
 
@@ -1092,11 +1316,17 @@
         currentScope = scope;
         editingItemId = null;
         editingDraftText = '';
+        editErrorMsg = '';
+        openMoreId = null;
+        clearRemoveUndo();
+        clearFeedback();
+        userCollapsed = false;
         isEditComposing = false;
         retryArmedByCid.delete(nextCid);
         items = nextCid ? loadQueue(storage, currentCid, nowFn()) : [];
         clearDispatchTimer();
         lastSkipReason = null;
+        lastSkipDetail = null;
         if (inputEl) {
           inputEl.value = nextCid ? (composerDraftByCid.get(nextCid) || '') : (pendingDraftByScope.get(scope) || '');
           inputRenderedCid = nextCid;
@@ -1117,6 +1347,7 @@
         clearDispatchTimer();
         if (check.reason !== 'empty' && check.reason !== 'disabled' && check.reason !== 'destroyed') {
           lastSkipReason = check.reason;
+          lastSkipDetail = check.detailReason || check.reason;
         }
         renderBar();
         return;
@@ -1134,6 +1365,7 @@
       items = items.filter(({ id }) => id !== item.id);
       saveQueue(storage, currentCid, items);
       lastSkipReason = null;
+      lastSkipDetail = null;
       dispatchedCount += 1;
       lastDispatchedItem = { ...item };
       renderBar();
@@ -1163,8 +1395,10 @@
       if (!check.ready) {
         if (check.reason === 'empty') {
           lastSkipReason = null;
+          lastSkipDetail = null;
         } else if (check.reason !== 'disabled' && check.reason !== 'destroyed') {
           lastSkipReason = check.reason;
+          lastSkipDetail = check.detailReason || check.reason;
         }
         renderBar();
         return { dispatched: false, reason: check.reason };
@@ -1246,8 +1480,16 @@
         text: normalized,
         createdAt: nowFn(),
       };
+      const prev = items.slice();
       items.push(item);
-      saveQueue(storage, currentCid, items);
+      if (!persistOrMem(items)) {
+        items = prev;
+        showFeedback(getUiStrings(detectLang(), i18n).errPersist || 'Failed to save queue');
+        renderBar();
+        return null;
+      }
+      userCollapsed = false;
+      clearFeedback();
       renderBar();
       emitQueueChange();
       if (enabled && !paused) {
@@ -1283,8 +1525,16 @@
         source: typeof opts?.source === 'string' ? opts.source.slice(0, 24) : 'template',
         createdAt: nowFn(),
       };
+      const prev = items.slice();
       items.push(item);
-      saveQueue(storage, currentCid, items);
+      if (!persistOrMem(items)) {
+        items = prev;
+        showFeedback(getUiStrings(detectLang(), i18n).errPersist || 'Failed to save queue');
+        renderBar();
+        return { ok: false, reason: 'persist-failed' };
+      }
+      userCollapsed = false;
+      clearFeedback();
       renderBar();
       emitQueueChange();
       if (!paused) scheduleDispatch();
@@ -1296,12 +1546,28 @@
       refreshCascade(false);
       const idx = items.findIndex((it) => it.id === id);
       if (idx < 0) return false;
-      items.splice(idx, 1);
+      const prev = items.slice();
+      const [removedItem] = items.splice(idx, 1);
+      if (!persistOrMem(items)) {
+        items = prev;
+        showFeedback(getUiStrings(detectLang(), i18n).errPersist || 'Failed to save queue');
+        renderBar();
+        return false;
+      }
+      openMoreId = null;
       if (pendingSends.get(currentCid)?.id === id) pendingSends.delete(currentCid);
-      saveQueue(storage, currentCid, items);
+      clearRemoveUndo();
+      removedUndo = { cid: currentCid, item: removedItem, index: idx };
+      undoTimer = setTimeout(() => {
+        undoTimer = null;
+        removedUndo = null;
+        if (!destroyed) renderBar();
+      }, 6000);
+      undoTimer?.unref?.();
       if (items.length === 0) {
         clearDispatchTimer();
         lastSkipReason = null;
+        lastSkipDetail = null;
       }
       renderBar();
       emitQueueChange();
@@ -1317,9 +1583,16 @@
       if (idx < 0) return false;
       const nextIdx = Math.max(0, Math.min(items.length - 1, idx + Math.trunc(step)));
       if (nextIdx === idx) return false;
+      const prev = items.slice();
       const [moved] = items.splice(idx, 1);
       items.splice(nextIdx, 0, moved);
-      saveQueue(storage, currentCid, items);
+      if (!persistOrMem(items)) {
+        items = prev;
+        showFeedback(getUiStrings(detectLang(), i18n).errPersist || 'Failed to save queue');
+        renderBar();
+        return false;
+      }
+      openMoreId = null;
       renderBar();
       emitQueueChange();
       return true;
@@ -1333,10 +1606,17 @@
       if (!normalized) return false;
       const idx = items.findIndex((it) => it.id === id);
       if (idx < 0) return false;
+      const prev = items.slice();
       items[idx] = { ...items[idx], text: normalized };
+      if (!persistOrMem(items)) {
+        items = prev;
+        showFeedback(getUiStrings(detectLang(), i18n).errPersist || 'Failed to save queue');
+        renderBar();
+        return false;
+      }
       const wasEditing = editingItemId === id;
       if (wasEditing) editingItemId = null;
-      saveQueue(storage, currentCid, items);
+      editErrorMsg = '';
       renderBar();
       emitQueueChange();
       if (wasEditing && !paused && enabled) scheduleDispatch();
@@ -1348,9 +1628,16 @@
       refreshCascade(false);
       const idx = items.findIndex((it) => it.id === id);
       if (idx <= 0) return false;
+      const prev = items.slice();
       const [moved] = items.splice(idx, 1);
       items.unshift(moved);
-      saveQueue(storage, currentCid, items);
+      if (!persistOrMem(items)) {
+        items = prev;
+        showFeedback(getUiStrings(detectLang(), i18n).errPersist || 'Failed to save queue');
+        renderBar();
+        return false;
+      }
+      openMoreId = null;
       renderBar();
       emitQueueChange();
       return true;
@@ -1359,15 +1646,26 @@
     function clear() {
       if (destroyed) return 0;
       refreshCascade(false);
-      const removedCount = items.length;
-      items = [];
+      const pendingSend = pendingSends.get(currentCid);
+      const kept = pendingSend ? items.filter((it) => it.id === pendingSend.id) : [];
+      const removedCount = items.length - kept.length;
+      const prev = items.slice();
+      items = kept;
+      if (kept.length > 0 ? !persistOrMem(kept) : !clearOrMem()) {
+        items = prev;
+        showFeedback(getUiStrings(detectLang(), i18n).errPersist || 'Failed to save queue');
+        renderBar();
+        return 0;
+      }
       editingItemId = null;
-      composerDraftByCid.delete(currentCid);
-      if (inputEl) inputEl.value = '';
+      editErrorMsg = '';
+      openMoreId = null;
+      clearRemoveUndo();
       clearDispatchTimer();
-      lastSkipReason = null;
-      pendingSends.delete(currentCid);
-      clearQueue(storage, currentCid);
+      if (kept.length === 0) {
+        lastSkipReason = null;
+        lastSkipDetail = null;
+      }
       renderBar();
       emitQueueChange();
       return removedCount;
@@ -1395,8 +1693,8 @@
       ownedNodes.clear();
       safeRemove(barEl);
       coexist?.releaseCoreStyle?.(styleState);
-      barEl = triggerBtn = panelEl = titleTextEl = statusEl = null;
-      pauseBtn = clearBtn = collapseBtn = listEl = inputEl = addBtn = null;
+      barEl = triggerBtn = panelEl = titleTextEl = statusEl = noticeEl = null;
+      pauseBtn = clearBtn = collapseBtn = listEl = inputEl = addBtn = retryUnlockBtn = focusComposerBtn = null;
     }
 
     function stopObserver() {
@@ -1432,7 +1730,10 @@
 
     function togglePanel(force) {
       if (destroyed) return false;
-      panelOpen = typeof force === 'boolean' ? force : !panelOpen;
+      const next = typeof force === 'boolean' ? force : !panelOpen;
+      panelOpen = next;
+      userCollapsed = !next;
+      openMoreId = null;
       renderBar();
       return panelOpen;
     }
@@ -1569,8 +1870,20 @@
       if (items.length > 0 && readComposerText().length > 0) {
         clearDispatchTimer();
         lastSkipReason = 'composer-occupied';
+        lastSkipDetail = 'composer-draft';
         renderBar();
       }
+    }, true);
+
+    addL(doc, 'pointerdown', (ev) => {
+      if (destroyed || !openMoreId || !listEl) return;
+      const t = ev?.target;
+      if (t && typeof listEl.contains === 'function' && listEl.contains(t)) {
+        const moreEl = t.closest?.('[data-queue-more-menu],[data-ag-sag-act="queue-more"]');
+        if (moreEl) return;
+      }
+      openMoreId = null;
+      renderBar();
     }, true);
 
     function getItems() {
@@ -1609,6 +1922,8 @@
       destroyed = true;
       enabled = false;
       clearDispatchTimer();
+      clearRemoveUndo();
+      clearFeedback();
       stopObserver();
       while (listeners.length) {
         try { listeners.pop()(); } catch {}

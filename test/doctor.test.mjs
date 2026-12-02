@@ -47,9 +47,14 @@ test('Doctor CLI: inspects installed Obsidian Prism beta & unified settings hook
 });
 
 test('Doctor CLI: reports healthy Obsidian Prism + agy-Sag coexistence and formats readable summary', async () => {
+  const docTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-sg-doc-health-'));
+  try {
   const report = await runDoctor({
     platform: 'darwin',
+    homeDir: docTmp,
+    env: {},
     nodeInfo: { ok: true, version: 'v22.15.0', major: 22, hasWebSocket: true },
+    novInstall: { found: false },
     prismInstall: {
       installed: { found: true, version: '1.0.8-beta.3', channel: 'beta', unifiedSettingsHookReady: true },
       devCheckout: { found: false, version: null, channel: null, unifiedSettingsHookReady: false },
@@ -86,14 +91,19 @@ test('Doctor CLI: reports healthy Obsidian Prism + agy-Sag coexistence and forma
   });
 
   assert.equal(report.ok, true);
+  assert.equal(report.healthStatus, 'healthy');
   assert.equal(report.cdp.hostWindowCount, 1);
   assert.equal(report.windows[0].probe.sag.prismSettingsEmbedded, true);
 
   const text = formatDoctorHuman(report);
   assert.ok(text.includes('Obsidian Prism (installed): v1.0.8-beta.3 [beta]'));
   assert.ok(text.includes('settings unified'));
-  assert.ok(text.includes('drafts: 1'));
-  assert.ok(text.includes('Modules tab'));
+  assert.ok(text.includes('草稿 1'));
+  assert.ok(text.includes('Settings -> Appearance'));
+  assert.ok(text.includes('migrate-from-prism --dry-run'));
+  } finally {
+    fs.rmSync(docTmp, { recursive: true, force: true });
+  }
 });
 
 test('Doctor CLI: emits platform-specific remediation hints when CDP port is missing', () => {

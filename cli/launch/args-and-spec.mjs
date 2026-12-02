@@ -49,8 +49,9 @@ export function parseLauncherArgs(argv = []) {
   };
 
   for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a === '--dry-run') opts.dryRun = true;
+    const a = String(argv[i] ?? '');
+    if (a === '--help' || a === '-h') opts.help = true;
+    else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--json') opts.json = true;
     else if (a === '--auto-relaunch-cold-start') opts.autoRelaunchColdStart = true;
     else if (a === '--auto-relaunch') opts.autoRelaunch = true;
@@ -94,6 +95,8 @@ export function parseLauncherArgs(argv = []) {
       const val = a.slice('--state-path='.length).trim();
       if (!val) throw new Error(`Invalid --state-path value: ${a}`);
       opts.statePath = val;
+    } else if (a) {
+      throw new Error(`Unknown launcher option: ${a}`);
     }
   }
 

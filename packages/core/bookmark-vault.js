@@ -303,25 +303,39 @@
     let searchAbortCtl = null;
     let destroyed = false;
     let overlayEl = null;
+    let modalEl = null;
     let searchEl = null;
     let bodyEl = null;
     let statsEl = null;
     let statusEl = null;
+    let footBtnsEl = null;
     let tabBmBtn = null;
     let tabSessBtn = null;
+    let pendingClearCid = '';
+    let pendingClearTimer = null;
+    let removedSessionUndo = null;
     const listeners = [];
     const hasSessionSearch = typeof options.onSearchSessions === 'function';
+
+    const clearPendingClearState = () => {
+      if (pendingClearTimer) { clearTimeout(pendingClearTimer); pendingClearTimer = null; }
+      pendingClearCid = '';
+    };
 
     const getLang = () => (typeof options.getLang === 'function' ? i18n.normalizeLang(options.getLang()) : i18n.detectLang(doc, win));
     const S = () => i18n.getStrings(getLang());
     const isZh = () => /^zh/i.test(getLang());
 
     function updateScopeTabs() {
-      if (!tabBmBtn || !tabSessBtn) return;
-      tabBmBtn.className = scope === 'bookmarks' ? 'ag-sg-btn ag-sg-btn-primary' : 'ag-sg-btn';
-      tabSessBtn.className = scope === 'sessions' ? 'ag-sg-btn ag-sg-btn-primary' : 'ag-sg-btn';
-      tabBmBtn.setAttribute('aria-pressed', String(scope === 'bookmarks'));
-      tabSessBtn.setAttribute('aria-pressed', String(scope === 'sessions'));
+      if (tabBmBtn && tabSessBtn) {
+        tabBmBtn.className = scope === 'bookmarks' ? 'ag-sg-btn ag-sg-btn-primary' : 'ag-sg-btn';
+        tabSessBtn.className = scope === 'sessions' ? 'ag-sg-btn ag-sg-btn-primary' : 'ag-sg-btn';
+        tabBmBtn.setAttribute('aria-pressed', String(scope === 'bookmarks'));
+        tabSessBtn.setAttribute('aria-pressed', String(scope === 'sessions'));
+      }
+      if (footBtnsEl) {
+        footBtnsEl.hidden = scope === 'sessions';
+      }
     }
 
     function abortPendingSearch() {
@@ -433,8 +447,12 @@
           cp.addEventListener('click', async (ev) => {
             ev?.preventDefault?.();
             ev?.stopPropagation?.();
-            await exporter?.copyRecapToClipboard?.(m.snippet || '', win);
-            if (statusEl) statusEl.textContent = i18n.getSagStrings(getLang()).vaultCopied;
+            const ok = await exporter?.copyRecapToClipboard?.(m.snippet || '', win);
+            if (statusEl) {
+              statusEl.textContent = ok === false
+                ? (S().toastClipboardFailed || (zh ? '剪贴板不可用，请手动复制' : 'Clipboard unavailable'))
+                : i18n.getSagStrings(getLang()).vaultCopied;
+            }
           });
           row.appendChild(txt);
           row.appendChild(cp);
@@ -462,6 +480,32 @@
         statsEl.textContent = String(query || '').trim()
           ? `${baseStats}${isZh() ? '（仅匹配项）' : ' (filtered)'}`
           : baseStats;
+      }
+
+      if (removedSessionUndo) {
+        const zh = isZh();
+        const undoBar = uiEl('div', 'ag-sg-vault-turn', '', { 'data-testid': 'ag-sg-vault-undo-bar' }, [
+          uiEl('div', 'ag-sg-vault-turn-text', zh
+            ? `已清空会话「${removedSessionUndo.title}」的 ${removedSessionUndo.items.length} 条收藏`
+            : `Removed ${removedSessionUndo.items.length} bookmark(s) from "${removedSessionUndo.title}"`),
+          uiBtn('ag-sg-btn ag-sg-btn-primary', zh ? '撤销删除' : 'Undo', { 'data-ag-sg-act': 'vault-undo-clear' }, () => {
+            const snap = removedSessionUndo;
+            removedSessionUndo = null;
+            if (snap) {
+              try {
+                if (snap.rawBm !== null && snap.rawBm !== undefined) {
+                  storage?.setItem?.(`${exporter.BOOKMARK_STORAGE_PREFIX}${snap.cascadeId}`, snap.rawBm);
+                }
+                if (snap.rawMeta !== null && snap.rawMeta !== undefined) {
+                  storage?.setItem?.(`${META_STORAGE_PREFIX}${snap.cascadeId}`, snap.rawMeta);
+                }
+              } catch {}
+              if (typeof options.onVaultMutated === 'function') options.onVaultMutated({ cascadeId: snap.cascadeId });
+            }
+            renderBody();
+          }, 1),
+        ]);
+        bodyEl.appendChild(undoBar);
       }
 
       if (matched.length === 0) {
@@ -514,7 +558,11 @@
               strings: S(),
             });
             if (!built.ok) return;
-            await exporter?.copyRecapToClipboard?.(built.prompt, win);
+            const ok = await exporter?.copyRecapToClipboard?.(built.prompt, win);
+            if (ok === false) {
+              if (statusEl) statusEl.textContent = S().toastClipboardFailed || (isZh() ? '剪贴板不可用' : 'Clipboard unavailable');
+              return;
+            }
             if (typeof options.onCopyHandoff === 'function') options.onCopyHandoff({ ...built, cascadeId: s.cascadeId });
             if (statusEl) {
               statusEl.textContent = i18n.formatTemplate(S().toastHandoffCopied, { n: built.anchorCount });
@@ -523,8 +571,38 @@
           headActs.appendChild(handoffBtn);
         }
 
+        const zh = isZh();
+        const isConfirming = pendingClearCid === s.cascadeId;
+        const clearLabel = isConfirming
+          ? (zh ? `确认移除这 ${s.items.length} 条？` : `Confirm remove ${s.items.length}?`)
+          : strings.vaultClearSessionWithCount
+            ? i18n.formatTemplate(strings.vaultClearSessionWithCount, { n: s.items.length })
+            : (zh ? `移除 ${s.items.length} 条收藏` : `Remove ${s.items.length} bookmarks`);
         headActs.appendChild(
-          uiBtn('ag-sg-btn', strings.vaultClearSession, { 'data-ag-sg-vault-clear': s.cascadeId }, () => {
+          uiBtn(isConfirming ? 'ag-sg-btn ag-sg-btn-primary' : 'ag-sg-btn', clearLabel, {
+            'data-ag-sg-vault-clear': s.cascadeId,
+            'data-confirming': isConfirming ? '1' : '0',
+          }, () => {
+            if (pendingClearCid !== s.cascadeId) {
+              clearPendingClearState();
+              pendingClearCid = s.cascadeId;
+              pendingClearTimer = setTimeout(() => {
+                pendingClearCid = '';
+                pendingClearTimer = null;
+                if (!destroyed && isOpen) renderBody();
+              }, 3500);
+              pendingClearTimer?.unref?.();
+              renderBody();
+              return;
+            }
+            clearPendingClearState();
+            let rawBm = null;
+            let rawMeta = null;
+            try {
+              rawBm = storage?.getItem?.(`${exporter.BOOKMARK_STORAGE_PREFIX}${s.cascadeId}`);
+              rawMeta = storage?.getItem?.(`${META_STORAGE_PREFIX}${s.cascadeId}`);
+            } catch {}
+            removedSessionUndo = { cascadeId: s.cascadeId, title: s.title, items: s.items, rawBm, rawMeta };
             clearSessionFromVault(storage, s.cascadeId);
             if (typeof options.onVaultMutated === 'function') options.onVaultMutated({ cascadeId: s.cascadeId });
             renderBody();
@@ -574,11 +652,17 @@
         if (ev?.target === overlayEl) close();
       });
 
-      const modal = uiEl('div', 'ag-sg-vault-modal', '', { role: 'dialog', 'data-testid': 'ag-sg-vault-modal' });
+      const modal = uiEl('div', 'ag-sg-vault-modal', '', {
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-labelledby': 'ag-sg-vault-title',
+        'data-testid': 'ag-sg-vault-modal',
+      });
+      modalEl = modal;
       statsEl = uiEl('div', 'ag-sg-vault-stats');
       const head = uiEl('div', 'ag-sg-vault-head', '', null, [
         uiEl('div', '', '', null, [
-          uiEl('div', 'ag-sg-vault-title', strings.vaultTitle),
+          uiEl('div', 'ag-sg-vault-title', strings.vaultTitle, { id: 'ag-sg-vault-title' }),
           statsEl,
         ]),
         uiBtn('ag-sg-btn', strings.vaultClose, { 'data-ag-sg-act': 'vault-close' }, () => close()),
@@ -599,12 +683,12 @@
       let scopeBar = null;
       if (hasSessionSearch) {
         const zh = isZh();
-        tabBmBtn = uiBtn('ag-sg-btn ag-sg-btn-primary', zh ? '★ 书签' : '★ Bookmarks', { 'data-ag-sg-vault-tab': 'bookmarks' }, () => {
+        tabBmBtn = uiBtn('ag-sg-btn ag-sg-btn-primary', zh ? '当前收藏书签' : 'Saved Bookmarks', { 'data-ag-sg-vault-tab': 'bookmarks' }, () => {
           abortPendingSearch();
           scope = 'bookmarks';
           renderBody();
         });
-        tabSessBtn = uiBtn('ag-sg-btn', i18n.getSagStrings(getLang()).vaultAll, { 'data-ag-sg-vault-tab': 'sessions' }, () => {
+        tabSessBtn = uiBtn('ag-sg-btn', i18n.getSagStrings(getLang()).vaultHistoryTab || (zh ? '检索历史会话' : 'History Search'), { 'data-ag-sg-vault-tab': 'sessions' }, () => {
           scope = 'sessions';
           void runSessionSearch(true);
         });
@@ -615,11 +699,16 @@
       const foot = uiEl('div', 'ag-sg-vault-foot');
       statusEl = uiEl('span', 'ag-sg-vault-stats');
       const footBtns = uiEl('div', 'ag-sg-actions');
+      footBtnsEl = footBtns;
 
       const copyAllBtn = uiBtn('ag-sg-btn', strings.vaultCopyAll, { 'data-ag-sg-act': 'vault-copy-all' }, async () => {
         const res = buildVaultMarkdown(searchVault(storage, query), { strings: S() });
         if (!res.ok) return;
-        await exporter?.copyRecapToClipboard?.(res.markdown, win);
+        const ok = await exporter?.copyRecapToClipboard?.(res.markdown, win);
+        if (ok === false) {
+          statusEl.textContent = S().toastClipboardFailed || (isZh() ? '剪贴板不可用' : 'Clipboard unavailable');
+          return;
+        }
         if (typeof options.onExportMarkdown === 'function') options.onExportMarkdown(res);
         statusEl.textContent = i18n.formatTemplate(S().vaultCopiedToast, { sessions: res.sessions });
       });
@@ -632,6 +721,10 @@
           : 'antigravity-vault.md';
         const dl = exporter?.downloadRecapMarkdown?.(res.markdown, filename, win, doc) || { ok: false };
         const payload = { ...res, filename, downloaded: dl.ok };
+        if (!dl.ok) {
+          statusEl.textContent = S().toastClipboardFailed || (isZh() ? '下载失败，浏览器不支持本地导出' : 'Download unavailable');
+          return;
+        }
         if (typeof options.onDownloadMarkdown === 'function') options.onDownloadMarkdown(payload);
         if (typeof options.onExportMarkdown === 'function') options.onExportMarkdown(payload);
         statusEl.textContent = i18n.formatTemplate(S().vaultDownloadedToast, { file: filename });
@@ -655,12 +748,16 @@
 
     function open(initialQuery = null) {
       if (destroyed) return;
+      try {
+        doc?.querySelector?.('[data-ag-sg-act="bm-drawer-toggle"][aria-expanded="true"]')?.click?.();
+      } catch {}
       if (typeof initialQuery === 'string') query = initialQuery;
       const el = ensureModal();
       if (!el) return;
       if (!isOpen) returnFocus = doc.activeElement;
       isOpen = true;
       el.hidden = false;
+      el.removeAttribute?.('hidden');
       if (searchEl) searchEl.value = query;
       if (statusEl) statusEl.textContent = '';
       renderBody();
@@ -673,18 +770,49 @@
     function close() {
       isOpen = false;
       abortPendingSearch();
-      if (overlayEl) overlayEl.hidden = true;
-      if (returnFocus?.isConnected && overlayEl?.contains?.(doc.activeElement)) returnFocus.focus?.();
+      clearPendingClearState();
+      removedSessionUndo = null;
+      const shouldRestore = Boolean(
+        returnFocus?.isConnected &&
+        (!overlayEl || !doc?.activeElement || doc.activeElement === doc.body || overlayEl.contains?.(doc.activeElement))
+      );
+      const focusTarget = returnFocus;
       returnFocus = null;
+      if (overlayEl) {
+        overlayEl.hidden = true;
+        overlayEl.setAttribute?.('hidden', '');
+      }
+      if (shouldRestore) {
+        if (typeof coexist?.restoreFocusSafely === 'function') coexist.restoreFocusSafely(doc, focusTarget);
+        else { try { focusTarget.focus?.(); } catch {} }
+      }
     }
 
-    // Optional keyboard shortcut: Ctrl+Shift+B / Cmd+Shift+B (and Escape to close)
+    // Optional keyboard shortcut: Ctrl+Shift+B / Cmd+Shift+B (and Escape / Tab trap)
     const onKeyDown = (ev) => {
       if (destroyed || !ev || ev.isComposing) return;
       const key = String(ev.key || '').toLowerCase();
       if (isOpen && key === 'escape') {
         ev.preventDefault?.();
+        ev.stopPropagation?.();
+        ev.stopImmediatePropagation?.();
         close();
+        return;
+      }
+      if (isOpen && key === 'tab' && modalEl) {
+        if (typeof coexist?.trapDialogTab === 'function') {
+          coexist.trapDialogTab(doc, modalEl, ev);
+        } else {
+          const focusables = Array.from(modalEl.querySelectorAll?.('button, input, textarea, select, [tabindex]') || [])
+            .filter((n) => !n.disabled && !n.hidden && n.getAttribute?.('tabindex') !== '-1');
+          if (focusables.length > 0) {
+            const cur = focusables.indexOf(doc.activeElement);
+            const next = ev.shiftKey ? (cur <= 0 ? focusables.length - 1 : cur - 1) : (cur < 0 || cur >= focusables.length - 1 ? 0 : cur + 1);
+            ev.preventDefault?.();
+            ev.stopPropagation?.();
+            try { focusables[next]?.focus?.(); } catch {}
+          }
+        }
         return;
       }
       if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && key === 'b') {
@@ -694,8 +822,8 @@
       }
     };
     if (options.bindShortcut !== false && win && typeof win.addEventListener === 'function') {
-      win.addEventListener('keydown', onKeyDown);
-      listeners.push(() => win.removeEventListener?.('keydown', onKeyDown));
+      win.addEventListener('keydown', onKeyDown, true);
+      listeners.push(() => win.removeEventListener?.('keydown', onKeyDown, true));
     }
 
     function destroy() {
@@ -703,11 +831,13 @@
       destroyed = true;
       isOpen = false;
       abortPendingSearch();
+      clearPendingClearState();
+      removedSessionUndo = null;
       while (listeners.length) {
         try { listeners.pop()(); } catch {}
       }
       try { overlayEl?.remove?.(); } catch {}
-      overlayEl = searchEl = bodyEl = statsEl = statusEl = tabBmBtn = tabSessBtn = null;
+      overlayEl = modalEl = searchEl = bodyEl = statsEl = statusEl = footBtnsEl = tabBmBtn = tabSessBtn = null;
     }
 
     return {

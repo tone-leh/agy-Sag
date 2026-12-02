@@ -29,6 +29,7 @@
       copyTextSafe,
       syncStatusTarget,
     } = ctx;
+    const mkActionBtn = ctx.mkActionBtn || ((o) => mkChip({ ...o, active: false }));
     pane.setAttribute('data-testid', 'ag-sag-nov-panel');
 
     if (
@@ -88,14 +89,14 @@
             el('strong', '', t('novHeaderTitle')),
             el('span', 'ag-sag-nov-meta', i18n.formatTemplate(t('novConnectedMeta'), { ver: novState.version || '0.5.0', preset: presetLabel }), { 'data-testid': 'ag-sag-nov-meta' }),
           ]),
-          typeof novSynergy?.refresh === 'function' ? mkChip({ label: t('novRefreshBtn'), active: false, attr: 'data-ag-nov-refresh', val: '1', onClick: doRefresh }) : null,
+          typeof novSynergy?.refresh === 'function' ? mkActionBtn({ label: t('novRefreshBtn'), attr: 'data-ag-nov-refresh', val: '1', onClick: doRefresh }) : null,
         ])
       );
       if (syncStatus?.stale) {
         pane.appendChild(
           el('div', 'ag-sag-synergy-item', '', { 'data-testid': 'ag-sag-nov-sync-alert', 'data-status': 'warn' }, [
             el('span', 'ag-sag-synergy-text', t('novSyncStaleHint')),
-            mkChip({ label: t('novRefreshBtn'), active: false, attr: 'data-ag-nov-sync-refresh', val: '1', onClick: doRefresh }),
+            mkActionBtn({ label: t('novRefreshBtn'), attr: 'data-ag-nov-sync-refresh', val: '1', onClick: doRefresh }),
           ])
         );
       }
@@ -136,11 +137,13 @@
               1,
               [
                 el('div', 'ag-sag-nov-card-top', '', null, [el('span', 'ag-sag-nov-card-name', t(`novMod${mk}`, m.nameEn)), el('span', 'ag-sag-nov-led', '', { 'aria-hidden': 'true' })]),
-                el('div', 'ag-sag-nov-card-tags', '', null, [
-                  el('span', 'ag-sag-nov-tag', i18n.formatTemplate(t('novToolsBadge'), { n: m.toolCount })),
-                  el('span', 'ag-sag-nov-tag', net ? t('novPrivacyNetwork') : t('novPrivacyOffline'), net ? { 'data-kind': 'network' } : null),
-                  modSetup === 'needs_setup' ? el('span', 'ag-sag-nov-tag', t('novSetupNeeds'), { 'data-kind': 'network', 'data-testid': `ag-sag-nov-needs-${m.id}` }) : null,
-                ]),
+                el('div', 'ag-sag-badge-note', t(`novModDesc${mk}`, m.descEn)),
+                net || modSetup === 'needs_setup'
+                  ? el('div', 'ag-sag-nov-card-tags', '', null, [
+                      net ? el('span', 'ag-sag-nov-tag', t('novPrivacyNetwork'), { 'data-kind': 'network' }) : null,
+                      modSetup === 'needs_setup' ? el('span', 'ag-sag-nov-tag', t('novSetupNeeds'), { 'data-testid': `ag-sag-nov-needs-${m.id}` }) : null,
+                    ])
+                  : null,
               ]
             )
           );
@@ -193,44 +196,55 @@
       pane.appendChild(el('div', 'ag-sag-synergy-box', '', { 'data-testid': 'ag-sag-synergy-effects' }, [el('div', 'ag-sag-synergy-title', t('novSynergyTitle')), synList]));
 
       if (feed) {
-        const parts = [];
+        const feedRows = [];
         if (feed.guard?.blockedCount > 0 || feed.guard?.forceAskCount > 0 || feed.guard?.snapshotCount > 0 || feed.guard?.permissionMode) {
           const faTag = feed.guard.forceAskCount > 0 ? i18n.formatTemplate(t('novFeedGuardConfirm'), { n: feed.guard.forceAskCount }) : '';
-          parts.push(i18n.formatTemplate(t('novFeedGuard'), { blocked: feed.guard.blockedCount, snaps: feed.guard.snapshotCount }) + faTag);
+          feedRows.push([t('novModGuard', 'Guard'), i18n.formatTemplate(t('novFeedGuard'), { blocked: feed.guard.blockedCount, snaps: feed.guard.snapshotCount }) + faTag]);
         }
-        if (feed.spec?.writeLockActive) parts.push(t('novFeedSpecLock'));
-        else if (feed.spec?.specsCount > 0) parts.push(i18n.formatTemplate(t('novFeedSpecCount'), { n: feed.spec.specsCount }));
-        if (feed.verify?.lastStatus === 'blocked') parts.push(t('novFeedVerifyBlocked'));
-        else if (feed.verify?.lastStatus === 'fail') parts.push(t('novFeedVerifyFail'));
-        if (typeof feed.verify?.enabledCommandsCount === 'number' && feed.verify.enabledCommandsCount > 0) parts.push(i18n.formatTemplate(t('novFeedVerifyCmds'), { n: feed.verify.enabledCommandsCount }));
-        if (feed.healthSweep && typeof feed.healthSweep.score === 'number') parts.push(i18n.formatTemplate(t('novFeedHealth'), { n: feed.healthSweep.score }));
-        if (feed.mem?.driftedCount > 0) parts.push(i18n.formatTemplate(t('novFeedMemDrift'), { n: feed.mem.driftedCount }));
-        else if ((feed.mem?.totalMemories ?? feed.mem?.totalCount) > 0) parts.push(i18n.formatTemplate(t('novFeedMemTotal'), { n: feed.mem.totalMemories ?? feed.mem.totalCount }));
-        if (feed.radar?.awaitingCount > 0) parts.push(i18n.formatTemplate(t('novFeedAwaiting'), { n: feed.radar.awaitingCount }));
-        if (typeof feed.radar?.observedSessionCount === 'number' && feed.radar.observedSessionCount > 0) parts.push(i18n.formatTemplate(t('novFeedObserved'), { n: feed.radar.observedSessionCount }));
-        if (feed.turbo?.autoRtk) parts.push(t('novFeedAutoRtk'));
+        if (feed.spec?.writeLockActive) feedRows.push([t('novModSpec', 'Spec Flow'), t('novFeedSpecLock')]);
+        else if (feed.spec?.specsCount > 0) feedRows.push([t('novModSpec', 'Spec Flow'), i18n.formatTemplate(t('novFeedSpecCount'), { n: feed.spec.specsCount })]);
+        if (feed.verify?.lastStatus === 'blocked') feedRows.push([t('novModVerify', 'Verify'), t('novFeedVerifyBlocked')]);
+        else if (feed.verify?.lastStatus === 'fail') feedRows.push([t('novModVerify', 'Verify'), t('novFeedVerifyFail')]);
+        else if (typeof feed.verify?.enabledCommandsCount === 'number' && feed.verify.enabledCommandsCount > 0) {
+          feedRows.push([t('novModVerify', 'Verify'), i18n.formatTemplate(t('novFeedVerifyCmds'), { n: feed.verify.enabledCommandsCount })]);
+        }
+        if (feed.mem?.driftedCount > 0) feedRows.push([t('novModMem', 'Memory'), i18n.formatTemplate(t('novFeedMemDrift'), { n: feed.mem.driftedCount })]);
+        else if ((feed.mem?.totalMemories ?? feed.mem?.totalCount) > 0) feedRows.push([t('novModMem', 'Memory'), i18n.formatTemplate(t('novFeedMemTotal'), { n: feed.mem.totalMemories ?? feed.mem.totalCount })]);
         if (feed.remote?.enabled || novState.config?.modules?.remote) {
           const bindMap = { public: 'novRemoteBindPublic', lan: 'novRemoteBindLan', local: 'novRemoteBindLocal', loopback: 'novRemoteBindLocal' };
           const chNum = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.floor(v)) : Array.isArray(v) ? v.length : 0);
-          parts.push(i18n.formatTemplate(t('novRemoteSummary'), {
-            state: t(feed.remote?.running ? 'novRemoteRunning' : 'novRemoteStopped'),
-            bind: t(bindMap[feed.remote?.bindMode] || 'novRemoteBindLocal'),
-            en: chNum(feed.remote?.enabledChannels),
-            cfg: chNum(feed.remote?.configuredChannels),
-          }));
+          feedRows.push([
+            t('novModRemote', 'Remote'),
+            i18n.formatTemplate(t('novRemoteSummary'), {
+              state: t(feed.remote?.running ? 'novRemoteRunning' : 'novRemoteStopped'),
+              bind: t(bindMap[feed.remote?.bindMode] || 'novRemoteBindLocal'),
+              en: chNum(feed.remote?.enabledChannels),
+              cfg: chNum(feed.remote?.configuredChannels),
+            }),
+          ]);
         }
-        if (parts.length > 0) pane.appendChild(el('div', 'ag-sag-badge-note', `${t('novLivePrefix')}${parts.join(' · ')}`, { 'data-testid': 'ag-sag-nov-live-feed' }));
+        if (feedRows.length > 0) {
+          pane.appendChild(
+            el(
+              'div',
+              'ag-sag-flow-list',
+              '',
+              { 'data-testid': 'ag-sag-nov-live-feed' },
+              feedRows.map(([kLbl, vText]) => el('div', 'ag-sag-flow-card', '', null, [el('strong', '', kLbl), el('span', '', vText)]))
+            )
+          );
+        }
       }
     } else if (novState?.installed && !novState.bridgeConnected) {
       pane.appendChild(
         el('div', 'ag-sag-nov-promo', '', { 'data-testid': 'ag-sag-nov-waiting' }, [
           el('div', 'ag-sag-nov-promo-title', t('novHeaderTitle')),
           el('div', 'ag-sag-nov-promo-desc', t('novBridgeWaiting')),
-          typeof novSynergy?.refresh === 'function' ? mkChip({ label: t('novRefreshBtn'), active: false, attr: 'data-ag-nov-refresh', val: '1', onClick: () => void novSynergy.refresh() }) : null,
+          typeof novSynergy?.refresh === 'function' ? mkActionBtn({ label: t('novRefreshBtn'), attr: 'data-ag-nov-refresh', val: '1', onClick: () => void novSynergy.refresh() }) : null,
         ])
       );
     } else {
-      const copy = mkChip({
+      const copy = mkActionBtn({
         label: t('novPromoCopyBtn'),
         attr: 'data-ag-nov-copy-install',
         val: '1',

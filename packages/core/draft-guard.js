@@ -76,15 +76,17 @@
 
   function saveDraft(storage, cascadeId, text, nowTs = Date.now(), meta = null) {
     if (!storage || !cascadeId) return null;
-    const normalized = String(text || '').replace(/\u200B/g, '').trim();
-    if (!isSaveableDraft(normalized)) return null;
-    const clipped = normalized.length > MAX_DRAFT_CHARS ? normalized.slice(0, MAX_DRAFT_CHARS) : normalized;
+    const rawClean = String(text || '').replace(/\u200B/g, '');
+    if (!isSaveableDraft(rawClean)) return null;
+    const truncated = rawClean.length > MAX_DRAFT_CHARS;
+    const clipped = truncated ? rawClean.slice(0, MAX_DRAFT_CHARS) : rawClean;
     const rawAtt = Number(meta?.attachmentCount);
     const attachmentCount = Number.isFinite(rawAtt) && rawAtt > 0 ? Math.min(99, Math.floor(rawAtt)) : 0;
     const payload = {
       cascadeId,
       text: clipped,
       charCount: clipped.length,
+      ...(truncated ? { truncated: true, origChars: rawClean.length } : {}),
       ...(attachmentCount > 0 ? { attachmentCount } : {}),
       savedAt: new Date(nowTs).toISOString(),
       savedAtMs: nowTs,
@@ -223,12 +225,23 @@
     let boundEditorOff = null;
     let isComposing = false;
     let pendingSend = null;
+    let discardedUndo = null;
+    let undoTimer = null;
+    let errorBannerText = '';
     let barEl = null;
     let msgEl = null;
     let restoreBtn = null;
     let discardBtn = null;
     const styleState = { releaseStyle: null, createdStyleEl: null };
     const listeners = [];
+
+    const clearUndo = () => {
+      if (undoTimer) {
+        clearTimeout(undoTimer);
+        undoTimer = null;
+      }
+      discardedUndo = null;
+    };
 
     const getLang = () => (typeof options.getLang === 'function' ? (i18n?.normalizeLang ? i18n.normalizeLang(options.getLang()) : String(options.getLang() || 'en')) : (i18n?.detectLang ? i18n.detectLang(doc, win) : 'en'));
     const S = () => i18n?.getStrings?.(getLang()) || {};
@@ -365,8 +378,28 @@
 
       const { el, btn } = coexist;
       msgEl = el(doc, 'span', 'ag-sg-msg');
-      restoreBtn = btn(doc, 'ag-sg-btn ag-sg-btn-primary', '', { 'data-ag-sg-act': 'draft-restore' }, restoreCurrentDraft, 1);
-      discardBtn = btn(doc, 'ag-sg-btn', '', { 'data-ag-sg-act': 'draft-discard' }, discardCurrentDraft, 1);
+      restoreBtn = btn(doc, 'ag-sg-btn ag-sg-btn-primary', '', { 'data-ag-sg-act': 'draft-restore' }, () => {
+        const mode = barEl?.getAttribute?.('data-mode') || 'draft';
+        if (mode === 'undo') {
+          undoDiscardDraft();
+          return;
+        }
+        if (mode === 'history') {
+          exitHistoryBrowse();
+          return;
+        }
+        restoreCurrentDraft();
+      }, 1);
+      discardBtn = btn(doc, 'ag-sg-btn', '', { 'data-ag-sg-act': 'draft-discard' }, () => {
+        const mode = barEl?.getAttribute?.('data-mode') || 'draft';
+        if (mode === 'undo' || mode === 'history') {
+          clearUndo();
+          errorBannerText = '';
+          hideBar();
+          return;
+        }
+        discardCurrentDraft();
+      }, 1);
       const bar = el(doc, 'div', 'ag-sg-draft-bar', '', { role: 'status', 'data-testid': 'ag-sg-draft-bar', hidden: true }, [
         el(doc, 'div', 'ag-sg-left', '', null, [
           el(doc, 'span', 'ag-sg-draft-dot', '', { 'aria-hidden': 'true' }),
@@ -507,7 +540,9 @@
         if (capturedCid && activeCid && activeCid !== capturedCid) {
           // Tab switched during debounce: persist captured draft to original cid without clobbering the new tab
           if (isSaveableDraft(capturedText)) {
-            saveDraft(storage, capturedCid, capturedText, nowFn());
+            saveDraft(storage, capturedCid, capturedText, nowFn(), {
+              attachmentCount: countComposerAttachments(scope),
+            });
           }
           lastLiveDraftByCid.delete(capturedCid);
           return;
@@ -584,8 +619,9 @@
             if (curCursor === -1) preBrowseDraftByCid.set(cid, preDraft);
             historyCursorByCid.set(cid, nextIdx);
             historyAppliedByCid.set(cid, { editor: res.editor || ed, text: list[nextIdx] });
+            renderBar();
           }
-          return { ok: res.ok, index: nextIdx, text: list[nextIdx] };
+          return { ok: res.ok, index: nextIdx, total: list.length, text: list[nextIdx] };
         } finally {
           suppressHistoryReset = false;
         }
@@ -600,8 +636,9 @@
             historyCursorByCid.delete(cid);
             preBrowseDraftByCid.delete(cid);
             historyAppliedByCid.delete(cid);
+            renderBar();
           }
-          return { ok: res.ok, index: -1, text: restoreText };
+          return { ok: res.ok, index: -1, total: list.length, text: restoreText };
         } finally {
           suppressHistoryReset = false;
         }
@@ -613,8 +650,29 @@
         if (res.ok) {
           historyCursorByCid.set(cid, nextCursor);
           historyAppliedByCid.set(cid, { editor: res.editor || ed, text: list[nextCursor] });
+          renderBar();
         }
-        return { ok: res.ok, index: nextCursor, text: list[nextCursor] };
+        return { ok: res.ok, index: nextCursor, total: list.length, text: list[nextCursor] };
+      } finally {
+        suppressHistoryReset = false;
+      }
+    }
+
+    function exitHistoryBrowse() {
+      const scope = getScope();
+      const cid = resolveHistoryCid(null, scope);
+      if (!cid || getHistoryCursor(cid) < 0) return false;
+      const restoreText = preBrowseDraftByCid.get(cid) || '';
+      suppressHistoryReset = true;
+      try {
+        const res = writeIntoComposer(restoreText, { allowOverwrite: true });
+        if (res.ok) {
+          historyCursorByCid.delete(cid);
+          preBrowseDraftByCid.delete(cid);
+          historyAppliedByCid.delete(cid);
+          renderBar();
+        }
+        return Boolean(res.ok);
       } finally {
         suppressHistoryReset = false;
       }
@@ -680,6 +738,15 @@
       const onKeyDown = (ev) => {
         if (destroyed || !enabled || !ev) return;
         if (ev.isComposing || isComposing) return;
+        if (ev.key === 'Escape' && !ev.defaultPrevented) {
+          const scope = getScope();
+          const cid = resolveHistoryCid(null, scope);
+          if (cid && getHistoryCursor(cid) >= 0 && exitHistoryBrowse()) {
+            ev.preventDefault?.();
+            ev.stopPropagation?.();
+            return;
+          }
+        }
         if (ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && (ev.key === 'ArrowUp' || ev.key === 'ArrowDown')) {
           const res = cycleSentHistory(ev.key === 'ArrowUp' ? -1 : 1);
           if (res.ok) {
@@ -718,13 +785,63 @@
       currentCid = cid;
       if (prevCid && cid && cid !== prevCid) {
         enterHydrationGrace(prevCid);
+        clearUndo();
+        errorBannerText = '';
       }
       if (!cid || isInHydrationGrace()) {
         hideBar();
         return;
       }
+      const strings = S();
+      const histCursor = getHistoryCursor(cid);
+      if (histCursor >= 0) {
+        const list = loadSentHistory(storage, cid, nowFn());
+        if (list.length > 0) {
+          const bar = ensureBar();
+          if (bar) {
+            bar.setAttribute?.('data-mode', 'history');
+            const zh = /^zh/i.test(getLang());
+            msgEl.textContent = i18n?.formatTemplate && strings.draftHistoryStatus
+              ? i18n.formatTemplate(strings.draftHistoryStatus, { n: histCursor + 1, total: list.length })
+              : zh
+                ? `发送历史 ${histCursor + 1}/${list.length} · 敏感信息已脱敏 · Esc 返回原草稿`
+                : `History ${histCursor + 1}/${list.length} · secrets redacted · Esc to return`;
+            restoreBtn.textContent = strings.draftHistoryExitBtn || (zh ? '返回原草稿' : 'Return');
+            discardBtn.textContent = strings.btnDismiss || (zh ? '关闭' : 'Close');
+            bar.hidden = false;
+            return;
+          }
+        }
+      }
       const liveText = ctxSrc.readComposerDraft(doc, scope);
-      if (liveText.length > 0 || dismissedCids.has(cid)) {
+      if (liveText.length > 0) {
+        hideBar();
+        return;
+      }
+      if (errorBannerText) {
+        const bar = ensureBar();
+        if (bar) {
+          bar.setAttribute?.('data-mode', 'draft');
+          msgEl.textContent = errorBannerText;
+          restoreBtn.textContent = strings.draftRestoreBtn;
+          discardBtn.textContent = strings.draftDiscardBtn;
+          bar.hidden = false;
+          return;
+        }
+      }
+      if (discardedUndo && discardedUndo.cid === cid) {
+        const bar = ensureBar();
+        if (bar) {
+          const zh = /^zh/i.test(getLang());
+          bar.setAttribute?.('data-mode', 'undo');
+          msgEl.textContent = strings.draftDiscardedUndoMsg || (zh ? '已删除本地保存的草稿' : 'Saved draft removed');
+          restoreBtn.textContent = strings.draftUndoBtn || (zh ? '撤销删除' : 'Undo');
+          discardBtn.textContent = strings.btnDismiss || (zh ? '关闭' : 'Close');
+          bar.hidden = false;
+          return;
+        }
+      }
+      if (dismissedCids.has(cid)) {
         hideBar();
         return;
       }
@@ -735,22 +852,43 @@
       }
       const bar = ensureBar();
       if (!bar) return;
-      const strings = S();
+      bar.setAttribute?.('data-mode', 'draft');
       const safeRaw = (exporter ? exporter.redactSecrets(saved.text) : saved.text).replace(/\s+/g, ' ').trim();
       const preview = safeRaw.length > 48 ? `${safeRaw.slice(0, 48)}…` : safeRaw;
       const baseMsg = i18n?.formatTemplate
         ? i18n.formatTemplate(strings.draftFoundMsg, { chars: saved.charCount, preview })
         : `Draft (${saved.charCount}): ${preview}`;
+      const zh = /^zh/i.test(getLang());
+      const truncHint = saved.truncated
+        ? (strings.draftTruncatedHint || (zh ? '（超长已截断至 16000 字）' : ' (clipped to 16k chars)'))
+        : '';
       const attHint =
         saved.attachmentCount > 0
-          ? /^zh/i.test(getLang())
+          ? zh
             ? `（另含 ${saved.attachmentCount} 个附件需重新粘贴）`
             : ` (+${saved.attachmentCount} attachment(s) — re-attach manually)`
           : '';
-      msgEl.textContent = baseMsg + attHint;
+      msgEl.textContent = baseMsg + truncHint + attHint;
       restoreBtn.textContent = strings.draftRestoreBtn;
       discardBtn.textContent = strings.draftDiscardBtn;
       bar.hidden = false;
+    }
+
+    function undoDiscardDraft() {
+      if (!discardedUndo?.draft || !discardedUndo.cid) return false;
+      const { cid, draft } = discardedUndo;
+      const res = saveDraft(storage, cid, draft.text, nowFn(), { attachmentCount: draft.attachmentCount });
+      if (!res) {
+        errorBannerText = S().draftDeleteErr || (/^zh/i.test(getLang()) ? '恢复失败：本地存储不可用' : 'Restore failed: storage unavailable');
+        clearUndo();
+        renderBar();
+        return false;
+      }
+      clearUndo();
+      errorBannerText = '';
+      dismissedCids.delete(cid);
+      renderBar();
+      return true;
     }
 
     function restoreCurrentDraft() {
@@ -786,10 +924,28 @@
         hideBar();
         return;
       }
-      clearDraft(storage, cid);
+      const existing = loadDraft(storage, cid, nowFn());
+      if (!clearDraft(storage, cid)) {
+        errorBannerText = S().draftDeleteErr || (/^zh/i.test(getLang()) ? '删除失败：本地存储不可用' : 'Delete failed: storage unavailable');
+        renderBar();
+        return;
+      }
+      errorBannerText = '';
       lastLiveDraftByCid.delete(cid);
       dismissedCids.add(cid);
-      hideBar();
+      if (existing) {
+        clearUndo();
+        discardedUndo = { cid, draft: existing };
+        undoTimer = setTimeout(() => {
+          undoTimer = null;
+          discardedUndo = null;
+          if (!destroyed) renderBar();
+        }, 5000);
+        undoTimer?.unref?.();
+        renderBar();
+      } else {
+        hideBar();
+      }
       if (typeof options.onDraftDiscarded === 'function') {
         try { options.onDraftDiscarded({ cascadeId: cid }); } catch {}
       }
@@ -884,13 +1040,21 @@
 
     function setEnabled(v) {
       if (destroyed) return;
-      enabled = Boolean(v);
+      const next = Boolean(v);
+      if (!next && enabled) {
+        flushNow();
+      }
+      enabled = next;
       if (!enabled) {
         pendingSend = null;
+        clearUndo();
+        errorBannerText = '';
         if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
         clearHydrationTimer();
         cidSwitchedAtMs = 0;
-        hideBar();
+        safeRemove(barEl);
+        coexist?.releaseCoreStyle?.(styleState);
+        barEl = msgEl = restoreBtn = discardBtn = null;
       } else {
         sync();
       }
@@ -898,7 +1062,10 @@
 
     function destroy() {
       if (destroyed) return;
+      if (enabled) flushNow();
       destroyed = true;
+      clearUndo();
+      errorBannerText = '';
       if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
       clearHydrationTimer();
       cidSwitchedAtMs = 0;
@@ -933,7 +1100,8 @@
         enabled,
         destroyed,
         cascadeId: currentCid,
-        barVisible: Boolean(barEl && !barEl.hidden),
+        barVisible: Boolean(barEl && !barEl.hidden && barEl.getAttribute?.('data-mode') !== 'history' && barEl.getAttribute?.('data-mode') !== 'undo'),
+        undoAvailable: Boolean(discardedUndo),
         savedDraftCount: listSavedDrafts(storage, nowFn()).length,
         sentHistoryCount: loadSentHistory(storage, currentCid, nowFn()).length,
         historyCursor: getHistoryCursor(currentCid),

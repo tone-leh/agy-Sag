@@ -3,9 +3,9 @@
  * CDP inject/remove expression builders, and package version resolution.
  */
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import { readSafeJsonFile, readSafeTextFileNoFollow } from '../shared/bounded-io.mjs';
 import { resolveRepoRoot } from '../shared/paths.mjs';
 import { buildDeflateDecoderSource, buildLzDecoderSource, deepEqualAcrossRealms, sqEsc } from './lz-ascii.mjs';
 import {
@@ -22,15 +22,17 @@ const CORE_DIR = path.join(REPO_ROOT, 'packages', 'core');
 let cachedPackageVersion = '';
 function readPackageVersion(repoRoot = REPO_ROOT) {
   if (repoRoot === REPO_ROOT && cachedPackageVersion) return cachedPackageVersion;
-  try {
-    const raw = fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8');
-    const parsed = JSON.parse(raw);
-    const ver = typeof parsed?.version === 'string' ? parsed.version.trim() : '';
-    if (ver) {
-      if (repoRoot === REPO_ROOT) cachedPackageVersion = ver;
-      return ver;
-    }
-  } catch {}
+  const res = readSafeJsonFile(path.join(repoRoot, 'package.json'), {
+    maxBytes: 128 * 1024,
+    baseDir: repoRoot,
+    homeDir: repoRoot,
+    rejectForbiddenKeys: false,
+  });
+  const ver = res.ok && res.exists && typeof res.data?.version === 'string' ? res.data.version.trim() : '';
+  if (ver) {
+    if (repoRoot === REPO_ROOT) cachedPackageVersion = ver;
+    return ver;
+  }
   return '0.0.0';
 }
 
@@ -177,10 +179,19 @@ export const REMOVE_EXPRESSION = `(() => {
 })()`;
 
 export function readCoreSources(coreDir = CORE_DIR) {
-  return CORE_FILES.map((file) => ({
-    file,
-    code: fs.readFileSync(path.join(coreDir, file), 'utf8'),
-  }));
+  const baseHome = path.dirname(path.resolve(coreDir));
+  return CORE_FILES.map((file) => {
+    const filePath = path.join(coreDir, file);
+    const res = readSafeTextFileNoFollow(filePath, {
+      maxBytes: 1024 * 1024,
+      baseDir: coreDir,
+      homeDir: baseHome,
+    });
+    if (!res.ok || !res.exists || typeof res.text !== 'string') {
+      throw new Error(res.error || `Failed to read core module: ${file}`);
+    }
+    return { file, code: res.text };
+  });
 }
 
 export const EXT_PACK_LOCALES = Object.freeze([
@@ -213,17 +224,32 @@ export function resolveInjectExtLocale(rawLocale, navigatorLang = '') {
   return null;
 }
 
-export function readExtendedPackFile(locale, repoRoot = REPO_ROOT) {
+export function readExtendedPackFile(locale, repoRoot = REPO_ROOT, opts = {}) {
   if (!EXT_PACK_LOCALES.includes(locale)) return null;
-  const filePath = path.join(repoRoot, 'packages', 'core', 'locales', 'ext', `${locale}.json`);
-  try {
-    if (!fs.existsSync(filePath)) return null;
-    const raw = fs.readFileSync(filePath, 'utf8');
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : null;
-  } catch {
+  const extDir = opts?.extDir
+    ? path.resolve(opts.extDir)
+    : path.join(repoRoot, 'packages', 'core', 'locales', 'ext');
+  const homeBase = opts?.extDir ? path.dirname(extDir) : repoRoot;
+  const filePath = path.join(extDir, `${locale}.json`);
+  const res = readSafeJsonFile(filePath, {
+    maxBytes: 1024 * 1024,
+    baseDir: extDir,
+    homeDir: homeBase,
+    rejectForbiddenKeys: false,
+  });
+  if (!res.ok || !res.exists) {
+    if (opts?.strict) {
+      throw new Error(`Extended pack validation failed for ${locale}: ${res.error || res.status || 'missing'}`);
+    }
     return null;
   }
+  if (!res.data || typeof res.data !== 'object' || Array.isArray(res.data)) {
+    if (opts?.strict) {
+      throw new Error(`Extended pack ${locale} must be a JSON object`);
+    }
+    return null;
+  }
+  return res.data;
 }
 
 function combineCoreParts(parts, useCompact) {
@@ -275,7 +301,15 @@ export function buildInjectExpression(config = null, opts = {}) {
         opts.extLocale ?? (config && typeof config === 'object' ? config.hostI18nLocale : null),
         opts.navigatorLang || ''
       );
-  const extPack = resolvedExtLoc ? readExtendedPackFile(resolvedExtLoc, targetRepoRoot) : null;
+  const extPack = resolvedExtLoc
+    ? readExtendedPackFile(resolvedExtLoc, targetRepoRoot, {
+        strict: Boolean(opts.strictExtPack),
+        extDir: opts.extDir || null,
+      })
+    : null;
+  if (opts.strictExtPack && resolvedExtLoc && !extPack) {
+    throw new Error(`Strict extended pack check failed: ${resolvedExtLoc} was not loaded`);
+  }
   let extPrelude = '';
   if (extPack) {
     const compactPatterns = Array.isArray(extPack.patterns)

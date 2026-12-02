@@ -116,7 +116,7 @@ test('Phase 6 frontend synergy: HUD shows Spec Lock / Mem drift and PromptQueue 
     strings: en,
   });
   assert.equal(segLocked[0].id, 'nov');
-  assert.equal(segLocked[0].text, 'NOV 🔒');
+  assert.equal(segLocked[0].text, 'Spec lock');
   assert.equal(segLocked[0].tone, 'warn');
   assert.ok(segLocked[0].title.includes('Spec Lock'));
   assert.ok(segLocked[0].title.includes('Guard blocked 1'));
@@ -126,7 +126,7 @@ test('Phase 6 frontend synergy: HUD shows Spec Lock / Mem drift and PromptQueue 
     nov: { connected: true, enabledCount: 4, total: 13, specWriteLocked: false, memDrifted: 3 },
     strings: en,
   });
-  assert.equal(segDrifted[0].text, 'NOV · Δ3');
+  assert.equal(segDrifted[0].text, '3 memories to review');
   assert.equal(segDrifted[0].tone, 'warn');
 
   // Spec write-lock pauses PromptQueue dispatch cleanly
@@ -413,7 +413,7 @@ test('Phase 6 audit regressions: secret redaction, live nov:feed push, non-finit
         sp.sync({ synergyConnected: true });
         const dbg = sp.getDebugState();
         assert.equal(dbg.segments[0], 'nov');
-        assert.equal(dbg.novText, 'NOV 🔒');
+        assert.equal(dbg.novText, 'Spec locked');
       } finally {
         sp.destroy();
       }

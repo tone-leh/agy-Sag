@@ -114,6 +114,12 @@
     let enhancedCount = 0;
 
     let railEl = null;
+    let paddedConvEl = null;
+    let paddedConvMode = '';
+    let convResizeObserver = null;
+    let observedTargets = [];
+    let dormantObserving = false;
+    let inConvResize = false;
     let outlineEl = null;
     let outlineOpen = false;
     let outlineQuery = '';
@@ -133,6 +139,7 @@
     let keydownOff = null;
     let paneTrackOff = null;
     let omniOff = null;
+    let resizeOff = null;
     let domObserver = null;
     let domBusUnsub = null;
     let observerTimer = null;
@@ -148,6 +155,7 @@
     const originalDetailsOpen = new WeakMap(); // detailsEl -> original boolean open state
     const modifiedDetails = new Set(); // track modified host <details> for lossless restore
     let lastRailSig = '';
+    let lastRailConv = null;
 
     const markOwned = (n) => (coexist?.markOwnedNoTranslate ? coexist.markOwnedNoTranslate(n) : (n?.setAttribute?.('data-ag-sag-owned', '1'), n));
     const safeInsert = (p, n, r) => (coexist?.safeInsertBefore ? coexist.safeInsertBefore(p, n, r) : Boolean(p && n && (p.insertBefore(n, r?.parentNode === p ? r : null), 1)));
@@ -215,20 +223,55 @@
 
     const ensureStyle = () => coexist?.ensureCoreStyle?.(doc, styles, styleState);
 
+    function isConvHidden(conv, knownRect = undefined) {
+      if (!conv || conv.isConnected === false) return true;
+      const csFn = win?.getComputedStyle || doc?.defaultView?.getComputedStyle;
+      for (let cur = conv, d = 0; cur && d < 6; cur = cur.parentElement, d += 1) {
+        if (cur.hidden || cur.getAttribute?.('aria-hidden') === 'true') return true;
+        if (cur.style?.display === 'none' || cur.style?.visibility === 'hidden') return true;
+        try {
+          const cs = typeof csFn === 'function' ? csFn(cur) : null;
+          if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return true;
+        } catch {}
+      }
+      const r = knownRect === undefined ? (typeof conv.getBoundingClientRect === 'function' ? conv.getBoundingClientRect() : null) : knownRect;
+      return Boolean(r && (Number(r.width) <= 0 || Number(r.height) <= 0));
+    }
+
+    function getAllMainConvs() {
+      if (!doc || typeof doc.querySelectorAll !== 'function') return [];
+      return Array.from(doc.querySelectorAll('[data-testid="conversation-view"]') || []).filter(
+        (c) => c && c.isConnected !== false && !ctxSrc?.isSidebarOrAuxiliaryNode?.(c)
+      );
+    }
+
     function getConversationContainer() {
       if (!doc) return null;
       const scope = getScope();
-      if (scope && scope !== doc) {
-        if (scope.getAttribute?.('data-testid') === 'conversation-view') return scope;
-        const scopedConv = scope.querySelector?.('[data-testid="conversation-view"]') || null;
-        if (scopedConv) return scopedConv;
+      let primary =
+        scope && scope !== doc
+          ? scope.getAttribute?.('data-testid') === 'conversation-view'
+            ? scope
+            : scope.querySelector?.('[data-testid="conversation-view"]') || null
+          : null;
+      if (!primary) {
+        primary =
+          (ctxSrc?.resolveActiveConversationView ? ctxSrc.resolveActiveConversationView(doc, scope) : null) ||
+          scope?.querySelector?.('[data-testid="conversation-view"]') ||
+          doc.querySelector?.('[data-testid="conversation-view"]') ||
+          null;
       }
-      return (
-        (ctxSrc?.resolveActiveConversationView ? ctxSrc.resolveActiveConversationView(doc, scope) : null) ||
-        scope?.querySelector?.('[data-testid="conversation-view"]') ||
-        doc.querySelector?.('[data-testid="conversation-view"]') ||
-        null
-      );
+      if (primary && !isConvHidden(primary)) return primary;
+
+      const allConvs = getAllMainConvs();
+      for (let i = 0; i < allConvs.length; i += 1) {
+        const c = allConvs[i];
+        if (c === primary || isConvHidden(c)) continue;
+        const nextPane = ctxSrc?.findPaneRootForNode?.(c, doc) || c;
+        if (nextPane && nextPane !== activePaneEl) activePaneEl = nextPane;
+        return c;
+      }
+      return primary;
     }
 
     function getUserTurnElements() {
@@ -349,12 +392,18 @@
 
     function copyCodeText(text, btn) {
       const str = String(text || '');
-      const origLabel = btn && typeof btn.textContent === 'string' && btn.textContent ? btn.textContent : t('rnavCopyBtn', 'Copy');
       const show = (ok) => {
         if (!btn || destroyed || btn.isConnected === false) return;
+        btn._agCopying = true;
         btn.textContent = ok ? t('rnavCopiedBtn', 'Copied ✓') : t('rnavCopyFailedBtn', 'Copy failed');
         const tm = setTimeout(() => {
-          if (!destroyed && btn.isConnected !== false) btn.textContent = origLabel;
+          btn._agCopying = false;
+          if (!destroyed && btn.isConnected !== false) {
+            const label = t('rnavCopyBtn', 'Copy');
+            btn.textContent = label;
+            btn.title = label;
+            btn.setAttribute?.('aria-label', label);
+          }
         }, 1200);
         tm?.unref?.();
       };
@@ -386,7 +435,25 @@
         if (toggleBtn) {
           const lbl = isFolded ? t('rnavExpandBtn', 'Expand') : t('rnavCollapseBtn', 'Collapse');
           if (toggleBtn.textContent !== lbl) toggleBtn.textContent = lbl;
+          toggleBtn.title = lbl;
+          toggleBtn.setAttribute?.('aria-label', lbl);
           toggleBtn.setAttribute?.('aria-expanded', String(!isFolded));
+        }
+
+        const wrapBtn = bar.querySelector?.('[data-ag-sag-code-wrap-btn]');
+        if (wrapBtn) {
+          const wrapLbl = t('rnavWrapBtn', 'Wrap');
+          if (wrapBtn.textContent !== wrapLbl) wrapBtn.textContent = wrapLbl;
+          wrapBtn.title = wrapLbl;
+          wrapBtn.setAttribute?.('aria-label', wrapLbl);
+        }
+
+        const copyBtn = bar.querySelector?.('[data-ag-sag-code-copy]');
+        if (copyBtn && !copyBtn._agCopying) {
+          const copyLbl = t('rnavCopyBtn', 'Copy');
+          if (copyBtn.textContent !== copyLbl) copyBtn.textContent = copyLbl;
+          copyBtn.title = copyLbl;
+          copyBtn.setAttribute?.('aria-label', copyLbl);
         }
       }
     }
@@ -500,6 +567,7 @@
         for (let idx = 0; idx < pres.length; idx += 1) {
           const pre = pres[idx];
           if (!pre || seenPres.has(pre) || isOwnedNode(pre)) continue;
+          if (!isConv && pre.closest?.('[role="textbox"], [data-lexical-editor="true"]')) continue;
           seenPres.add(pre);
           const isStreamingTail = streaming && isConv && idx === lastIdx;
           // Streaming guard: never interrupt the active tail code block while assistant is still generating
@@ -695,6 +763,7 @@
       };
       if (stage.style) stage.style.cursor = 'grab';
       let dragging = false;
+      let capturedPointerId = null;
       let startX = 0;
       let startY = 0;
       let originX = 0;
@@ -702,6 +771,10 @@
       stage.addEventListener?.('pointerdown', (ev) => {
         if (!ev || ev.button > 0) return;
         dragging = true;
+        capturedPointerId = ev.pointerId ?? null;
+        if (capturedPointerId !== null) {
+          try { stage.setPointerCapture?.(capturedPointerId); } catch {}
+        }
         startX = Number(ev.clientX) || 0;
         startY = Number(ev.clientY) || 0;
         originX = mermaidPanX;
@@ -712,9 +785,14 @@
         if (!dragging) return;
         applyScale(mermaidZoomScale, originX + ((Number(ev?.clientX) || 0) - startX), originY + ((Number(ev?.clientY) || 0) - startY));
       });
-      const endDrag = () => {
+      const endDrag = (ev) => {
         if (!dragging) return;
         dragging = false;
+        const pid = ev?.pointerId ?? capturedPointerId;
+        if (pid !== null && pid !== undefined) {
+          try { stage.releasePointerCapture?.(pid); } catch {}
+        }
+        capturedPointerId = null;
         if (stage.style) stage.style.cursor = 'grab';
       };
       stage.addEventListener?.('pointerup', endDrag);
@@ -724,22 +802,42 @@
         applyScale(1, 0, 0);
       });
       mermaidApplyScale = applyScale;
-      const mBtn = (txt, act, fn) => mkBtn('ag-sag-code-btn', txt, { 'data-ag-sag-mermaid-act': act }, fn, true);
+      const mBtn = (txt, act, fn, extraAttrs = null) =>
+        mkBtn('ag-sag-code-btn', txt, { 'data-ag-sag-mermaid-act': act, ...(extraAttrs || {}) }, fn, true);
 
-      const zoomOutBtn = mBtn('-', 'zoom-out', () => applyScale(mermaidZoomScale - 0.25));
-      const zoomInBtn = mBtn('+', 'zoom-in', () => applyScale(mermaidZoomScale + 0.25));
-      const zoomResetBtn = mBtn('100%', 'zoom-reset', () => applyScale(1, 0, 0));
+      const zoomOutBtn = mBtn('−', 'zoom-out', () => applyScale(mermaidZoomScale - 0.25), {
+        title: t('rnavMermaidZoomOut', 'Zoom out (-)'),
+        'aria-label': t('rnavMermaidZoomOut', 'Zoom out (-)'),
+      });
+      const zoomInBtn = mBtn('+', 'zoom-in', () => applyScale(mermaidZoomScale + 0.25), {
+        title: t('rnavMermaidZoomIn', 'Zoom in (+)'),
+        'aria-label': t('rnavMermaidZoomIn', 'Zoom in (+)'),
+      });
+      const zoomResetBtn = mBtn(t('rnavMermaidReset', 'Reset 100%'), 'zoom-reset', () => applyScale(1, 0, 0), {
+        title: t('rnavMermaidResetTip', 'Reset view to 100% (0)'),
+        'aria-label': t('rnavMermaidResetTip', 'Reset view to 100% (0)'),
+      });
       ctrls.appendChild(zoomOutBtn);
       ctrls.appendChild(scaleLbl);
       ctrls.appendChild(zoomInBtn);
       ctrls.appendChild(zoomResetBtn);
       ctrls.appendChild(mBtn(t('rnavMermaidExportSvg', 'Download SVG'), 'export-svg', () => {
+        const showExportErr = () => {
+          scaleLbl.textContent = t('rnavMermaidExportErr', 'Export failed');
+          const rt = setTimeout(() => {
+            if (mermaidModalEl) scaleLbl.textContent = `${Math.round(mermaidZoomScale * 100)}%`;
+          }, 2000);
+          rt?.unref?.();
+        };
         try {
           const Serializer = win?.XMLSerializer || globalThis.XMLSerializer;
           const rawSvg = Serializer ? new Serializer().serializeToString(svgEl) : String(svgEl.outerHTML || '');
           const BlobCtor = win?.Blob || globalThis.Blob;
           const UrlApi = win?.URL || globalThis.URL;
-          if (!rawSvg || !BlobCtor || !UrlApi?.createObjectURL) return;
+          if (!rawSvg || !BlobCtor || !UrlApi?.createObjectURL) {
+            showExportErr();
+            return;
+          }
           const url = UrlApi.createObjectURL(new BlobCtor([rawSvg], { type: 'image/svg+xml;charset=utf-8' }));
           const a = mk('a', null, undefined, null, true);
           a.href = url;
@@ -750,7 +848,9 @@
           safeRemove(a);
           const tm = setTimeout(() => { try { UrlApi.revokeObjectURL?.(url); } catch {} }, 1000);
           tm?.unref?.();
-        } catch {}
+        } catch {
+          showExportErr();
+        }
       }));
       const mCloseBtn = mBtn(t('rnavClose', 'Close'), 'close', closeMermaidModal);
       ctrls.appendChild(mCloseBtn);
@@ -836,11 +936,221 @@
       }
     }
 
+    function clearConvRightPad() {
+      if (paddedConvEl) {
+        try {
+          paddedConvEl.classList?.remove?.('ag-sag-rnav-pad', 'ag-sag-rnav-pad-wide');
+        } catch {}
+        paddedConvEl = null;
+      }
+      paddedConvMode = '';
+    }
+
+    function syncConvRightPad(conv, mode) {
+      if (!mode || mode === 'none' || !conv || conv.isConnected === false) {
+        clearConvRightPad();
+        return;
+      }
+      if (paddedConvEl && paddedConvEl !== conv) {
+        clearConvRightPad();
+      }
+      if (paddedConvEl === conv && paddedConvMode === mode) return;
+      try {
+        conv.classList?.remove?.('ag-sag-rnav-pad', 'ag-sag-rnav-pad-wide');
+      } catch {}
+      const targetClass = mode === 'narrow' ? 'ag-sag-rnav-pad' : 'ag-sag-rnav-pad-wide';
+      const minPad = mode === 'narrow' ? 40 : 58;
+      let existingPad = 0;
+      try {
+        existingPad = parseFloat((win?.getComputedStyle || doc?.defaultView?.getComputedStyle)?.(conv)?.paddingRight || '0') || 0;
+      } catch {}
+      if (existingPad < minPad) {
+        try {
+          conv.classList?.add?.(targetClass);
+          paddedConvEl = conv;
+          paddedConvMode = mode;
+        } catch {}
+      } else {
+        paddedConvEl = null;
+        paddedConvMode = '';
+      }
+    }
+
+    function clearConvResizeObserver() {
+      if (convResizeObserver) {
+        try { convResizeObserver.disconnect?.(); } catch {}
+        convResizeObserver = null;
+      }
+      observedTargets = [];
+      dormantObserving = false;
+    }
+
+    function syncConvResizeObserver(conv = null, dormant = false) {
+      if (destroyed || !enabled || typeof win?.ResizeObserver !== 'function') {
+        clearConvResizeObserver();
+        return;
+      }
+      const targets = dormant ? getAllMainConvs() : conv && conv.isConnected !== false ? [conv] : [];
+      if (!targets.length) {
+        clearConvResizeObserver();
+        return;
+      }
+      if (
+        convResizeObserver &&
+        dormantObserving === Boolean(dormant) &&
+        observedTargets.length === targets.length &&
+        observedTargets.every((el, idx) => el === targets[idx])
+      ) {
+        return;
+      }
+      clearConvResizeObserver();
+      try {
+        convResizeObserver = new win.ResizeObserver(handleViewportOrPaneResize);
+        for (let i = 0; i < targets.length; i += 1) convResizeObserver.observe(targets[i]);
+        observedTargets = targets;
+        dormantObserving = Boolean(dormant);
+      } catch {
+        clearConvResizeObserver();
+      }
+    }
+
+    function handleViewportOrPaneResize() {
+      if (destroyed || !enabled || inConvResize) return;
+      inConvResize = true;
+      try {
+        const wasDormant = dormantObserving;
+        const prevPrimary = !wasDormant ? observedTargets[0] || null : null;
+        const nextConv = getConversationContainer();
+        if (isConvHidden(nextConv)) {
+          clearConvRightPad();
+          if (railEl) railEl.hidden = true;
+          if (outlineEl) outlineEl.hidden = true;
+          syncConvResizeObserver(null, true);
+          return;
+        }
+        if (wasDormant || (prevPrimary && prevPrimary !== nextConv)) {
+          clearConvRightPad();
+          renderRail();
+          if (outlineOpen && outlineEl && outlineEl.isConnected !== false) positionFloatingToActivePane(outlineEl, 46);
+          return;
+        }
+        if (railEl && railEl.isConnected !== false) positionFloatingToActivePane(railEl, 20, { isRail: true });
+        if (outlineOpen && outlineEl && outlineEl.isConnected !== false) positionFloatingToActivePane(outlineEl, 46);
+      } finally {
+        inConvResize = false;
+      }
+    }
+
     function removeRail() {
+      clearConvResizeObserver();
+      clearConvRightPad();
       safeRemove(railEl);
       railEl = null;
       lastRailSig = '';
+      lastRailConv = null;
       removeOutline();
+    }
+
+    function positionFloatingToActivePane(hostEl, baseRightPx = 20, { isRail = false } = {}) {
+      if (!hostEl?.style) return;
+      const conv = getConversationContainer();
+      const vw = Number(win?.innerWidth) || 0;
+      const vh = Number(win?.innerHeight) || 0;
+      const rect = typeof conv?.getBoundingClientRect === 'function' ? conv.getBoundingClientRect() : null;
+      if (isConvHidden(conv, rect)) {
+        hostEl.hidden = true;
+        if (isRail) {
+          clearConvRightPad();
+          syncConvResizeObserver(null, true);
+        }
+        return;
+      }
+      if (isRail) syncConvResizeObserver(conv, false);
+      let isNarrowRail = false;
+      const effRightHint = Boolean(rect && rect.width > 0 && rect.width < 430) || (vw > 0 && vw < 430) ? 4 : baseRightPx;
+      let computedRight = '';
+      if (rect && rect.width > 80 && vw > 0 && vw > rect.right + 8) {
+        const rawRight = Math.max(effRightHint, Math.round(vw - rect.right + effRightHint));
+        if (isRail) {
+          computedRight = `${Math.min(rawRight, Math.max(effRightHint, vw - 44))}px`;
+        } else {
+          const panelW = vw <= 440 ? Math.min(260, Math.max(180, vw - 46)) : Math.min(290, Math.max(200, vw - 56));
+          const maxRight = Math.max(baseRightPx, vw - panelW - 12);
+          computedRight = `${Math.min(rawRight, maxRight)}px`;
+        }
+      }
+      if (isRail) {
+        isNarrowRail = Boolean(rect && rect.width > 0 && rect.width < 430) || (vw > 0 && vw < 430);
+        if (isNarrowRail) hostEl.setAttribute('data-compact', '1');
+        else hostEl.removeAttribute?.('data-compact');
+        const drawerOpen = Boolean(doc?.querySelector?.('[data-testid="ag-sag-drawer-backdrop"]:not([hidden]), .ag-sag-drawer-backdrop:not([hidden])'));
+        if (drawerOpen) {
+          hostEl.hidden = true;
+          clearConvRightPad();
+          return;
+        }
+        if (rect && rect.height > 20 && vh > 0) {
+          const outOfView = rect.bottom <= 56 || rect.top >= vh - 48;
+          if (outOfView) {
+            hostEl.hidden = true;
+            clearConvRightPad();
+          } else {
+            let visTop = Math.max(56, rect.top + 12);
+            let visBottom = Math.min(vh - 20, rect.bottom - 12);
+            const railRightNum = computedRight ? parseInt(computedRight, 10) : effRightHint;
+            const railRightX = vw - railRightNum;
+            const railLeftX = railRightX - 36;
+            if (typeof doc?.querySelectorAll === 'function') {
+              try {
+                const blockers = doc.querySelectorAll('.ag-sag-suite-panel, .approval-card, [data-testid="ag-sag-native-settings"]');
+                for (let b = 0; b < blockers.length; b += 1) {
+                  const blk = blockers[b];
+                  if (!blk || blk.hidden || typeof blk.getBoundingClientRect !== 'function') continue;
+                  const br = blk.getBoundingClientRect();
+                  if (!br || br.width <= 0 || br.height <= 0) continue;
+                  const horizOverlap = br.right > railLeftX - 6 && br.left < railRightX + 6;
+                  if (horizOverlap && br.bottom > visTop && br.top < visBottom) {
+                    if (br.top - visTop >= visBottom - br.bottom) {
+                      visBottom = Math.min(visBottom, br.top - 10);
+                    } else {
+                      visTop = Math.max(visTop, br.bottom + 10);
+                    }
+                  }
+                }
+              } catch {}
+            }
+            const dotCount = hostEl.querySelectorAll?.('.ag-sag-rnav-dot:not([hidden])')?.length || 0;
+            const measuredH = Number(hostEl.getBoundingClientRect?.()?.height) || Number(hostEl.offsetHeight) || 0;
+            const estRailH = isNarrowRail
+              ? 88
+              : Math.max(108, Math.min(340, 86 + dotCount * 11));
+            const minClearance = Math.max(measuredH ? measuredH + 12 : 0, estRailH + 12);
+            if (visBottom - visTop < minClearance) {
+              hostEl.hidden = true;
+              clearConvRightPad();
+            } else {
+              hostEl.hidden = false;
+              hostEl.style.bottom = 'auto';
+              hostEl.style.top = `${Math.round((visTop + visBottom) / 2)}px`;
+              hostEl.style.transform = 'translateY(-50%)';
+              syncConvRightPad(conv, isNarrowRail ? 'narrow' : 'wide');
+            }
+          }
+        } else if (!rect || vh <= 0) {
+          hostEl.hidden = false;
+          hostEl.style.top = '';
+          hostEl.style.bottom = '';
+          hostEl.style.transform = '';
+          syncConvRightPad(conv, isNarrowRail ? 'narrow' : 'wide');
+        } else {
+          hostEl.hidden = true;
+          clearConvRightPad();
+        }
+      } else {
+        const drawerOpen = Boolean(doc?.querySelector?.('[data-testid="ag-sag-drawer-backdrop"]:not([hidden]), .ag-sag-drawer-backdrop:not([hidden])'));
+        hostEl.hidden = drawerOpen;
+      }
+      hostEl.style.right = computedRight;
     }
 
     function renderOutlinePopover(focusInput = false) {
@@ -857,14 +1167,17 @@
         outlineEl = markOwned(doc.createElement('div'));
         outlineEl.className = 'ag-sag-rnav-outline';
         outlineEl.setAttribute('role', 'dialog');
-        outlineEl.setAttribute('aria-label', t('rnavOutlineBtn', 'Search Outline'));
         outlineEl.setAttribute('data-testid', OUTLINE_TESTID);
         doc.body.appendChild(outlineEl);
       }
+      outlineEl.setAttribute('aria-label', t('rnavOutlineBtn', 'Search Outline'));
+      positionFloatingToActivePane(outlineEl, 46);
 
       let inp = outlineEl.querySelector?.('[data-testid="ag-sag-rnav-outline-input"]');
       let listBox = outlineEl.querySelector?.('[data-testid="ag-sag-rnav-outline-list"]');
       let starBtn = outlineEl.querySelector?.('[data-testid="ag-sag-rnav-outline-star"]');
+      let foldStepsBtn = outlineEl.querySelector?.('[data-testid="ag-sag-rnav-outline-fold"]');
+      let closeBtn = outlineEl.querySelector?.('[data-testid="ag-sag-rnav-outline-close"]');
 
       const updateOutlineHighlight = (nextIdx) => {
         if (!listBox) return;
@@ -928,10 +1241,11 @@
             }
             return;
           }
-          if (ev?.key === 'ArrowDown') {
+          const allowArrowNav = ev?.target === inp || ev?.target === listBox || listBox?.contains?.(ev?.target);
+          if (ev?.key === 'ArrowDown' && allowArrowNav) {
             ev.preventDefault?.();
             updateOutlineHighlight(outlineSelectedRowIdx + 1);
-          } else if (ev?.key === 'ArrowUp') {
+          } else if (ev?.key === 'ArrowUp' && allowArrowNav) {
             ev.preventDefault?.();
             updateOutlineHighlight(outlineSelectedRowIdx - 1);
           } else if (ev?.key === 'Enter' && (ev?.target === inp || ev?.target === outlineEl)) {
@@ -954,10 +1268,8 @@
           outlineSelectedRowIdx = 0;
           populateOutlineList(listBox, getUserTurnElements(), getStarredTurnSet());
         });
-        const foldStepsBtn = mkBtn('ag-sag-code-btn', undefined, { 'data-testid': 'ag-sag-rnav-outline-fold' }, () => toggleFoldAllStepsAndCode());
-        foldStepsBtn.title = t('rnavFoldAllBtn', 'Toggle fold all code blocks & steps');
-        const closeBtn = mkBtn('ag-sag-code-btn', '×', { 'data-testid': 'ag-sag-rnav-outline-close', 'aria-label': t('rnavClose', 'Close') }, removeOutline);
-        closeBtn.title = t('rnavClose', 'Close');
+        foldStepsBtn = mkBtn('ag-sag-code-btn', undefined, { 'data-testid': 'ag-sag-rnav-outline-fold' }, () => toggleFoldAllStepsAndCode());
+        closeBtn = mkBtn('ag-sag-code-btn', '×', { 'data-testid': 'ag-sag-rnav-outline-close' }, removeOutline);
 
         head.appendChild(inp);
         head.appendChild(starBtn);
@@ -973,6 +1285,19 @@
         outlineEl.appendChild(listBox);
       }
 
+      if (inp) {
+        const ph = t('rnavOutlinePlaceholder', 'Filter turns (Enter to jump)…');
+        if (inp.placeholder !== ph) inp.placeholder = ph;
+        inp.setAttribute('aria-label', ph);
+      }
+      if (foldStepsBtn) {
+        foldStepsBtn.title = t('rnavFoldAllBtn', 'Toggle fold all code blocks & steps');
+      }
+      if (closeBtn) {
+        const closeLabel = t('rnavClose', 'Close');
+        closeBtn.setAttribute('aria-label', closeLabel);
+        closeBtn.title = closeLabel;
+      }
       if (starBtn) {
         starBtn.textContent = `★ ${t('rnavOutlineStarOnly', 'Starred')}`;
         starBtn.setAttribute('aria-pressed', String(outlineStarOnly));
@@ -986,6 +1311,10 @@
 
     function populateOutlineList(listBox, turns, starred) {
       if (!listBox) return;
+      const focusedTurnIdx =
+        doc?.activeElement && listBox.contains?.(doc.activeElement)
+          ? doc.activeElement.getAttribute?.('data-ag-sag-outline-idx')
+          : null;
       while (listBox.firstChild) listBox.removeChild(listBox.firstChild);
       const q = String(outlineQuery || '').trim().toLowerCase();
       const useChapters = turns.length >= 15;
@@ -1056,11 +1385,23 @@
           listBox.appendChild(resetBtn);
         }
       }
+      if (focusedTurnIdx !== null && typeof listBox.querySelector === 'function') {
+        const restoreRow = listBox.querySelector(`[data-ag-sag-outline-idx="${focusedTurnIdx}"]`);
+        if (restoreRow) {
+          try { restoreRow.focus?.(); } catch {}
+        } else {
+          try { outlineEl?.querySelector?.('[data-testid="ag-sag-rnav-outline-input"]')?.focus?.(); } catch {}
+        }
+      }
     }
 
     function openOutlineSearch() {
       if (destroyed || !enabled) return false;
       if (syncPrismYieldState()) return false;
+      try {
+        const bmBtn = doc?.querySelector?.('[data-ag-sg-act="bm-drawer-toggle"][aria-expanded="true"]');
+        bmBtn?.click?.();
+      } catch {}
       if (!outlineOpen) {
         outlineReturnFocus = doc?.activeElement || null;
         outlineReturnAct = outlineReturnFocus?.getAttribute?.('data-ag-sag-rnav-act') || '';
@@ -1125,10 +1466,12 @@
         return;
       }
 
+      const curConv = getConversationContainer();
       const starred = getStarredTurnSet();
       const starredSig = [...starred].sort((a, b) => a - b).join(',');
-      const railSig = `${turns.length}:${currentTurnIndex}:${starredSig}`;
-      if (railEl && railEl.isConnected !== false && railSig === lastRailSig) {
+      const railSig = `${getLang()}:${turns.length}:${currentTurnIndex}:${starredSig}`;
+      if (railEl && railEl.isConnected !== false && railSig === lastRailSig && lastRailConv === curConv) {
+        positionFloatingToActivePane(railEl, 20, { isRail: true });
         return;
       }
 
@@ -1145,7 +1488,6 @@
         railEl = markOwned(doc.createElement('nav'));
         railEl.className = 'ag-sag-rnav-rail';
         railEl.setAttribute('data-testid', RAIL_TESTID);
-        railEl.setAttribute('aria-label', t('rnavRailLabel', 'Turn Navigation'));
         railEl.addEventListener?.('keydown', (ev) => {
           if (ev?.altKey || ev?.ctrlKey || ev?.metaKey || ev?.isComposing) return;
           if (ev?.key !== 'ArrowUp' && ev?.key !== 'ArrowDown') return;
@@ -1161,7 +1503,9 @@
         doc.body.appendChild(railEl);
       }
 
+      railEl.setAttribute('aria-label', t('rnavRailLabel', 'Turn Navigation'));
       lastRailSig = railSig;
+      lastRailConv = curConv;
       while (railEl.firstChild) railEl.removeChild(railEl.firstChild);
 
       const addStep = (txt, title, attrs, fn) => {
@@ -1206,6 +1550,8 @@
 
       addStep('↓', t('rnavNextTip', 'Next turn (Alt+↓)'), { 'data-ag-sag-rnav-step': 'next' }, () => jumpRelative(1));
       addStep('⤓', t('rnavBottomTip', 'Scroll to bottom'), { 'data-ag-sag-rnav-step': 'bottom' }, () => scrollToBottom());
+
+      positionFloatingToActivePane(railEl, 20, { isRail: true });
 
       if (focusedAttr) {
         const restoreBtn = railEl.querySelector?.(`[${focusedAttr[0]}="${focusedAttr[1]}"]`)
@@ -1310,7 +1656,7 @@
     }
 
     function renderOmniPill(items, anchorEv = null, anchorEl = null) {
-      if (destroyed || !enabled || !doc?.body || !Array.isArray(items) || items.length === 0) {
+      if (destroyed || !enabled || !doc?.body || !Array.isArray(items) || items.length === 0 || hasHigherDialogOpen()) {
         removeOmniPill();
         return false;
       }
@@ -1414,7 +1760,14 @@
 
     function hasHigherDialogOpen() {
       if (!doc || typeof doc.querySelectorAll !== 'function') return false;
-      const sels = ['[data-testid="ag-sag-pl-backdrop"]', '[data-testid="ag-sag-vault-backdrop"]', '[data-testid="ag-sag-shortcuts-modal"]'];
+      const sels = [
+        '[data-testid="ag-sag-pl-backdrop"]',
+        '[data-testid="ag-sg-vault-overlay"]',
+        '[data-testid="ag-sag-vault-backdrop"]',
+        '[data-testid="ag-sag-shortcuts-modal"]',
+        '[data-testid="ag-sag-drawer"]',
+        '.ag-sag-drawer',
+      ];
       for (const sel of sels) {
         const list = doc.querySelectorAll(sel) || [];
         for (let i = 0; i < list.length; i += 1) {
@@ -1548,6 +1901,7 @@
           const pane = ctxSrc.findPaneRootForNode(ev.target, doc);
           if (pane && pane !== activePaneEl) {
             activePaneEl = pane;
+            handleViewportOrPaneResize();
           }
         };
         doc.addEventListener?.('pointerdown', onPaneFocus, true);
@@ -1574,6 +1928,18 @@
           doc.removeEventListener?.('pointerdown', onOutsidePointer, true);
           doc.removeEventListener?.('mouseup', handleConversationTextAction, false);
           doc.removeEventListener?.('click', handleConversationTextAction, false);
+        };
+      }
+
+      if (!resizeOff && win && typeof win.addEventListener === 'function') {
+        const onViewportChange = () => handleViewportOrPaneResize();
+        win.addEventListener('resize', onViewportChange);
+        win.addEventListener('scroll', onViewportChange, { passive: true });
+        doc.addEventListener?.('scroll', onViewportChange, { passive: true, capture: true });
+        resizeOff = () => {
+          win.removeEventListener?.('resize', onViewportChange);
+          win.removeEventListener?.('scroll', onViewportChange);
+          doc.removeEventListener?.('scroll', onViewportChange, true);
         };
       }
 
@@ -1641,6 +2007,11 @@
         try { omniOff(); } catch {}
         omniOff = null;
       }
+      if (resizeOff) {
+        try { resizeOff(); } catch {}
+        resizeOff = null;
+      }
+      clearConvResizeObserver();
       if (domBusUnsub) {
         try { domBusUnsub(); } catch {}
         domBusUnsub = null;

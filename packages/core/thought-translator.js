@@ -6,7 +6,7 @@
   'use strict';
 
   const TRIGGER_SEL = 'button[data-testid="thinking-collapsible-trigger"]';
-  const TITLE_SEL = '[data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"], [data-testid="breadcrumb-segment"]';
+  const TITLE_SEL = '[data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"]';
   const BOX_CLASS = 'ag-sag-thought-box';
   const BAR_CLASS = 'ag-sag-thought-bar';
   const MAX_CACHE = 200;
@@ -14,7 +14,7 @@
   const MAX_AUTO_CONCURRENT = 2;
   const MAX_TITLES_PER_SCAN = 20;
   const MAX_TITLE_CONCURRENT = 2;
-  const DEFAULT_REQUEST_TIMEOUT_MS = 30000;
+  const DEFAULT_REQUEST_TIMEOUT_MS = 35000;
 
   const RE_CJK = /[\u4e00-\u9fff\u3400-\u4dbf]/g;
   const RE_KANA = /[\u3040-\u309f\u30a0-\u30ff]/g;
@@ -22,8 +22,8 @@
   const RE_CYR = /[\u0400-\u04ff]/g;
   const RE_LATIN_WORD = /[A-Za-z]{2,}/g;
   const RE_ACRONYM = /^[A-Z]{2,6}$/;
-  const RE_SKIP_TIME = /^(?:just\s+now|now|today|yesterday|tomorrow|earlier|last\s+week|刚刚|刚才|今天|昨天|前天|\d+\s*(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|wks?|weeks?|mo|y|yrs?)(?:\s+ago)?|\d+\s*(?:秒|分钟|小时|天|周|个月|年)前|\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]m)?|\d{4}[-/]\d{1,2}[-/]\d{1,2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\.?\s+\d{1,2}(?:,\s*\d{4})?)$/i;
-  const RE_SKIP_PATH = /^(?:(?:\/|~\/|\.\.?\/|[A-Za-z]:\\)\S+|[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+|[A-Za-z0-9._-]+\.(?:[cm]?js|[jt]sx?|json|md|css|html|py|go|rs|sh|ya?ml|toml|sql|txt|log)|[0-9a-f]{7,40}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+  const RE_SKIP_TIME = /^(?:just\s+now|now|today|yesterday|tomorrow|earlier|last\s+week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun|刚刚|刚才|今天|昨天|前天|\d+\s*(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|wks?|weeks?|mo|y|yrs?)(?:\s+ago)?|\d+\s*(?:秒|分钟|小时|天|周|个月|年)前|\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]m)?|\d{4}[-/年]\d{1,2}(?:[-/月]\d{1,2}日?)?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:,\s*\d{4})?)$/i;
+  const RE_SKIP_PATH = /^(?:(?:\/|~\/|\.\.?\/|[A-Za-z]:\\).+\.(?:[cm]?js|[jt]sx?|mdx?|json|css|html|py|go|rs|sh|ya?ml|toml|sql|txt|log|lock|svg|png|jpe?g|webp|pdf)|(?:\/|~\/|\.\.?\/|[A-Za-z]:\\)\S+|[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+|[A-Za-z0-9._ -]+\.(?:[cm]?js|[jt]sx?|mdx?|json|md|css|html|py|go|rs|sh|ya?ml|toml|sql|txt|log|lock|svg|png|jpe?g|webp)|[0-9a-f]{7,40}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
   const LANG_CUES = {
     es: /[ñáéíóú¿¡]|\b(?:el|la|los|las|para|con|que|por|una|como)\b/g,
     fr: /[àâçéèêëîïôùûüœ]|\b(?:le|la|les|des|pour|avec|dans|une|sur)\b/g,
@@ -86,26 +86,42 @@
     if (!s || s.length < 3 || s.length > 200) return true;
     if (/^[#vV]?\d+(?:[.,:/-]\d+)*(?:\s*[kKmMbB%])?$|^[+\-]?\d+(?:\s+[+\-]?\d+)*$|^[^A-Za-z\u00c0-\u024f\u0400-\u04ff\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+$/.test(s)) return true;
     if (RE_SKIP_TIME.test(s)) return true;
-    if (!/\s/.test(s) && (RE_SKIP_PATH.test(s) || (/^[a-z0-9]+(?:[-_][a-z0-9]+)+$/i.test(s) && /\d/.test(s)))) return true;
+    if (RE_SKIP_PATH.test(s) || (!/\s/.test(s) && /^[a-z0-9]+(?:[-_][a-z0-9]+)+$/i.test(s) && /\d/.test(s))) return true;
     return isAlreadyTargetLang(s, targetLang);
   }
 
-  function classifyTranslateError(rawError, targetLang = 'zh-CN') {
+  function classifyTranslateError(rawError, targetLang = 'zh-CN', i18nMod = null) {
     const raw = String(rawError || 'Translation failed').trim();
-    const zh = targetLang === 'zh-CN' || targetLang === 'zh-TW';
+    const sag = (i18nMod || resolveDep('__agSgI18n', './i18n.js'))?.getSagStrings?.(targetLang) || {};
     if (/timeout|timed\s*out|aborted|ETIMEDOUT/i.test(raw)) {
-      return { kind: 'timeout', message: zh ? `请求超时，请重试或切换引擎 (${raw})` : `Timed out. Retry or switch engine (${raw})` };
+      return {
+        kind: 'timeout',
+        message: sag.thoughtErrTimeout || 'Request timed out. Retry or switch engine',
+        detail: raw,
+      };
     }
     if (/\b429\b|rate\s*limit|too\s*many\s*requests|quota/i.test(raw)) {
-      return { kind: 'rate-limit', message: zh ? `触发限流 (429)，请稍后重试 (${raw})` : `Rate limited (429). Retry later (${raw})` };
+      return {
+        kind: 'rate-limit',
+        message: sag.thoughtErrRateLimit || 'Rate limited (429). Please retry later',
+        detail: raw,
+      };
     }
     if (/\b401\b|\b403\b|unauthorized|forbidden|invalid.*key|api\s*key.*not\s*configured|authentication/i.test(raw)) {
-      return { kind: 'auth', message: zh ? `鉴权失败 (401/403)，请检查 API Key (${raw})` : `Auth failed (401/403). Check API key (${raw})` };
+      return {
+        kind: 'auth',
+        message: sag.thoughtErrAuth || 'Authentication failed. Check API key in translation settings',
+        detail: raw,
+      };
     }
     if (/ECONNREFUSED|ENOTFOUND|ECONNRESET|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN|fetch\s*failed|network|proxy|CONNECT|socket|TLS|CERT|offline/i.test(raw)) {
-      return { kind: 'network', message: zh ? `代理或网络不通，请检查连接 (${raw})` : `Proxy/network unreachable (${raw})` };
+      return {
+        kind: 'network',
+        message: sag.thoughtErrNetwork || 'Cannot reach translation service. Check network or endpoint',
+        detail: raw,
+      };
     }
-    return { kind: 'unknown', message: raw };
+    return { kind: 'unknown', message: sag.thoughtErrUnknown || 'Translation unavailable, please retry', detail: raw };
   }
 
   function isTriggerStreaming(btn) {
@@ -267,21 +283,28 @@
     const T = () => i18n?.getSagStrings?.(i18n?.detectLang?.(doc, win) || 'en') || {};
 
     const fillBodyParagraphs = (body, text) => {
-      while (body.firstChild) body.removeChild(body.firstChild);
-      for (const para of String(text || '').split(/\n{2,}/)) {
-        const t = para.trim();
-        if (!t) continue;
-        const pEl = doc.createElement('p');
-        pEl.textContent = t;
-        body.appendChild(pEl);
+      const paras = String(text || '').split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
+      const existing = Array.from(body.children || []);
+      for (let i = 0; i < paras.length; i += 1) {
+        let pEl = existing[i];
+        if (!pEl || String(pEl.tagName || '').toUpperCase() !== 'P') {
+          pEl = doc.createElement('p');
+          if (existing[i]) body.insertBefore?.(pEl, existing[i]);
+          else body.appendChild(pEl);
+        }
+        if (pEl.textContent !== paras[i]) pEl.textContent = paras[i];
+      }
+      while ((body.children?.length || 0) > paras.length && body.lastChild) {
+        body.removeChild(body.lastChild);
       }
     };
 
     const applyViewModeToPanel = (panel, st) => {
       if (!panel || !st) return;
       const body = st.boxEl?.querySelector?.('.ag-sag-thought-body');
-      const hideSource = viewMode === 'translated' && !st.showOriginal && Boolean(st.translated);
-      if (body) body.hidden = viewMode === 'bilingual' && st.showOriginal && Boolean(st.translated);
+      const hasComplete = Boolean(st.translated) && !st.streaming && !st.hasError;
+      const hideSource = viewMode === 'translated' && !st.showOriginal && hasComplete;
+      if (body) body.hidden = viewMode === 'bilingual' && st.showOriginal && hasComplete;
       if (hideSource) {
         panel.setAttribute?.('data-ag-sag-thought-hide-src', '1');
         hiddenSrcPanels.add(panel);
@@ -295,10 +318,12 @@
       if (!doc || !panel) return;
       let st = panelState.get(panel);
       if (!st) {
-        st = { sourceText: meta.sourceText || '', translated: '', showOriginal: false, boxEl: null };
+        st = { sourceText: meta.sourceText || '', translated: '', showOriginal: false, streaming: false, hasError: false, boxEl: null };
         panelState.set(panel, st);
       }
       st.translated = translatedText;
+      st.streaming = Boolean(meta.streaming);
+      st.hasError = Boolean(meta.error || meta.stopped);
       if (meta.sourceText) st.sourceText = meta.sourceText;
 
       let box = panel.querySelector?.(`.${BOX_CLASS}[data-ag-sag-owned="1"]`) || null;
@@ -311,11 +336,16 @@
       }
       st.boxEl = box;
 
-      const diag = meta.error ? classifyTranslateError(meta.error, meta.lang || getEffectiveTargetLang()) : null;
+      const uiLang = i18n?.detectLang?.(doc, win) || meta.lang || getEffectiveTargetLang();
+      const diag = meta.error ? classifyTranslateError(meta.error, uiLang, i18n) : null;
       const syncToggleLabel = (btnEl) => {
         if (!btnEl) return;
-        btnEl.textContent = st.showOriginal ? T().translationReady
-          : viewMode === 'translated' ? T().translationOriginal : T().translationHide;
+        const canToggle = Boolean(st.translated) && !diag && !meta.stopped && !meta.loading;
+        btnEl.hidden = !canToggle;
+        if (canToggle) {
+          btnEl.textContent = st.showOriginal ? T().translationReady
+            : viewMode === 'translated' ? T().translationOriginal : T().translationHide;
+        }
       };
 
       let head = box.querySelector?.('.ag-sag-thought-box-head') || null;
@@ -390,6 +420,12 @@
             const activeReq = panelState.get(panel)?.currentRequest;
             if (!validThought(activeReq)) return;
             activeReq.stopped = true;
+            if (activeReq.cacheKey) inFlightKeys.delete(activeReq.cacheKey);
+            if (activeReq.requestId) activeRequests.delete(activeReq.requestId);
+            try { activeReq.abortController?.abort?.(); } catch {}
+            if (typeof options.onCancelTranslate === 'function' && activeReq.requestId) {
+              try { void Promise.resolve(options.onCancelTranslate({ requestId: activeReq.requestId, engine: activeReq.engine })).catch(() => {}); } catch {}
+            }
             if (panelState.get(panel)) panelState.get(panel).currentRequest = null;
             renderTranslatedBox(panel, '', { sourceText: activeReq.sourceText, stopped: true });
           });
@@ -406,7 +442,40 @@
         body.setAttribute('data-error-kind', diag.kind);
         body.removeAttribute?.('data-streaming');
         fillBodyParagraphs(body, diag.message);
+        if (diag.detail && diag.detail !== diag.message) {
+          const det = doc.createElement('details');
+          det.className = 'ag-sag-thought-err-details';
+          const sum = doc.createElement('summary');
+          sum.textContent = T().thoughtErrDetails || 'Error details';
+          const pre = doc.createElement('div');
+          pre.className = 'ag-sag-badge-note';
+          pre.textContent = diag.detail;
+          det.appendChild(sum);
+          det.appendChild(pre);
+          body.appendChild(det);
+        }
+        const oldSetBtn = acts.querySelector?.('[data-testid="ag-sag-thought-open-settings"]') || null;
+        if (diag.kind === 'auth' && typeof options.onOpenSettings === 'function') {
+          if (!oldSetBtn) {
+            const setBtn = doc.createElement('button');
+            setBtn.type = 'button';
+            setBtn.className = 'ag-sag-thought-btn';
+            setBtn.setAttribute('data-testid', 'ag-sag-thought-open-settings');
+            setBtn.textContent = T().thoughtOpenSettingsBtn || 'Translation Settings';
+            setBtn.addEventListener('click', (ev) => {
+              ev?.preventDefault?.(); ev?.stopPropagation?.();
+              try { options.onOpenSettings(); } catch {}
+            });
+            acts.appendChild(setBtn);
+          } else {
+            oldSetBtn.textContent = T().thoughtOpenSettingsBtn || 'Translation Settings';
+          }
+        } else if (oldSetBtn) {
+          safeRemove(oldSetBtn);
+        }
       } else {
+        const oldSetBtn = acts.querySelector?.('[data-testid="ag-sag-thought-open-settings"]') || null;
+        if (oldSetBtn) safeRemove(oldSetBtn);
         body.removeAttribute?.('data-tone');
         body.removeAttribute?.('data-error-kind');
         if (meta.streaming) body.setAttribute('data-streaming', '1');
@@ -424,7 +493,10 @@
       const st = panelState.get(rec.panel);
       const body = st?.boxEl?.querySelector?.('.ag-sag-thought-body');
       if (st && body) {
+        if (st.translated === chunkStr) return true;
         st.translated = chunkStr;
+        st.streaming = true;
+        st.hasError = false;
         body.removeAttribute?.('data-tone');
         body.removeAttribute?.('data-error-kind');
         body.setAttribute?.('data-streaming', '1');
@@ -451,15 +523,35 @@
       safeInsert(btn.parentElement, chip, btn.nextElementSibling || null);
     };
 
+    const findTriggerForPanel = (panel) => {
+      if (!panel) return null;
+      let prev = panel.previousElementSibling;
+      while (prev) {
+        if (prev.getAttribute?.('data-testid') === 'thinking-collapsible-trigger') return prev;
+        prev = prev.previousElementSibling;
+      }
+      return panel.parentElement?.querySelector?.(TRIGGER_SEL) || null;
+    };
+
     const translatePanel = async (panel, { force = false } = {}) => {
       if (!isRunValid(runEpoch, panel)) return { ok: false, reason: 'disabled' };
       const owner = ownerNow();
       if (owner.view && ctxSrc?.ownsNode && !ctxSrc.ownsNode(owner.view, panel)) return { ok: false, reason: 'stale-session' };
-      const text = extractThoughtText(panel);
-      if (!text || text.length < 4) return { ok: false, reason: 'empty' };
       const reqEngine = engine;
       const lang = getEffectiveTargetLang();
-      if (!force && isAlreadyTargetLang(text, lang)) return { ok: false, reason: 'already-target-lang' };
+      const triggerBtn = findTriggerForPanel(panel);
+      if (!force && triggerBtn && isTriggerStreaming(triggerBtn)) {
+        const waitMsg = T().thoughtWaitStreaming || 'Thinking is still in progress — waiting to translate (click Retry to translate now).';
+        renderTranslatedBox(panel, waitMsg, { sourceText: extractThoughtText(panel), lang });
+        return { ok: false, reason: 'thinking-streaming' };
+      }
+      const text = extractThoughtText(panel);
+      if (!text || text.length < 4) return { ok: false, reason: 'empty' };
+      if (!force && isAlreadyTargetLang(text, lang)) {
+        const sameMsg = T().thoughtAlreadyTargetLang || 'Already in target language';
+        if (triggerMode === 'manual') renderTranslatedBox(panel, sameMsg, { sourceText: text, lang });
+        return { ok: false, reason: 'already-target-lang' };
+      }
       const reqStyle = stylePreset;
       const cacheKey = `thought|${reqEngine}|${lang}|${reqStyle}|${text}`;
       if (!force) {
@@ -471,19 +563,28 @@
       }
       if (inFlightKeys.has(cacheKey)) return { ok: false, reason: 'in-flight' };
       if (typeof options.onRequestTranslate !== 'function') {
-        const offlineMsg = i18n?.getSagStrings?.(lang)?.thoughtOfflineErr || 'Background service unavailable — restart plugin and retry';
+        const uiLang = i18n?.detectLang?.(doc, win) || lang;
+        const offlineMsg = i18n?.getSagStrings?.(uiLang)?.thoughtOfflineErr || 'Background service unavailable — restart plugin and retry';
         renderTranslatedBox(panel, '', { sourceText: text, lang, error: offlineMsg });
         return { ok: false, reason: 'bridge-offline' };
       }
       const epoch = runEpoch;
       const requestId = `tt-${++reqSeq}-${Date.now().toString(36)}`;
+      const abortController = typeof AbortController === 'function' ? new AbortController() : null;
       inFlightKeys.add(cacheKey);
-      const request = { panel, epoch, owner, sourceText: text, engine: reqEngine, lang };
+      const request = { panel, epoch, owner, sourceText: text, engine: reqEngine, lang, requestId, cacheKey, abortController };
       activeRequests.set(requestId, request);
       renderTranslatedBox(panel, '', { sourceText: text, engine: reqEngine, lang, loading: true, request });
       try {
         const res = await callWithTimeout(options.onRequestTranslate, {
-          requestId, engine: reqEngine, targetLang: lang, kind: 'thought', stylePreset: reqStyle, text, force,
+          requestId,
+          engine: reqEngine,
+          targetLang: lang,
+          kind: 'thought',
+          stylePreset: reqStyle,
+          text,
+          force,
+          ...(abortController ? { signal: abortController.signal } : {}),
         });
         if (!validThought(request)) return { ok: false, reason: 'stale-source' };
         if (res?.ok && res.data?.translated) {
@@ -534,14 +635,27 @@
       autoQueue.push(panel);
     };
 
+    const getTitleRowId = (el) =>
+      String(el?.getAttribute?.('data-cascade-id') || el?.getAttribute?.('data-conversation-id') || el?.getAttribute?.('data-id') || '').trim();
+
     const applyTranslatedTitle = (task, translatedRaw) => {
       const tr = String(translatedRaw || '').trim();
       if (!tr || !translateTitles || !isRunValid(task.epoch, task.textNode) || task.textNode.parentElement?.isConnected === false ||
           String(task.textNode.nodeValue || '').trim() !== task.origText) return false;
+      const liveRow = task.el?.isConnected !== false ? getTitleRowId(task.el) : task.rowId;
+      if (task.rowId && liveRow && liveRow !== task.rowId) return false;
+      const hostEl = task.textNode.parentElement || task.el;
+      const prevTitle = hostEl?.getAttribute ? (hostEl.hasAttribute?.('title') ? hostEl.getAttribute('title') : null) : null;
       setCache(task.key, tr);
-      titleOriginals.set(task.textNode, { orig: task.origText, translated: tr });
+      titleOriginals.set(task.textNode, { orig: task.origText, translated: tr, rowId: liveRow || '', hostEl, prevTitle });
       modifiedTitles.add(task.textNode);
-      try { task.textNode.nodeValue = tr; } catch {}
+      try {
+        task.textNode.nodeValue = tr;
+        if (hostEl?.setAttribute) {
+          hostEl.setAttribute('data-ag-sag-orig-title', task.origText);
+          hostEl.setAttribute('title', `${tr} · ${task.origText}`);
+        }
+      } catch {}
       return true;
     };
 
@@ -595,15 +709,63 @@
 
     function findFirstMeaningfulTextNode(rootEl) {
       if (!rootEl) return null;
-      const stack = [rootEl];
-      while (stack.length) {
-        const cur = stack.shift();
-        if (!cur) continue;
-        if (cur.nodeType === 3) { if (String(cur.nodeValue || '').trim().length >= 3) return cur; continue; }
-        if (cur.nodeType !== 1 || cur.getAttribute?.('data-ag-sag-owned') === '1' || cur.getAttribute?.('data-ag-no-i18n') === '1') continue;
-        for (const c of cur.childNodes ? Array.from(cur.childNodes) : []) stack.push(c);
+      const skipClassRe = /(?:status|badge|count|time|duration|spinner|icon|pill|meta|subtitle)/i;
+      const skipRoles = new Set(['button', 'status', 'alert', 'timer', 'progressbar']);
+      const isExcludedElement = (node) => {
+        if (!node || node.nodeType !== 1) return false;
+        if (node.getAttribute?.('data-ag-sag-owned') === '1' || node.getAttribute?.('data-ag-no-i18n') === '1') return true;
+        const tag = String(node.tagName || '').toUpperCase();
+        if (tag === 'BUTTON' || tag === 'TIME' || tag === 'SVG') return true;
+        const role = String(node.getAttribute?.('role') || '').toLowerCase();
+        if (skipRoles.has(role) || node.hasAttribute?.('aria-live')) return true;
+        const tid = String(node.getAttribute?.('data-testid') || '');
+        const cls = String(node.className || '');
+        if ((tid && tid !== 'conversation-title' && skipClassRe.test(tid)) || skipClassRe.test(cls)) return true;
+        return false;
+      };
+      const hasExcludedAncestor = (node) => {
+        let cur = node?.nodeType === 3 ? node.parentElement : node;
+        let steps = 0;
+        while (cur && cur.nodeType === 1 && steps < 12) {
+          if (isExcludedElement(cur)) return true;
+          if (doc && (cur === doc.body || cur === doc.documentElement)) break;
+          cur = cur.parentElement;
+          steps += 1;
+        }
+        return false;
+      };
+      const scanSafeSubtree = (entry) => {
+        if (!entry || isExcludedElement(entry) || hasExcludedAncestor(entry)) return null;
+        const stack = [entry];
+        while (stack.length) {
+          const cur = stack.shift();
+          if (!cur) continue;
+          if (cur.nodeType === 3) {
+            if (String(cur.nodeValue || '').trim().length >= 3 && !hasExcludedAncestor(cur)) return cur;
+            continue;
+          }
+          if (isExcludedElement(cur)) continue;
+          for (const c of cur.childNodes ? Array.from(cur.childNodes) : []) stack.push(c);
+        }
+        return null;
+      };
+      if (typeof rootEl.querySelectorAll === 'function') {
+        const tiers = [
+          '[data-testid="conversation-title"]',
+          '[data-testid*="title"]',
+          'h1, h2, h3, h4',
+          '[class*="title"]',
+          '.truncate',
+        ];
+        for (const tierSel of tiers) {
+          const candidates = rootEl.querySelectorAll(tierSel) || [];
+          for (const cand of candidates) {
+            const hit = scanSafeSubtree(cand);
+            if (hit) return hit;
+          }
+        }
       }
-      return null;
+      return scanSafeSubtree(rootEl);
     }
 
     const scanTitles = () => {
@@ -620,30 +782,44 @@
         if (!el || el.isConnected === false || el.getAttribute?.('data-ag-sag-owned') === '1') continue;
         const textNode = findFirstMeaningfulTextNode(el);
         if (!textNode || textNode.isConnected === false) continue;
+        const rowId = getTitleRowId(el);
         const curText = String(textNode.nodeValue || '').trim();
-        const tracked = titleOriginals.get(textNode);
+        let tracked = titleOriginals.get(textNode);
+        if (tracked && ((rowId && tracked.rowId && tracked.rowId !== rowId) || (curText !== tracked.orig && curText !== tracked.translated))) {
+          titleOriginals.delete(textNode);
+          modifiedTitles.delete(textNode);
+          tracked = null;
+        }
         if (tracked && tracked.translated === curText) continue;
         const origText = tracked ? tracked.orig : curText;
         if (isSkippableTitleText(origText, lang)) continue;
 
-        const key = `title|${reqEngine}|${lang}|${origText}`;
+        const key = `title|${reqEngine}|${lang}|${reqStyle}|${origText}`;
         const hit = getCache(key);
         if (hit) {
-          if (!tracked) { titleOriginals.set(textNode, { orig: origText, translated: hit }); modifiedTitles.add(textNode); }
+          const hostEl = textNode.parentElement || el;
+          const prevTitle = tracked ? tracked.prevTitle : (hostEl?.getAttribute ? (hostEl.hasAttribute?.('title') ? hostEl.getAttribute('title') : null) : null);
+          if (!tracked) { titleOriginals.set(textNode, { orig: origText, translated: hit, rowId, hostEl, prevTitle }); modifiedTitles.add(textNode); }
           else tracked.translated = hit;
-          try { textNode.nodeValue = hit; } catch {}
+          try {
+            textNode.nodeValue = hit;
+            if (hostEl?.setAttribute) {
+              hostEl.setAttribute('data-ag-sag-orig-title', origText);
+              hostEl.setAttribute('title', `${hit} · ${origText}`);
+            }
+          } catch {}
           continue;
         }
         if (inFlightKeys.has(key)) continue;
         if (useBatch) {
           if (batchTasks.length >= MAX_TITLES_PER_SCAN) break;
           if (batchTasks.some((t) => t.textNode === textNode)) continue;
-          batchTasks.push({ textNode, origText, key, engine: reqEngine, lang, stylePreset: reqStyle, epoch });
+          batchTasks.push({ textNode, el, rowId, origText, key, engine: reqEngine, lang, stylePreset: reqStyle, epoch });
         } else {
           if (batchTasks.length >= MAX_TITLES_PER_SCAN || titleQueue.length >= MAX_TITLES_PER_SCAN) break;
           if (titleQueuedSet.has(textNode)) continue;
           titleQueuedSet.add(textNode);
-          const task = { textNode, origText, key, engine: reqEngine, lang, stylePreset: reqStyle, epoch };
+          const task = { textNode, el, rowId, origText, key, engine: reqEngine, lang, stylePreset: reqStyle, epoch };
           titleQueue.push(task);
           batchTasks.push(task);
         }
@@ -655,7 +831,23 @@
     const restoreTitles = () => {
       for (const tn of Array.from(modifiedTitles)) {
         const rec = titleOriginals.get(tn);
-        if (rec && typeof rec.orig === 'string') { try { tn.nodeValue = rec.orig; } catch {} }
+        if (rec && typeof rec.orig === 'string' && String(tn.nodeValue || '').trim() === rec.translated) {
+          try { tn.nodeValue = rec.orig; } catch {}
+        }
+        if (rec?.hostEl) {
+          try {
+            if (rec.hostEl.getAttribute?.('data-ag-sag-orig-title') === rec.orig) {
+              rec.hostEl.removeAttribute?.('data-ag-sag-orig-title');
+            }
+            const curTitle = rec.hostEl.getAttribute?.('title');
+            const appliedTitle = rec && typeof rec.translated === 'string' && typeof rec.orig === 'string' ? `${rec.translated} · ${rec.orig}` : '';
+            if (appliedTitle && curTitle === appliedTitle) {
+              if (rec.prevTitle === null) rec.hostEl.removeAttribute?.('title');
+              else if (typeof rec.prevTitle === 'string') rec.hostEl.setAttribute?.('title', rec.prevTitle);
+            }
+          } catch {}
+        }
+        titleOriginals.delete(tn);
       }
       modifiedTitles.clear();
     };

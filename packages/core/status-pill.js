@@ -123,6 +123,7 @@
     watchdog = null,
     quota = null,
     quotaSummary = null,
+    selectedQuotaGroupId = '',
     activeModel = '',
     queue = null,
     bookmarkCount = 0,
@@ -171,9 +172,9 @@
     }
 
     if (mods.quotaPulse) {
-      const selectedGroupId = typeof arguments[0]?.selectedQuotaGroupId === 'string' ? arguments[0].selectedQuotaGroupId : '';
-      const { group, rows } = quotaRows(quotaSummary, quota?.observed, activeModel, selectedGroupId, now, quota?.buckets);
-      const gPrefix = selectedGroupId && (group?.shortName || group?.displayName) ? `${group.shortName || group.displayName} · ` : '';
+      const targetGroupId = typeof selectedQuotaGroupId === 'string' ? selectedQuotaGroupId : '';
+      const { group, rows } = quotaRows(quotaSummary, quota?.observed, activeModel, targetGroupId, now, quota?.buckets);
+      const gPrefix = targetGroupId && (group?.shortName || group?.displayName) ? `${group.shortName || group.displayName} · ` : '';
       for (const row of rows) {
         if (row.state !== 'limited' && row.remaining === null) continue;
         const weekly = row.window === 'weekly';
@@ -221,13 +222,14 @@
 
     // 6. autoAccept segment
     if (mods.safeAutoAccept && autoAccept && autoAccept.enabled && !autoAccept.paused) {
-      const text = autoAccept.dryRun
+      const effectiveDryRun = Boolean(autoAccept.effectiveDryRun ?? (autoAccept.dryRun || autoAccept.hasHostVerifier === false));
+      const text = effectiveDryRun
         ? (strings.hudAutoAcceptDryRun || 'Dry-run')
         : (strings.hudAutoAcceptShort || 'Auto-OK');
       segs.push({
         id: 'autoAccept',
         text,
-        tone: autoAccept.dryRun ? 'idle' : 'warm',
+        tone: effectiveDryRun ? 'idle' : 'warm',
         title: text,
       });
     }
@@ -246,20 +248,20 @@
       const healthScore = typeof nov.healthScore === 'number' && Number.isFinite(nov.healthScore) ? nov.healthScore : null;
       const hasPendingEvent = locked || verifyBlocked || verifyFail || drifted > 0 || radarAwaiting > 0 || forceAsk > 0;
       if (hasPendingEvent) {
-        let text = 'NOV !';
+        const novStr = sagStrings && typeof sagStrings === 'object' ? sagStrings : {};
+        let text = novStr.hudNovAlertShort || strings.hudNovAlert || 'agy-NOV alert';
         const tone = 'warn';
         if (locked) {
-          text = 'NOV 🔒';
+          text = novStr.hudNovSpecLockShort || strings.hudNovSpecLockShort || 'Spec lock';
         } else if (verifyBlocked) {
-          text = 'NOV ⛔';
+          text = novStr.hudNovVerifyBlockedShort || strings.hudNovVerifyBlockedShort || 'Verify blocked';
         } else if (verifyFail) {
-          text = 'NOV !';
+          text = novStr.hudNovVerifyFailShort || strings.hudNovVerifyFailShort || 'Check failed';
         } else if (drifted > 0) {
-          text = `NOV · Δ${drifted}`;
+          text = formatTpl(novStr.hudNovDriftShort || strings.hudNovDriftShort || '{n} memories to review', { n: drifted });
         } else if (radarAwaiting > 0 || forceAsk > 0) {
-          text = `NOV · ⏳${radarAwaiting + forceAsk}`;
+          text = formatTpl(novStr.hudNovPendingShort || strings.hudNovPendingShort || '{n} pending', { n: radarAwaiting + forceAsk });
         }
-        const novStr = sagStrings && typeof sagStrings === 'object' ? sagStrings : {};
         const extras = [];
         if (locked) extras.push(novStr.hudNovSpecLock || 'Spec Lock');
         if (verifyBlocked) extras.push(novStr.hudNovVerifyBlocked || 'Verify blocked');
@@ -295,10 +297,14 @@
   const PRISM_SHADOW_CSS =
     '#context-card[data-ag-pulse-vial-mode="vial"] .ag-sg-pv-sec{grid-column:2;}' +
     '.ag-sg-pv-sec{padding-top:8px;border-top:1px solid var(--d);display:grid;gap:6px;color:var(--f);font-size:11px;}' +
-    '.ag-sg-pv-head,.ag-sg-pv-title-wrap,.ag-sg-pv-hud,.ag-sg-card-choice{display:flex;align-items:center;flex-wrap:wrap;gap:4px;}' +
+    '.ag-sg-pv-head,.ag-sg-pv-title-wrap,.ag-sg-pv-hud,.ag-sg-card-choice{display:flex;align-items:center;flex-wrap:wrap;gap:5px;}' +
     '.ag-sg-pv-head{justify-content:space-between;}.ag-sg-pv-title{font-weight:600;}' +
     '.ag-sg-pv-act,.ag-sg-pv-link,.ag-sg-pv-bm,.ag-sg-card-choice button{border:1px solid var(--d);border-radius:6px;padding:2px 6px;background:var(--ct);color:inherit;font:inherit;cursor:pointer;}' +
-    '.ag-sg-pv-chip{color:var(--mu);}.ag-sg-card-choice>div{flex-basis:100%;}';
+    '.ag-sg-pv-chip{color:var(--mu);}.ag-sg-pv-chip+.ag-sg-pv-chip::before{content:"·";margin-right:4px;opacity:.55;}' +
+    '.ag-sg-pv-chip[data-tone="warn"],.ag-sg-pv-chip[data-tone="warm"]{color:var(--w,#d97706);}.ag-sg-pv-chip[data-tone="danger"]{color:var(--e,#dc2626);}' +
+    '.ag-sg-pv-details{font-size:11px;}.ag-sg-pv-details>summary{cursor:pointer;color:var(--mu);list-style:none;display:inline-flex;align-items:center;gap:4px;}.ag-sg-pv-details>summary::before{content:"▸";font-size:10px;opacity:.8;}.ag-sg-pv-details[open]>summary::before{content:"▾";}' +
+    '.ag-sg-pv-details>summary:focus-visible{outline:2px solid var(--p,#2563eb);border-radius:4px;}.ag-sg-pv-details-acts{display:flex;flex-wrap:wrap;gap:5px;padding-top:5px;}' +
+    '.ag-sg-card-choice>div{flex-basis:100%;}';
 
   function createStatusPillController(options = {}) {
     const win = options.win || globalRoot;
@@ -353,35 +359,59 @@
     function removeStandalonePill() {
       close();
       resizeObserver?.disconnect();
+      footerHost?.classList?.remove?.('ag-sg-pill-host-rel');
       footerHost = null;
       try { cardEl?.remove?.(); } catch {}
       try { wrapEl?.remove?.(); } catch {}
       wrapEl = pillBtn = segsEl = cardEl = null;
     }
 
+    function isElementTreeVisible(node) {
+      let cur = node;
+      while (cur && cur.nodeType === 1) {
+        if (cur.isConnected === false || cur.hidden || cur.getAttribute?.('aria-hidden') === 'true') return false;
+        if (cur.style?.display === 'none' || cur.style?.visibility === 'hidden') return false;
+        try {
+          const cs = win?.getComputedStyle?.(cur);
+          if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0')) return false;
+        } catch {}
+        cur = cur.parentElement;
+      }
+      return true;
+    }
+
     function findFooterHost(scope = getScope()) {
       if (!doc) return null;
-      const root = scope && scope.isConnected !== false ? scope : doc;
+      const root = scope && scope.isConnected !== false && isElementTreeVisible(scope) ? scope : doc;
       const pick = (container, sel) => {
         if (!container || typeof container.querySelectorAll !== 'function') return null;
         const nodes = container.querySelectorAll(sel) || [];
         for (let i = 0; i < nodes.length; i += 1) {
-          if (!ctxSrc?.isSidebarOrAuxiliaryNode?.(nodes[i])) return nodes[i];
+          const n = nodes[i];
+          if (!ctxSrc?.isSidebarOrAuxiliaryNode?.(n) && isElementTreeVisible(n)) return n;
         }
         return null;
       };
       return (
         pick(root, '.agy-composer-footer') ||
         pick(root, '[data-testid="agent-input-box"] .composer-foot') ||
-        (!activePaneEl && root !== doc ? pick(doc, '.agy-composer-footer') || pick(doc, '[data-testid="agent-input-box"] .composer-foot') : null)
+        (root !== doc ? pick(doc, '.agy-composer-footer') || pick(doc, '[data-testid="agent-input-box"] .composer-foot') : null)
       );
     }
 
     function findPrismPulseHosts() {
       if (!doc || typeof doc.querySelectorAll !== 'function') return [];
-      return Array.from(
+      const hosts = Array.from(
         doc.querySelectorAll('#ag-prism-pulse-bar, [data-ag-prism-pulse-bar="true"], #ag-pulse-status-bar, [data-ag-pulse-bar="true"]') || []
       );
+      const visible = hosts.filter((h) => Boolean(h && h.isConnected !== false && isElementTreeVisible(h)));
+      if (!visible.length) return [];
+      const scope = getScope();
+      if (scope && scope !== doc) {
+        if (!isElementTreeVisible(scope)) return [];
+        return visible.filter((h) => scope.contains?.(h));
+      }
+      return visible;
     }
 
     function closePrismContextCard(sr) {
@@ -450,10 +480,32 @@
 
     function syncPrismContextCards(cfg, strings) {
       const hosts = findPrismPulseHosts();
+      const hostSet = new Set(hosts);
+      for (const oldHost of Array.from(embeddedShadowHosts)) {
+        if (!hostSet.has(oldHost) || oldHost?.isConnected === false || !oldHost?.shadowRoot) {
+          try {
+            const oldSr = oldHost?.shadowRoot;
+            oldSr?.getElementById?.(PRISM_STYLE_ID)?.remove?.();
+            oldSr?.querySelectorAll?.(`[data-testid="${PRISM_SEC_TESTID}"]`)?.forEach?.((n) => n.remove?.());
+          } catch {}
+          embeddedShadowHosts.delete(oldHost);
+        }
+      }
+
       let embeddedCount = 0;
       const bmCount = Number(lastState.bookmarkCount) || 0;
       const thText = cfg.compactThreshold === 'off' ? strings.cfgThresholdOff : `${cfg.compactThreshold}%`;
       const chipSegs = lastSegments.filter((seg) => seg.id !== 'ctx' && seg.id !== 'bookmarks' && seg.id !== 'brand');
+      const sig = JSON.stringify([
+        thText,
+        bmCount,
+        Boolean(options.onOpenVault),
+        Boolean(options.onCleanRestart),
+        chipSegs.map((s) => `${s.id}:${s.text}:${s.tone}`),
+        strings.pvAutoCompactTitle,
+        A().restart,
+        strings.cardOpenSettingsBtn || '',
+      ]);
 
       for (const host of hosts) {
         const sr = host?.shadowRoot;
@@ -468,6 +520,8 @@
           st.id = PRISM_STYLE_ID;
           st.textContent = PRISM_SHADOW_CSS;
           sr.appendChild(st);
+        } else if (st.textContent !== PRISM_SHADOW_CSS) {
+          st.textContent = PRISM_SHADOW_CSS;
         }
 
         // Reuse or create embedded section right before #context-note inside #context-card
@@ -484,10 +538,18 @@
           }
         }
 
-        if (choiceEl?.parentElement === sec) {
+        if (choiceEl?.parentElement === sec || sec._agSig === sig) {
+          embeddedShadowHosts.add(host);
           embeddedCount += 1;
           continue;
         }
+
+        const prevDetailsOpen = Boolean(sec.querySelector?.('details')?.open);
+        const focusedDet = sr.activeElement?.getAttribute?.('data-ag-sg-pv-details') ? '1' : null;
+        const focusedAct = sr.activeElement && sec.contains?.(sr.activeElement)
+          ? sr.activeElement.getAttribute?.('data-ag-sg-pv-act')
+          : null;
+        sec._agSig = sig;
         while (sec.firstChild) sec.removeChild(sec.firstChild);
 
         const head = mk('div', 'ag-sg-pv-head');
@@ -499,13 +561,6 @@
           titleWrap.appendChild(mkBtn('ag-sg-pv-bm', `★ ${bmCount}`, { 'data-ag-sg-pv-act': 'open-vault' }, () => { closePrismContextCard(sr); options.onOpenVault(); }));
         }
         head.appendChild(titleWrap);
-        if (typeof options.onCleanRestart === 'function') {
-          const cb = mkBtn('ag-sg-pv-act', A().restart, { 'data-ag-sg-pv-act': 'clean-restart' }, (ev) => {
-            showAction('clean-restart', sec, ctxSrc.findPaneRootForNode?.(host, doc) || getScope(), () => closePrismContextCard(sr), ev.currentTarget);
-          });
-          cb.title = strings.clearKeepTip;
-          head.appendChild(cb);
-        }
         sec.appendChild(head);
 
         const hudRow = mk('div', 'ag-sg-pv-hud');
@@ -518,7 +573,31 @@
           }
         }
         sec.appendChild(hudRow);
-        sec.appendChild(mkBtn('ag-sg-pv-link', strings.cardOpenSettingsBtn || 'Full Settings →', { 'data-ag-sg-pv-act': 'open-settings' }, () => { closePrismContextCard(sr); options.onOpenSettings?.('conversation'); }));
+        if (typeof options.onCleanRestart === 'function') {
+          const pvDet = doc.createElement('details');
+          pvDet.className = 'ag-sg-pv-details';
+          pvDet.setAttribute('data-testid', 'ag-sg-pv-details');
+          pvDet.open = prevDetailsOpen;
+          const pvSum = doc.createElement('summary');
+          pvSum.setAttribute('data-ag-sg-pv-details', '1');
+          pvSum.textContent = A().details || strings.cardDetailsSummary || 'Usage details';
+          const pvActs = doc.createElement('div');
+          pvActs.className = 'ag-sg-pv-details-acts';
+          const cb = mkBtn('ag-sg-pv-act', A().restart, { 'data-ag-sg-pv-act': 'clean-restart' }, (ev) => {
+            showAction('clean-restart', sec, ctxSrc.findPaneRootForNode?.(host, doc) || getScope(), () => closePrismContextCard(sr), ev.currentTarget);
+          });
+          cb.title = strings.clearKeepTip;
+          pvActs.appendChild(cb);
+          pvDet.appendChild(pvSum);
+          pvDet.appendChild(pvActs);
+          sec.appendChild(pvDet);
+        }
+        sec.appendChild(mkBtn('ag-sg-pv-link', strings.cardOpenSettingsBtn || 'Compact Settings →', { 'data-ag-sg-pv-act': 'open-settings' }, () => { closePrismContextCard(sr); options.onOpenSettings?.('conversation', 'compactThreshold'); }));
+        if (focusedDet) {
+          try { sec.querySelector?.('[data-ag-sg-pv-details="1"]')?.focus?.(); } catch {}
+        } else if (focusedAct) {
+          try { sec.querySelector?.(`[data-ag-sg-pv-act="${focusedAct}"]`)?.focus?.(); } catch {}
+        }
 
         embeddedShadowHosts.add(host);
         embeddedCount += 1;
@@ -601,7 +680,7 @@
       const cid = snap?.cascadeId;
       const wasOpen = cardEl.querySelector?.('details')?.open;
       const sig = JSON.stringify([lang, model, selectedQuotaGroupId, groups.map((g) => g.id), shownRows, mods, cid, ctxPct,
-        snap?.usedTokens, snap?.maxTokens, th, watch?.estimatedTurnsLeft, watch?.lastTurnElapsedSec, lastState.hasDraft,
+        snap?.usedTokens, snap?.maxTokens, cfg.compactThreshold, cfg.compactTriggerMode, watch?.estimatedTurnsLeft, watch?.lastTurnElapsedSec, lastState.hasDraft,
         lastSegments.map((seg) => seg.text), lastState.quota?.localEstimate, telemetry?.active5hSteps, telemetry?.active7dSteps, telemetry?.active5hSessions,
         obs?.rateLimited, obs?.bucket, bmCount]);
       if (sig === cardSignature) return;
@@ -614,6 +693,7 @@
 
       const head = mk('div', 'ag-sg-card-head');
       head.appendChild(mk('strong', 'ag-sg-card-title', a.title, { id: 'ag-sg-card-title' }));
+      const headRight = mk('div', 'ag-sg-card-head-right');
       if (mods.quotaPulse && groups.length > 1) {
         const tabs = mk('div', 'ag-sag-qtabs');
         for (const item of [{ id: '', shortName: a.follow }, ...groups]) {
@@ -622,33 +702,72 @@
             'data-ag-sag-qgroup': item.id, 'aria-pressed': String(item.id === selectedQuotaGroupId),
           }, () => { selectedQuotaGroupId = item.id; cardSignature = ''; sync(); }));
         }
-        head.appendChild(tabs);
+        headRight.appendChild(tabs);
       }
+      headRight.appendChild(
+        mkBtn('ag-sg-card-close', '×', {
+          'data-testid': 'ag-sg-card-close',
+          'aria-label': a.closeBtn || a.cancel,
+          title: a.closeBtn || a.cancel,
+        }, () => {
+          close();
+          pillBtn?.focus?.();
+        })
+      );
+      head.appendChild(headRight);
       cardEl.appendChild(head);
+
+      const bodyEl = mk('div', 'ag-sg-card-body');
+      const local = lastState.quota?.localEstimate;
+      const softLimits = lastState.quotaSummary?.limits || {};
 
       if (mods.quotaPulse) {
         const section = mk('section', 'ag-sag-qsec', undefined, { 'data-testid': 'ag-sag-quota-section' });
-        if (obs?.rateLimited && obs.bucket === 'unknown' && !groups.length) {
-          section.appendChild(mk('div', '', `${a.limited} · ${a.observed}`));
-        }
-        for (const row of shownRows) {
-          const five = row.window === '5h';
-          const line = mk('div', 'ag-sag-qrow', undefined, { 'data-ag-sag-card-metric': five ? 'quota' : 'quota-7d' });
-          const value = row.state ? a[row.state] : row.remaining === null ? a.unknown : formatTpl(a.remain, { pct: row.remaining });
-          const label = five ? a.five : a.week;
-          line.appendChild(mk('span', '', row.source === 'observed' ? `${label} · ${a.observed}` : label));
-          line.appendChild(mk('strong', 'ag-sag-qval', value));
-          line.appendChild(mk('span', 'ag-sag-qtime', row.time ? formatTpl(a.reset, { time: row.time }) : ''));
-          const track = mk('div', 'ag-sag-quota-bar', undefined, { 'aria-hidden': 'true' });
-          if (row.remaining > 0) {
-            const fill = mk('span', 'ag-sag-quota-bar-fill', undefined, { 'data-tone': remainingTone(row.remaining) });
-            if (fill.style) fill.style.width = `${row.remaining}%`;
-            track.appendChild(fill);
+        const hasSignal = Boolean(
+          (obs?.rateLimited && obs.bucket === 'unknown' && !groups.length) ||
+          shownRows.some((r) => r.remaining !== null || Boolean(r.time) || r.state === 'limited' || r.state === 'waiting')
+        );
+        if (!hasSignal) {
+          section.appendChild(mk('div', 'ag-sag-qempty', a.noQuotaData || 'Model quota not reported yet; tracking turns locally.'));
+          if (local) {
+            section.appendChild(
+              mk(
+                'div',
+                'ag-sag-qlocal',
+                formatTpl(a.localQuotaTurns || 'Local counter · 5h: {t5h}/{l5h} turns · 7d: {t7d}/{l7d} turns', {
+                  t5h: local.turns5h ?? 0,
+                  l5h: softLimits.softTurns5h || cfg.quotaSoftTurns5h || 60,
+                  t7d: local.turns7d ?? 0,
+                  l7d: softLimits.softTurns7d || cfg.quotaSoftTurns7d || 350,
+                })
+              )
+            );
           }
-          line.appendChild(track);
-          section.appendChild(line);
+        } else {
+          if (obs?.rateLimited && obs.bucket === 'unknown' && !groups.length) {
+            section.appendChild(mk('div', 'ag-sag-qempty', `${a.limited} · ${a.observed}`));
+          }
+          for (const row of shownRows) {
+            const five = row.window === '5h';
+            const line = mk('div', 'ag-sag-qrow', undefined, { 'data-ag-sag-card-metric': five ? 'quota' : 'quota-7d' });
+            const value = row.state ? a[row.state] : row.remaining === null ? (row.time ? a.unknown : (a.windowEmpty || a.unknown)) : formatTpl(a.remain, { pct: row.remaining });
+            const label = five ? a.five : a.week;
+            line.appendChild(mk('span', '', row.source === 'observed' ? `${label} · ${a.observed}` : label));
+            line.appendChild(mk('strong', 'ag-sag-qval', value));
+            line.appendChild(mk('span', 'ag-sag-qtime', row.time ? formatTpl(a.reset, { time: row.time }) : ''));
+            if (row.remaining !== null || row.state === 'limited') {
+              const track = mk('div', 'ag-sag-quota-bar', undefined, { 'aria-hidden': 'true' });
+              if (row.remaining > 0) {
+                const fill = mk('span', 'ag-sag-quota-bar-fill', undefined, { 'data-tone': remainingTone(row.remaining) });
+                if (fill.style) fill.style.width = `${row.remaining}%`;
+                track.appendChild(fill);
+              }
+              line.appendChild(track);
+            }
+            section.appendChild(line);
+          }
         }
-        cardEl.appendChild(section);
+        bodyEl.appendChild(section);
       }
 
       if (mods.compactGuard) {
@@ -675,10 +794,23 @@
         if (Number.isFinite(snap?.usedTokens) && Number.isFinite(snap?.maxTokens)) {
           readout.appendChild(mk('span', '', `${ctxSrc.formatTokens(snap.usedTokens)} / ${ctxSrc.formatTokens(snap.maxTokens)}`));
         }
-        if (th > 0) readout.appendChild(mk('span', '', formatTpl(a.auto, { pct: th })));
+        if (cfg.compactThreshold === 'off') {
+          readout.appendChild(mk('span', '', a.autoOff || 'Auto-compact is off'));
+        } else if (th > 0) {
+          const tMode = cfg.compactTriggerMode || 'auto-silent';
+          const autoTpl =
+            tMode === 'confirm'
+              ? a.autoConfirm || a.auto
+              : tMode === 'fill-only'
+                ? a.autoFill || a.auto
+                : tMode === 'auto-countdown'
+                  ? a.autoCountdown || a.auto
+                  : a.auto;
+          readout.appendChild(mk('span', '', formatTpl(autoTpl, { pct: th })));
+        }
         section.appendChild(bottle);
         section.appendChild(readout);
-        cardEl.appendChild(section);
+        bodyEl.appendChild(section);
       }
 
       const details = mk('details', 'ag-sag-card-details');
@@ -695,17 +827,30 @@
       const elapsed = watch?.lastTurnElapsedSec;
       if (mods.sessionWatchdog && elapsed > 0) note(formatTpl(a.elapsed, { time: elapsed < 60 ? `${elapsed}s` : formatDurationMMSS(elapsed) }), 'ag-sg-card-meta');
       if (mods.sessionWatchdog && watch?.estimatedTurnsLeft > 0) note(formatTpl(a.estimate, { n: watch.estimatedTurnsLeft }));
-      const local = lastState.quota?.localEstimate;
-      if (mods.quotaPulse && local) note(`${a.local} · ${a.five}: ${local.turns5h ?? 0} · ${a.week}: ${local.turns7d ?? 0}`);
+      if (mods.quotaPulse && local) {
+        note(
+          formatTpl(a.localQuotaTurns || 'Local counter · 5h: {t5h}/{l5h} turns · 7d: {t7d}/{l7d} turns', {
+            t5h: local.turns5h ?? 0,
+            l5h: softLimits.softTurns5h || cfg.quotaSoftTurns5h || 60,
+            t7d: local.turns7d ?? 0,
+            l7d: softLimits.softTurns7d || cfg.quotaSoftTurns7d || 350,
+          })
+        );
+      }
       if (mods.draftGuard && lastState.hasDraft) note(a.saved);
       for (const seg of lastSegments) {
         if (!['ctx', 'quota', 'quota-7d', 'brand', 'bookmarks'].includes(seg.id)) note(seg.title || seg.text);
       }
+      const detailActs = mk('div', 'ag-sag-card-details-acts');
       if (bmCount && mods.outlineBookmarks && options.onOpenVault) {
-        inner.appendChild(mkBtn('ag-sg-btn', `${a.bookmarks} · ${bmCount}`, { 'data-ag-sg-card-act': 'open-vault' }, () => {
+        detailActs.appendChild(mkBtn('ag-sg-btn', `${a.bookmarks} · ${bmCount}`, { 'data-ag-sg-card-act': 'open-vault' }, () => {
           close(); options.onOpenVault();
         }));
       }
+      if (options.onCleanRestart) {
+        detailActs.appendChild(mkBtn('ag-sg-btn', a.restart, { 'data-ag-sg-card-act': 'clean-restart' }, (ev) => showAction('clean-restart', cardEl, getScope(), close, ev.currentTarget)));
+      }
+      if (detailActs.children.length) inner.appendChild(detailActs);
       if (telemetry && [telemetry.active5hSessions, telemetry.active5hSteps, telemetry.active7dSteps].some(Number.isFinite)) {
         note(`${a.five} · ${formatTpl(a.activity, { sessions: telemetry.active5hSessions ?? '—', steps: telemetry.active5hSteps ?? '—' })}`);
         note(`${a.week} · ${formatTpl(a.activity, { sessions: '—', steps: telemetry.active7dSteps ?? '—' })}`);
@@ -716,49 +861,55 @@
       const bd = mods.compactGuard ? lastBreakdownCache?.data : null;
       if (bd?.totalChars > 0) {
         const lens = mk('div', 'ag-sag-ctx-lens', undefined, { 'data-testid': 'ag-sag-ctx-lens' });
-          const bar = mk('div', 'ag-sag-ctx-bar');
-          const segDefs = [
-            { kind: 'user', pct: bd.shares.userPct, label: a.user },
-            { kind: 'assistant', pct: bd.shares.assistantPct, label: a.reply },
-            { kind: 'code', pct: bd.shares.codeToolsPct, label: a.tools },
-          ];
-          for (const sd of segDefs) {
-            if (sd.pct <= 0) continue;
-            const part = mk('span', 'ag-sag-ctx-bar-seg', undefined, { 'data-kind': sd.kind });
-            if (part.style) part.style.width = `${sd.pct}%`;
-            part.title = `${sd.label} ${sd.pct}%`;
-            bar.appendChild(part);
-          }
-          lens.appendChild(bar);
-          lens.appendChild(
-            mk(
-              'div',
-              'ag-sag-ctx-legend',
-              segDefs.map(({ label, pct }) => `${label} ${pct}%`).join(' · ')
-            )
-          );
-          if (bd.topTurns && bd.topTurns.length > 0) {
-            const topRow = mk('div', 'ag-sag-ctx-top-turns', undefined, { 'data-testid': 'ag-sag-ctx-top-turns' });
-            for (const tt of bd.topTurns) {
-              const jb = mkBtn('ag-sag-ctx-turn-chip', `#${tt.turnNum} · ${tt.pctOfChat}%`, { 'data-ag-sag-jump-turn': String(tt.turnNum) }, () => {
+        lens.appendChild(mk('div', 'ag-sag-ctx-legend', a.lensHint || 'Page text breakdown by characters (separate from model context capacity)'));
+        const bar = mk('div', 'ag-sag-ctx-bar');
+        const segDefs = [
+          { kind: 'user', pct: bd.shares.userPct, label: a.user },
+          { kind: 'assistant', pct: bd.shares.assistantPct, label: a.reply },
+          { kind: 'code', pct: bd.shares.codeToolsPct, label: a.tools },
+        ];
+        for (const sd of segDefs) {
+          if (sd.pct <= 0) continue;
+          const part = mk('span', 'ag-sag-ctx-bar-seg', undefined, { 'data-kind': sd.kind });
+          if (part.style) part.style.width = `${sd.pct}%`;
+          part.title = `${sd.label} ${sd.pct}%`;
+          bar.appendChild(part);
+        }
+        lens.appendChild(bar);
+        lens.appendChild(
+          mk(
+            'div',
+            'ag-sag-ctx-legend',
+            segDefs.map(({ label, pct }) => `${label} ${pct}%`).join(' · ')
+          )
+        );
+        if (bd.topTurns && bd.topTurns.length > 0) {
+          const topRow = mk('div', 'ag-sag-ctx-top-turns', undefined, { 'data-testid': 'ag-sag-ctx-top-turns' });
+          for (const tt of bd.topTurns) {
+            const jb = mkBtn(
+              'ag-sag-ctx-turn-chip',
+              formatTpl(a.turnShareChip || 'Turn {n} · ~{pct}% of page', { n: tt.turnNum, pct: tt.pctOfChat }),
+              { 'data-ag-sag-jump-turn': String(tt.turnNum) },
+              () => {
                 close();
                 try { tt.node?.scrollIntoView?.({ behavior: 'smooth', block: 'center' }); } catch {}
-              });
-              jb.title = `#${tt.turnNum} (~${ctxSrc.formatTokens(tt.estTokens)}) ${tt.preview || ''}`.trim();
-              topRow.appendChild(jb);
-            }
-            lens.appendChild(topRow);
+              }
+            );
+            jb.title = `#${tt.turnNum} (~${ctxSrc.formatTokens(tt.estTokens)}) ${tt.preview || ''}`.trim();
+            topRow.appendChild(jb);
           }
-          inner.appendChild(lens);
+          lens.appendChild(topRow);
+        }
+        inner.appendChild(lens);
       }
       details.appendChild(inner);
-      cardEl.appendChild(details);
+      bodyEl.appendChild(details);
+      cardEl.appendChild(bodyEl);
 
       const foot = mk('div', 'ag-sg-card-foot');
       const addAct = (label, action, cb) => foot.appendChild(mkBtn('ag-sg-btn', label, { 'data-ag-sg-card-act': action }, cb));
       if (mods.compactGuard && options.onCompactNow) addAct(a.compact, 'compact-now', (ev) => showAction('compact-now', cardEl, getScope(), close, ev.currentTarget));
-      if (options.onCleanRestart) addAct(a.restart, 'clean-restart', (ev) => showAction('clean-restart', cardEl, getScope(), close, ev.currentTarget));
-      if (options.onOpenSettings) addAct(a.settings, 'open-settings', () => { close(); options.onOpenSettings('overview'); });
+      if (options.onOpenSettings) addAct(a.compactSettings || a.settings, 'open-settings', () => { close(); options.onOpenSettings('conversation', 'compactThreshold'); });
       if (foot.children.length) cardEl.appendChild(foot);
       if (focusAttr && focusValue != null) {
         Array.from(cardEl.querySelectorAll?.(`[${focusAttr}]`) || []).find((el) => el.getAttribute(focusAttr) === focusValue)?.focus?.();
@@ -770,7 +921,7 @@
       if (!rect?.width || !doc.body) return;
       if (cardEl.parentElement !== doc.body) doc.body.appendChild(coexist.markOwnedNoTranslate(cardEl));
       const vw = win.innerWidth || 1280, vh = win.innerHeight || 800;
-      const width = Math.min(360, vw - 28);
+      const width = Number(cardEl.offsetWidth) || Math.min(360, vw - 24);
       cardEl.setAttribute('data-portal', '1');
       cardEl.style.left = `${Math.max(12, Math.min(vw - width - 12, Math.round(rect.right - width)))}px`;
       const above = rect.top - 10, below = vh - rect.bottom - 10;
@@ -803,34 +954,42 @@
         edge = Math.max(edge, box.right);
       }
 
+      const setSegCompactMode = (isCompact) => {
+        for (const node of segsEl?.children || []) {
+          if (!node?._labelEl) continue;
+          node._labelEl.textContent = isCompact ? (node._shortText || node._fullText) : node._fullText;
+        }
+      };
+
       if (available >= 32) {
+        const hostPos = (() => {
+          try { return win?.getComputedStyle?.(footerHost)?.position || ''; } catch { return ''; }
+        })();
+        if (!hostPos || hostPos === 'static') {
+          footerHost.classList?.add?.('ag-sg-pill-host-rel');
+        }
         wrapEl.setAttribute('data-overlay', '1');
         wrapEl.removeAttribute('data-row');
         wrapEl.style.left = wrapEl.style.top = '0px';
-        const setSegCompactMode = (isCompact) => {
-          for (const node of segsEl?.children || []) {
-            if (!node?._labelEl) continue;
-            node._labelEl.textContent = isCompact ? (node._shortText || node._fullText) : node._fullText;
-          }
-        };
-        for (const mode of ['0', '1', '2']) {
+        for (const mode of ['0', '1']) {
           setSegCompactMode(mode !== '0');
           pillBtn.setAttribute('data-compact', mode);
           const width = wrapEl.getBoundingClientRect?.().width;
           if (width > 0 && width + 8 <= available) {
             if (wrapEl.parentElement !== footerHost) coexist.safeInsertBefore(footerHost, wrapEl, groups.at(-1));
+            const curRect = footerHost.getBoundingClientRect?.() || rect;
             const origin = wrapEl.getBoundingClientRect();
             // The absolute containing block can start inside the viewport.
             const scaleX = wrapEl.offsetWidth ? origin.width / wrapEl.offsetWidth : 1;
             const scaleY = wrapEl.offsetHeight ? origin.height / wrapEl.offsetHeight : 1;
             wrapEl.style.left = `${(end - origin.width - 4 - origin.left) / scaleX}px`;
-            wrapEl.style.top = `${(rect.top + (rect.height - origin.height) / 2 - origin.top) / scaleY}px`;
+            wrapEl.style.top = `${(curRect.top + (curRect.height - origin.height) / 2 - origin.top) / scaleY}px`;
             if (cardOpen) positionCard();
             return;
           }
         }
       }
-      pillBtn.setAttribute('data-compact', '2');
+      footerHost.classList?.remove?.('ag-sg-pill-host-rel');
       wrapEl.setAttribute('data-row', '1');
       wrapEl.removeAttribute('data-overlay');
       wrapEl.style.left = wrapEl.style.top = '';
@@ -842,6 +1001,15 @@
       }
       if (anchor.parentElement && wrapEl.parentElement !== anchor.parentElement) {
         coexist.safeInsertBefore(anchor.parentElement, wrapEl, anchor.nextSibling);
+      }
+      const rowAvail = Math.max(80, Math.min(rect.width, (win.innerWidth || rect.right) - 24));
+      setSegCompactMode(false);
+      pillBtn.setAttribute('data-compact', '0');
+      const fullW = pillBtn.getBoundingClientRect?.().width || 0;
+      if (fullW > rowAvail) {
+        setSegCompactMode(true);
+        const shortW = pillBtn.getBoundingClientRect?.().width || 0;
+        pillBtn.setAttribute('data-compact', shortW > rowAvail ? '2' : '1');
       }
       if (cardOpen) positionCard();
     }
@@ -855,8 +1023,10 @@
       }
       ensureStyle();
 
-      if (!wrapEl || footerHost !== footer || wrapEl.isConnected === false) {
-        if (wrapEl) removeStandalonePill();
+      if (wrapEl && (footerHost !== footer || wrapEl.isConnected === false || !isElementTreeVisible(wrapEl) || !isElementTreeVisible(footerHost))) {
+        removeStandalonePill();
+      }
+      if (!wrapEl) {
         footerHost = footer;
         wrapEl = coexist.markOwnedNoTranslate(mk('div', 'ag-sg-pill-wrap', undefined, { 'data-testid': 'ag-sg-pill-wrap', 'data-overlay': '1' }));
         pillBtn = mkBtn('ag-sg-status-pill', undefined, { 'data-testid': PILL_TESTID, 'aria-haspopup': 'dialog', 'aria-expanded': 'false', 'aria-controls': CARD_TESTID, 'data-compact': '0' }, toggle);
@@ -897,9 +1067,9 @@
 
       const ctxSeg = segs.find((seg) => seg.id === 'ctx');
       const quotas = segs.filter((seg) => seg.id === 'quota' || seg.id === 'quota-7d');
-      const important = segs.find((seg) => seg.id === 'eta' || seg.id === 'nov' || seg.id === 'autoAccept');
+      const importants = segs.filter((seg) => seg.id === 'autoAccept' || seg.id === 'eta' || seg.id === 'nov');
       const [primaryQuota, ...otherQuotas] = quotas;
-      const shown = [primaryQuota, ctxSeg, ...otherQuotas, important].filter(Boolean);
+      const shown = [primaryQuota, ctxSeg, ...otherQuotas, ...importants].filter(Boolean);
       if (!shown.length) shown.push({ id: 'brand', text: 'agy-Sag', tone: 'idle' });
       pillBtn.setAttribute('data-tone', ctxSeg?.tone || primaryQuota?.tone || 'idle');
       pillBtn.setAttribute('aria-expanded', String(cardOpen));
@@ -913,7 +1083,7 @@
       while (segsEl.firstChild) segsEl.removeChild(segsEl.firstChild);
       for (const seg of shown) {
         const segEl = mk('span', 'ag-sag-hud-seg', undefined, { 'data-ag-sag-hud-seg': seg.id, 'data-tone': seg.tone });
-        if (seg === ctxSeg || seg === primaryQuota || shown.length === 1) segEl.setAttribute('data-keep', '1');
+        if (seg === ctxSeg || seg === primaryQuota || seg.id === 'autoAccept' || seg.id === 'eta' || shown.length === 1) segEl.setAttribute('data-keep', '1');
         if (seg.title) segEl.title = seg.title;
 
         if (seg.id === 'ctx') {

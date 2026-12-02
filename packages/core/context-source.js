@@ -72,7 +72,8 @@
         if (frac === null && used !== null) frac = used / max;
         if (used === null && frac !== null) used = Math.round(frac * max);
         if (isWindowEstimate(frac)) {
-          return { source: 'nov-xray', usedFraction: frac, usedTokens: used, maxTokens: max, compactedCount: Number(xray.compactedCount) || 0, compacted: Boolean(xray.compacted) };
+          const tc = isFiniteNum(xray.turnCount) ? Math.max(0, Math.round(xray.turnCount)) : isFiniteNum(snap.turnCount) ? Math.max(0, Math.round(snap.turnCount)) : null;
+          return { source: 'nov-xray', usedFraction: frac, usedTokens: used, maxTokens: max, compactedCount: Number(xray.compactedCount) || 0, compacted: Boolean(xray.compacted), ...(tc !== null ? { turnCount: tc } : {}) };
         }
       }
     }
@@ -85,6 +86,7 @@
     let used = isFiniteNum(s.usedTokens) ? s.usedTokens : isFiniteNum(snap.usedTokens) ? snap.usedTokens : null;
     let frac = isFiniteNum(s.usedFraction) ? s.usedFraction : isFiniteNum(snap.usedFraction) ? snap.usedFraction : null;
     const stepCount = isFiniteNum(s.stepCount) ? Math.max(0, Math.round(s.stepCount)) : isFiniteNum(snap.stepCount) ? Math.max(0, Math.round(snap.stepCount)) : null;
+    const turnCount = isFiniteNum(s.turnCount) ? Math.max(0, Math.round(s.turnCount)) : isFiniteNum(snap.turnCount) ? Math.max(0, Math.round(snap.turnCount)) : null;
     const bytes = isFiniteNum(s.bytes) ? Math.max(0, Math.round(s.bytes)) : isFiniteNum(snap.bytes) ? Math.max(0, Math.round(snap.bytes)) : null;
 
     if (used === null && frac === null) {
@@ -103,6 +105,7 @@
       maxTokens: max,
       compactedCount: Number(s.compactedCount) || 0,
       compacted: Boolean(s.compacted),
+      ...(turnCount !== null ? { turnCount } : {}),
       ...(stepCount !== null ? { stepCount } : {}),
       ...(bytes !== null ? { bytes } : {}),
     };
@@ -621,9 +624,23 @@
     const draft = readComposerDraft(doc, scopeEl);
     const localSnap = getLocalTelemetrySnapshot(opts.nowMs);
     const telemetryMeta = extractTelemetrySummary(localSnap);
+    const resolvedTurnCount = (() => {
+      try {
+        const convView = resolveActiveConversationView(doc, scopeEl);
+        const turns = convView?.querySelectorAll?.('[data-testid="user-message-bubble"]') || [];
+        return turns.length > 0 ? turns.length : null;
+      } catch {
+        return null;
+      }
+    })();
     const attachTelemetry = (res) => {
-      if (!res || !telemetryMeta || res.telemetry) return res;
-      return { ...res, telemetry: { ...telemetryMeta, dataSource: res.source || telemetryMeta.dataSource } };
+      if (!res) return res;
+      let out = res;
+      if (!isFiniteNum(out.turnCount) && isFiniteNum(resolvedTurnCount)) {
+        out = { ...out, turnCount: resolvedTurnCount };
+      }
+      if (!telemetryMeta || out.telemetry) return out;
+      return { ...out, telemetry: { ...telemetryMeta, dataSource: out.source || telemetryMeta.dataSource } };
     };
 
     // 1) Custom injected provider (used by host integrators & workbench simulator)
@@ -643,6 +660,7 @@
           model: custom.model || '',
           compactedCount: Number(custom.compactedCount) || 0,
           compacted: Boolean(custom.compacted),
+          ...(isFiniteNum(custom.turnCount) ? { turnCount: Number(custom.turnCount) } : {}),
           source: custom.source || 'custom',
           ...(custom.telemetry ? { telemetry: custom.telemetry } : {}),
         });
@@ -699,20 +717,13 @@
     // 4) Read-only local disk / agy-NOV X-Ray telemetry snapshot (30s TTL cache)
     const fromLocal = resolveFromLocalTelemetry(localSnap, cascadeId);
     if (fromLocal) {
-      const tel = telemetryMeta || {
-        active5hSessions: 0,
-        active5hSteps: 0,
-        active7dSteps: 0,
-        dataSource: fromLocal.source,
-      };
-      return {
+      return attachTelemetry({
         cascadeId,
         streaming,
         draft,
         ...fromLocal,
         usedPct: Math.round(Math.max(0, fromLocal.usedFraction) * 100),
-        telemetry: { ...tel, dataSource: fromLocal.source },
-      };
+      });
     }
 
     // 5) Lightweight native active conversation DOM fallback

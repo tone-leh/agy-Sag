@@ -545,9 +545,10 @@ export async function requestGracefulQuit({
   nowFn = () => Date.now(),
   timeoutMs = DEFAULT_GRACEFUL_QUIT_TIMEOUT_MS,
   pollMs = DEFAULT_GRACEFUL_POLL_MS,
+  isAbortedFn = null,
 } = {}) {
   if (!Array.isArray(processes) || processes.length === 0) {
-    return { ok: true, exitedPids: [] };
+    return { ok: true, signaled: false, exitedPids: [] };
   }
 
   // Strictly require non-empty commandLine matching Antigravity main executable identity
@@ -563,9 +564,21 @@ export async function requestGracefulQuit({
   if (candidateProcesses.length !== processes.length || candidateProcesses.length === 0) {
     return {
       ok: false,
+      signaled: false,
       code: 'PROCESS_IDENTITY_MISMATCH',
       error: 'Refusing graceful quit: target process list lacks valid Antigravity main executable identity',
       remainingPids: processes.map((p) => p?.pid).filter(Boolean),
+    };
+  }
+
+  if (typeof isAbortedFn === 'function' && isAbortedFn()) {
+    return {
+      ok: false,
+      aborted: true,
+      signaled: false,
+      code: 'ABORTED_BEFORE_SIGNAL',
+      error: 'Graceful quit aborted before probing target processes',
+      remainingPids: candidateProcesses.map((p) => Number(p.pid)),
     };
   }
 
@@ -636,25 +649,59 @@ export async function requestGracefulQuit({
     verifiedProcesses.push(proc);
   }
 
-  if (verifiedProcesses.length === 0) {
-    return { ok: true, exitedPids: alreadyExitedPids };
+  if (typeof isAbortedFn === 'function' && isAbortedFn()) {
+    return {
+      ok: false,
+      aborted: true,
+      signaled: false,
+      code: 'ABORTED_BEFORE_SIGNAL',
+      error: 'Graceful quit aborted before signaling Antigravity',
+      remainingPids: verifiedProcesses.map((p) => Number(p.pid)),
+    };
   }
 
+  if (verifiedProcesses.length === 0) {
+    return { ok: true, signaled: false, exitedPids: alreadyExitedPids };
+  }
+
+  let signaledCount = 0;
   try {
     if (platform === 'darwin') {
       for (const proc of verifiedProcesses) {
+        if (signaledCount === 0 && typeof isAbortedFn === 'function' && isAbortedFn()) {
+          return {
+            ok: false,
+            aborted: true,
+            signaled: false,
+            code: 'ABORTED_BEFORE_SIGNAL',
+            error: 'Graceful quit aborted before signaling Antigravity',
+            remainingPids: verifiedProcesses.map((p) => Number(p.pid)),
+          };
+        }
         const pid = Number(proc.pid);
         let terminatedViaAppKit = false;
         try {
           const jxa = `ObjC.import("AppKit"); const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(${pid}); if (!app || app.isNil()) throw new Error("PID_NOT_FOUND"); if (!app.terminate()) throw new Error("TERMINATE_REFUSED");`;
           await execFileFn('osascript', ['-l', 'JavaScript', '-e', jxa]);
           terminatedViaAppKit = true;
+          signaledCount += 1;
         } catch {
           terminatedViaAppKit = false;
         }
         if (!terminatedViaAppKit) {
+          if (signaledCount === 0 && typeof isAbortedFn === 'function' && isAbortedFn()) {
+            return {
+              ok: false,
+              aborted: true,
+              signaled: false,
+              code: 'ABORTED_BEFORE_SIGNAL',
+              error: 'Graceful quit aborted before signaling Antigravity',
+              remainingPids: verifiedProcesses.map((p) => Number(p.pid)),
+            };
+          }
           try {
             killFn(pid, 'SIGTERM');
+            signaledCount += 1;
           } catch (err) {
             if (err?.code === 'ESRCH' || !isProcessAliveFn(pid)) continue;
             throw err;
@@ -663,9 +710,20 @@ export async function requestGracefulQuit({
       }
     } else if (platform === 'win32') {
       for (const proc of verifiedProcesses) {
+        if (signaledCount === 0 && typeof isAbortedFn === 'function' && isAbortedFn()) {
+          return {
+            ok: false,
+            aborted: true,
+            signaled: false,
+            code: 'ABORTED_BEFORE_SIGNAL',
+            error: 'Graceful quit aborted before signaling Antigravity',
+            remainingPids: verifiedProcesses.map((p) => Number(p.pid)),
+          };
+        }
         // Strictly without /F (never force-kill)
         try {
           await execFileFn('taskkill', ['/PID', String(proc.pid)], { windowsHide: true });
+          signaledCount += 1;
         } catch (err) {
           if (!isProcessAliveFn(proc.pid)) continue;
           throw err;
@@ -673,8 +731,19 @@ export async function requestGracefulQuit({
       }
     } else {
       for (const proc of verifiedProcesses) {
+        if (signaledCount === 0 && typeof isAbortedFn === 'function' && isAbortedFn()) {
+          return {
+            ok: false,
+            aborted: true,
+            signaled: false,
+            code: 'ABORTED_BEFORE_SIGNAL',
+            error: 'Graceful quit aborted before signaling Antigravity',
+            remainingPids: verifiedProcesses.map((p) => Number(p.pid)),
+          };
+        }
         try {
           killFn(proc.pid, 'SIGTERM');
+          signaledCount += 1;
         } catch (err) {
           if (err?.code === 'ESRCH' || !isProcessAliveFn(proc.pid)) continue;
           throw err;
@@ -684,6 +753,7 @@ export async function requestGracefulQuit({
   } catch (err) {
     return {
       ok: false,
+      signaled: signaledCount > 0,
       code: 'GRACEFUL_QUIT_SIGNAL_FAILED',
       error: err?.message || String(err),
       remainingPids: verifiedProcesses.map((p) => p.pid),
@@ -694,11 +764,12 @@ export async function requestGracefulQuit({
   while (true) {
     const alive = verifiedProcesses.filter((p) => isProcessAliveFn(p.pid));
     if (alive.length === 0) {
-      return { ok: true, exitedPids: [...alreadyExitedPids, ...verifiedProcesses.map((p) => p.pid)] };
+      return { ok: true, signaled: signaledCount > 0, exitedPids: [...alreadyExitedPids, ...verifiedProcesses.map((p) => p.pid)] };
     }
     if (nowFn() >= deadline) {
       return {
         ok: false,
+        signaled: signaledCount > 0,
         code: 'GRACEFUL_QUIT_TIMEOUT',
         error: `Timed out after ${timeoutMs}ms waiting for Antigravity to quit gracefully (fail-closed, never force-killing)`,
         remainingPids: alive.map((p) => p.pid),

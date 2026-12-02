@@ -192,9 +192,9 @@
       '--border': cfg.border,
       '--input': cfg.input || cfg.border,
       '--ring': cfg.primary,
-      '--error': cfg.error || (isLight ? '#dc2626' : '#f87171'),
-      '--warning': cfg.warning || (isLight ? '#d97706' : '#fbbf24'),
-      '--success': cfg.success || (isLight ? '#059669' : '#34d399'),
+      '--error': cfg.error || (isLight ? '#b91c1c' : '#f87171'),
+      '--warning': cfg.warning || (isLight ? '#a1490a' : '#fbbf24'),
+      '--success': cfg.success || (isLight ? '#047857' : '#34d399'),
       '--scrim': isLight ? 'rgba(15, 23, 42, 0.34)' : 'rgba(6, 8, 12, 0.72)',
       '--vscode-editor-background': cfg.content || cfg.bg,
       '--vscode-sideBar-background': cfg.sidebar || cfg.bg,
@@ -220,18 +220,18 @@
     ['obsidian-prism', 'Obsidian Prism', 'dark', 'dark', 'crystal-day', '#10151A', '#0e0e11', '#09090b', '#141418', '#17181e', '#f2f2f5', '#c4c4ce', '#18181f', '#8a8a98', '#1c1c22', '#23242e', '#669df6', '#081120', '#8ab4f8', 'rgba(218, 228, 255, 0.08)', 'rgba(218, 228, 255, 0.11)', 'rgba(218, 228, 255, 0.16)'],
     ['warm-basalt', 'Warm Basalt', 'dark', 'dark', 'warm-paper', '#1B1714', '#151412', '#10100f', '#1b1a18', '#201e1b', '#f2efe9', '#cec8bc', '#1f1d1a', '#a39e93', '#22201d', '#2a2621', '#d97757', '#160d09', '#e59377', 'rgba(245, 240, 230, 0.09)', 'rgba(245, 240, 230, 0.12)', 'rgba(245, 240, 230, 0.18)'],
     ['midnight-ink', 'Midnight Ink', 'dark', 'dark', 'crystal-day', '#0b0f17', '#0d1320', '#080c13', '#111827', '#151e30', '#eef2f7', '#e2e8f0', '#182235', '#94a3b8', '#1b263b', '#1f2d47', '#60a5fa', '#08101e', '#93c5fd', 'rgba(148, 163, 184, 0.22)', 'rgba(148, 163, 184, 0.24)', 'rgba(148, 163, 184, 0.28)'],
-    ['nord-frost', 'Nord Frost', 'dark', 'dark', 'crystal-day', '#2e3440', '#2e3440', '#262b36', '#3b4252', '#3f4758', '#eceff4', '#e5e9f0', '#434c5e', '#aeb9cc', '#434c5e', '#4c566a', '#88c0d0', '#232831', '#8fbcbb', 'rgba(216, 222, 233, 0.17)', 'rgba(216, 222, 233, 0.20)', 'rgba(216, 222, 233, 0.24)'],
+    ['nord-frost', 'Nord Frost', 'dark', 'dark', 'crystal-day', '#2e3440', '#2e3440', '#262b36', '#3b4252', '#3f4758', '#eceff4', '#e5e9f0', '#434c5e', '#d0d8e6', '#434c5e', '#4c566a', '#88c0d0', '#232831', '#a7e1df', 'rgba(216, 222, 233, 0.17)', 'rgba(216, 222, 233, 0.20)', 'rgba(216, 222, 233, 0.24)', { error: '#fca5a5' }],
     ['oled-pure', 'OLED Pure', 'dark', 'dark', 'crystal-day', '#000000', '#000000', '#000000', '#0a0a0c', '#101014', '#f5f5f7', '#e5e7eb', '#141418', '#9ca3af', '#16161b', '#1c1c23', '#38bdf8', '#000000', '#7dd3fc', 'rgba(255, 255, 255, 0.16)', 'rgba(255, 255, 255, 0.19)', 'rgba(255, 255, 255, 0.22)'],
-    ['tokyo-night', 'Tokyo Night', 'dark', 'dark', 'rose-dawn', '#1a1b26', '#1a1b26', '#16161e', '#24283b', '#282d42', '#c0caf5', '#a9b1d6', '#292e42', '#949bbf', '#2f3549', '#363d59', '#7aa2f7', '#15161e', '#bb9af7', 'rgba(192, 202, 245, 0.14)', 'rgba(192, 202, 245, 0.17)', 'rgba(192, 202, 245, 0.22)'],
-    ['catppuccin-mocha', 'Catppuccin Mocha', 'dark', 'dark', 'rose-dawn', '#1e1e2e', '#1e1e2e', '#181825', '#262639', '#2c2c42', '#cdd6f4', '#bac2de', '#313244', '#9399b2', '#313244', '#45475a', '#cba6f7', '#11111b', '#89b4fa', 'rgba(205, 214, 244, 0.14)', 'rgba(205, 214, 244, 0.18)', 'rgba(205, 214, 244, 0.22)'],
+    ['tokyo-night', 'Tokyo Night', 'dark', 'dark', 'rose-dawn', '#1a1b26', '#1a1b26', '#16161e', '#24283b', '#282d42', '#c0caf5', '#a9b1d6', '#292e42', '#abb3da', '#2f3549', '#363d59', '#7aa2f7', '#15161e', '#bb9af7', 'rgba(192, 202, 245, 0.14)', 'rgba(192, 202, 245, 0.17)', 'rgba(192, 202, 245, 0.22)'],
+    ['catppuccin-mocha', 'Catppuccin Mocha', 'dark', 'dark', 'rose-dawn', '#1e1e2e', '#1e1e2e', '#181825', '#262639', '#2c2c42', '#cdd6f4', '#bac2de', '#313244', '#aeb6d4', '#313244', '#45475a', '#cba6f7', '#11111b', '#9fc4ff', 'rgba(205, 214, 244, 0.14)', 'rgba(205, 214, 244, 0.18)', 'rgba(205, 214, 244, 0.22)'],
     ['crystal-day', 'Crystal Day', 'light', 'light', 'obsidian-prism', '#f4f7fb', '#F4F7FA', '#e8eef6', '#ffffff', '#ffffff', '#0f172a', '#334155', '#ecf1f9', '#4b5b73', '#e9eff8', '#e2eaf5', '#2563eb', '#ffffff', '#1d4ed8', 'rgba(15, 23, 42, 0.11)', 'rgba(15, 23, 42, 0.15)', 'rgba(15, 23, 42, 0.18)'],
     ['warm-paper', 'Warm Paper', 'light', 'light', 'warm-basalt', '#f6f4ee', '#F7F2E9', '#ebe6dc', '#ffffff', '#fdfbf6', '#1c1814', '#3f3830', '#f1eee6', '#574f45', '#efece3', '#e7decb', '#b4502b', '#ffffff', '#a34422', 'rgba(42, 32, 20, 0.13)', 'rgba(42, 32, 20, 0.17)', 'rgba(42, 32, 20, 0.22)'],
-    ['rose-dawn', 'Rosé Dawn', 'light', 'light', 'catppuccin-mocha', '#faf4ed', '#faf4ed', '#f2e9e1', '#fffaf3', '#fffaf3', '#433e63', '#5a5578', '#f2e9e1', '#655f82', '#eee4db', '#dfdad9', '#b04e62', '#fffaf3', '#963d55', 'rgba(87, 82, 121, 0.14)', 'rgba(87, 82, 121, 0.18)', 'rgba(87, 82, 121, 0.24)'],
-    ['matcha-journal', 'Matcha Journal', 'style', 'light', 'pixel-terminal', '#f6f8f3', '#f6f8f3', '#eaf0e5', '#fcfdf9', '#ffffff', '#213729', '#385442', '#edf2e8', '#55705e', '#e5ede0', '#dae6d3', '#437352', '#f8faf6', '#2d4b39', 'rgba(45, 75, 57, 0.16)', 'rgba(45, 75, 57, 0.22)', 'rgba(45, 75, 57, 0.26)', { success: '#3d7a52' }],
+    ['rose-dawn', 'Rosé Dawn', 'light', 'light', 'catppuccin-mocha', '#faf4ed', '#faf4ed', '#f2e9e1', '#fffaf3', '#fffaf3', '#433e63', '#5a5578', '#f2e9e1', '#544e70', '#eee4db', '#dfdad9', '#b04e62', '#fffaf3', '#963d55', 'rgba(87, 82, 121, 0.14)', 'rgba(87, 82, 121, 0.18)', 'rgba(87, 82, 121, 0.24)'],
+    ['matcha-journal', 'Matcha Journal', 'style', 'light', 'pixel-terminal', '#f6f8f3', '#f6f8f3', '#eaf0e5', '#fcfdf9', '#ffffff', '#213729', '#385442', '#edf2e8', '#3f5948', '#e5ede0', '#dae6d3', '#437352', '#f8faf6', '#2d4b39', 'rgba(45, 75, 57, 0.16)', 'rgba(45, 75, 57, 0.22)', 'rgba(45, 75, 57, 0.26)', { success: '#2f6a44' }],
     ['phantom-crimson', 'Phantom Crimson', 'style', 'dark', 'doodle-sketch', '#101014', '#121217', '#0a0a0d', '#18181f', '#1d1d26', '#f5f5f5', '#d4d4dc', '#1f1f29', '#9898a8', '#242430', '#2c1720', '#e11d48', '#ffffff', '#fb7185', 'rgba(225, 29, 72, 0.28)', 'rgba(245, 245, 245, 0.14)', 'rgba(225, 29, 72, 0.36)'],
     ['doodle-sketch', 'Doodle Sketch', 'style', 'light', 'phantom-crimson', '#fdfcf7', '#fdfcf7', '#f4f1e6', '#ffffff', '#ffffff', '#202020', '#3d3d3d', '#f3f0e7', '#5c5c5c', '#ece8dc', '#e5e0d2', '#d43544', '#ffffff', '#b82534', 'rgba(32, 32, 32, 0.24)', 'rgba(32, 32, 32, 0.32)', 'rgba(32, 32, 32, 0.34)'],
-    ['pixel-terminal', 'Pixel Terminal', 'style', 'dark', 'matcha-journal', '#0e1117', '#10141c', '#090c11', '#151b26', '#19212f', '#e6f5ec', '#b8d8c6', '#1a2330', '#7d9b8c', '#1d2736', '#233142', '#38f28b', '#07140d', '#fbbf24', 'rgba(56, 242, 139, 0.24)', 'rgba(56, 242, 139, 0.30)', 'rgba(56, 242, 139, 0.34)', { warning: '#fbbf24', success: '#38f28b' }],
-    ['aurora-glass', 'Aurora Glass', 'style', 'dark', 'crystal-day', '#0b1120', '#0d1528', '#080d1a', '#131d36', '#172340', '#eff6ff', '#cbd5e1', '#192644', '#94a3b8', '#1d2c4f', '#24365f', '#70d6ff', '#061322', '#f472b6', 'rgba(112, 214, 255, 0.22)', 'rgba(244, 114, 182, 0.20)', 'rgba(112, 214, 255, 0.30)'],
+    ['pixel-terminal', 'Pixel Terminal', 'style', 'dark', 'matcha-journal', '#0e1117', '#10141c', '#090c11', '#151b26', '#19212f', '#e6f5ec', '#b8d8c6', '#1a2330', '#95b8a7', '#1d2736', '#233142', '#38f28b', '#07140d', '#fbbf24', 'rgba(56, 242, 139, 0.24)', 'rgba(56, 242, 139, 0.30)', 'rgba(56, 242, 139, 0.34)', { warning: '#fbbf24', success: '#38f28b' }],
+    ['aurora-glass', 'Aurora Glass', 'style', 'dark', 'crystal-day', '#0b1120', '#0d1528', '#080d1a', '#131d36', '#172340', '#eff6ff', '#cbd5e1', '#192644', '#94a3b8', '#1d2c4f', '#24365f', '#70d6ff', '#061322', '#f788c3', 'rgba(112, 214, 255, 0.22)', 'rgba(244, 114, 182, 0.20)', 'rgba(112, 214, 255, 0.30)'],
   ];
 
   const THEME_PRESETS = Object.freeze(
@@ -536,12 +536,11 @@
     });
   }
 
-  function stripHasRules(css) {
-    const hasRe = /:has\s*\(/gi;
+  function stripSelectorRules(css, matchRe) {
     let out = css;
     for (let g = 0; g < 128; g += 1) {
-      hasRe.lastIndex = 0;
-      const m = hasRe.exec(out);
+      matchRe.lastIndex = 0;
+      const m = matchRe.exec(out);
       if (!m) break;
       let s = 0;
       let bp = 0;
@@ -554,13 +553,24 @@
         if (ch === '(') { if (bp > 0) bp -= 1; continue; }
         if (bp === 0 && (ch === '{' || ch === '}' || ch === ';')) { s = i + 1; break; }
       }
-      const op = m.index + m[0].length - 1;
-      const cp = findMatchingParen(out, op);
-      let e = out.length;
+      let nextOpen = -1;
       let q = null;
+      for (let i = m.index; i < out.length; i += 1) {
+        const ch = out[i];
+        if (q) { if (ch === '\\') { i += 1; continue; } if (ch === q) q = null; continue; }
+        if (ch === '"' || ch === "'") { q = ch; continue; }
+        if (ch === '{') { nextOpen = i; break; }
+        if (ch === '}' || ch === ';') break;
+      }
+      if (nextOpen === -1) {
+        out = out.slice(0, m.index) + out.slice(m.index + m[0].length);
+        continue;
+      }
+      let e = out.length;
+      q = null;
       let bd = 0;
       let inBlk = false;
-      for (let i = cp !== -1 ? cp + 1 : op + 1; i < out.length; i += 1) {
+      for (let i = nextOpen; i < out.length; i += 1) {
         const ch = out[i];
         if (q) { if (ch === '\\') { i += 1; continue; } if (ch === q) q = null; continue; }
         if (ch === '"' || ch === "'") { q = ch; continue; }
@@ -568,10 +578,41 @@
         if (ch === '}') {
           if (inBlk) { if (--bd <= 0) { e = i + 1; break; } }
           else { e = i; break; }
-        } else if (!inBlk && ch === ';') { e = i + 1; break; }
+        }
       }
       out = out.slice(0, s) + out.slice(e);
     }
+    return out;
+  }
+
+  function hasForbiddenPrismSelectorInCss(css) {
+    let q = null;
+    let buf = '';
+    for (let i = 0; i < css.length; i += 1) {
+      const ch = css[i];
+      if (q) {
+        if (ch === '\\') { i += 1; continue; }
+        if (ch === q) q = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'") { q = ch; continue; }
+      if (ch === '{') {
+        if (/\.ag-cs-[a-z0-9_-]*/i.test(buf)) return true;
+        buf = '';
+        continue;
+      }
+      if (ch === '}' || ch === ';') {
+        buf = '';
+        continue;
+      }
+      buf += ch;
+    }
+    return false;
+  }
+
+  function stripHasRules(css) {
+    let out = stripSelectorRules(css, /:has\s*\(/gi);
+    out = stripSelectorRules(out, /\.ag-cs-[a-z0-9_-]*/gi);
     return out;
   }
 
@@ -650,6 +691,7 @@
       css.includes('<') ||
       /@\s*(?:import|charset|namespace)\b/i.test(css) ||
       /:has\s*\(/i.test(css) ||
+      hasForbiddenPrismSelectorInCss(css) ||
       /(?:^|[^A-Za-z0-9_-])expression\s*\(/i.test(css)
     ) {
       return '';
@@ -757,6 +799,270 @@
       out['--sag-theme-accent'] = out['--primary'];
     }
     return out;
+  }
+
+  function splitTopLevelCssBlocks(css) {
+    const blocks = [];
+    let q = null;
+    let depth = 0;
+    let start = 0;
+    for (let i = 0; i < css.length; i += 1) {
+      const ch = css[i];
+      if (q) {
+        if (ch === '\\') { i += 1; continue; }
+        if (ch === q) q = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'") { q = ch; continue; }
+      if (ch === '{') {
+        depth += 1;
+      } else if (ch === '}') {
+        depth = Math.max(0, depth - 1);
+        if (depth === 0) {
+          blocks.push(css.slice(start, i + 1));
+          start = i + 1;
+        }
+      } else if (ch === ';' && depth === 0) {
+        blocks.push(css.slice(start, i + 1));
+        start = i + 1;
+      }
+    }
+    if (start < css.length) blocks.push(css.slice(start));
+    return blocks;
+  }
+
+  function stripYieldedGlobalColorRules(css) {
+    if (!css) return '';
+    const YIELD_SEL_RE = /(?:^|[\s,(:>+~])(?:\*|:root|:host|html|body|\.bg-background|\.bg-sidebar|\.bg-card|\[data-testid=["']?(?:sidebar|conversation-view)["']?\])(?=$|[\s.,:[{)>+~])/i;
+    const YIELD_DECL_RE = /var\(--(?:background|foreground|sidebar|card|popover|primary|accent|border|ring)\)|--(?:background|foreground|sidebar|card|popover|primary|accent|border|ring|shell-canvas|glass|onyx-)\S*\s*:/i;
+    const COLOR_VAL_RE = /#[\da-f]{3,8}\b|\b(?:rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color|color-mix|currentColor|transparent)\b/i;
+    const SAFE_YIELD_PROP_RE = /^(?:border-radius|border-(?:top|bottom)-(?:left|right)-radius|font-family|font-size|font-weight|font-style|font-variant-ligatures|line-height|letter-spacing|word-spacing|padding(?:-(?:top|right|bottom|left|inline|block))?|margin(?:-(?:top|right|bottom|left|inline|block))?|gap|row-gap|column-gap|width|max-width|min-width|height|max-height|min-height|opacity|transition|animation)$/i;
+    const stripAttrValuesForSagCheck = (part) => {
+      const s = String(part || '');
+      let out = '';
+      let q = '';
+      let bracket = 0;
+      let skipVal = false;
+      for (let i = 0; i < s.length; i += 1) {
+        const ch = s[i];
+        if (q) {
+          if (ch === '\\') { i += 1; continue; }
+          if (ch === q) q = '';
+          continue;
+        }
+        if (ch === '"' || ch === "'") {
+          q = ch;
+          continue;
+        }
+        if (ch === '[') {
+          bracket += 1;
+          skipVal = false;
+          out += ch;
+          continue;
+        }
+        if (ch === ']') {
+          if (bracket > 0) bracket -= 1;
+          if (bracket === 0) skipVal = false;
+          out += ch;
+          continue;
+        }
+        if (bracket > 0) {
+          if (skipVal) continue;
+          if (ch === '=' || ((ch === '~' || ch === '|' || ch === '^' || ch === '$' || ch === '*') && s[i + 1] === '=')) {
+            skipVal = true;
+            if (ch !== '=') i += 1;
+            continue;
+          }
+        }
+        out += ch;
+      }
+      return out;
+    };
+
+    const SAG_SCOPED_TOKEN_RE = /(?:\.ag-sa?g-|#ag-sa?g-|\[data-ag-sa?g-)/i;
+
+    const extractLastCompoundSegment = (sel) => {
+      let depth = 0;
+      let bracket = 0;
+      let q = '';
+      let lastSep = -1;
+      for (let i = 0; i < sel.length; i += 1) {
+        const ch = sel[i];
+        if (q) {
+          if (ch === '\\') { i += 1; continue; }
+          if (ch === q) q = '';
+          continue;
+        }
+        if (ch === '"' || ch === "'") { q = ch; continue; }
+        if (ch === '(') depth += 1;
+        else if (ch === ')' && depth > 0) depth -= 1;
+        else if (ch === '[') bracket += 1;
+        else if (ch === ']' && bracket > 0) bracket -= 1;
+        else if (depth === 0 && bracket === 0 && (ch === ' ' || ch === '\t' || ch === '>' || ch === '+' || ch === '~')) {
+          lastSep = i;
+        }
+      }
+      return sel.slice(lastSep + 1).trim();
+    };
+
+    const isStrictlySagSelector = (rawSel, depth = 0) => {
+      const sel = String(rawSel || '').trim();
+      if (!sel || depth > 4) return false;
+      if (YIELD_SEL_RE.test(sel)) return false;
+      const subject = extractLastCompoundSegment(sel);
+      if (!subject) return false;
+
+      let outSideParens = '';
+      const branchGroups = [];
+      let cur = 0;
+      while (cur < subject.length) {
+        let pStart = -1;
+        let sq = '';
+        let sBracket = 0;
+        for (let si = cur; si < subject.length; si += 1) {
+          const sc = subject[si];
+          if (sq) {
+            if (sc === '\\') { si += 1; continue; }
+            if (sc === sq) sq = '';
+            continue;
+          }
+          if (sc === '"' || sc === "'") { sq = sc; continue; }
+          if (sc === '[') { sBracket += 1; continue; }
+          if (sc === ']' && sBracket > 0) { sBracket -= 1; continue; }
+          if (sBracket === 0 && sc === '(') {
+            pStart = si;
+            break;
+          }
+        }
+        if (pStart < 0) {
+          outSideParens += subject.slice(cur);
+          break;
+        }
+        const before = subject.slice(cur, pStart);
+        outSideParens += before;
+        let pDepth = 1;
+        let q = '';
+        let end = pStart + 1;
+        while (end < subject.length && pDepth > 0) {
+          const c = subject[end];
+          if (q) {
+            if (c === '\\') { end += 2; continue; }
+            if (c === q) q = '';
+          } else if (c === '"' || c === "'") {
+            q = c;
+          } else if (c === '(') {
+            pDepth += 1;
+          } else if (c === ')') {
+            pDepth -= 1;
+          }
+          end += 1;
+        }
+        const inner = subject.slice(pStart + 1, end - (pDepth === 0 ? 1 : 0));
+        const fnMatch = /:([a-zA-Z-]+)\s*$/.exec(before);
+        const fnName = fnMatch ? fnMatch[1].toLowerCase() : '';
+        if (fnName === 'is' || fnName === 'where' || fnName === 'matches') {
+          branchGroups.push(splitCssSelectorList(inner));
+        }
+        cur = end;
+      }
+
+      if (SAG_SCOPED_TOKEN_RE.test(stripAttrValuesForSagCheck(outSideParens))) return true;
+      if (branchGroups.length === 0) return false;
+      return branchGroups.some((branches) => branches.length > 0 && branches.every((b) => isStrictlySagSelector(b, depth + 1)));
+    };
+
+    const splitCssSelectorList = (head) => {
+      const sels = [];
+      let paren = 0;
+      let bracket = 0;
+      let q = '';
+      let start = 0;
+      for (let i = 0; i < head.length; i += 1) {
+        const ch = head[i];
+        if (q) {
+          if (ch === '\\') { i += 1; continue; }
+          if (ch === q) q = '';
+          continue;
+        }
+        if (ch === '"' || ch === "'") { q = ch; continue; }
+        if (ch === '(') paren += 1;
+        else if (ch === ')' && paren > 0) paren -= 1;
+        else if (ch === '[') bracket += 1;
+        else if (ch === ']' && bracket > 0) bracket -= 1;
+        else if (ch === ',' && paren === 0 && bracket === 0) {
+          const s = head.slice(start, i).trim();
+          if (s) sels.push(s);
+          start = i + 1;
+        }
+      }
+      const tail = head.slice(start).trim();
+      if (tail) sels.push(tail);
+      return sels;
+    };
+
+    const filterYieldSafeDecls = (body) => {
+      const kept = [];
+      let strippedAny = false;
+      for (const rawDecl of splitTopLevelCssBlocks(body)) {
+        const decl = rawDecl.trim().replace(/;$/, '').trim();
+        if (!decl) continue;
+        const colon = decl.indexOf(':');
+        if (colon <= 0) { strippedAny = true; continue; }
+        const prop = decl.slice(0, colon).trim().toLowerCase();
+        const val = decl.slice(colon + 1).trim();
+        if (!SAFE_YIELD_PROP_RE.test(prop) || YIELD_DECL_RE.test(decl) || COLOR_VAL_RE.test(val)) {
+          strippedAny = true;
+          continue;
+        }
+        kept.push(`${prop}:${val};`);
+      }
+      return { kept: kept.join(''), allSafe: !strippedAny && kept.length > 0 };
+    };
+
+    const filterBlocks = (src) => {
+      const out = [];
+      for (const blk of splitTopLevelCssBlocks(src)) {
+        const trimmed = blk.trim();
+        if (!trimmed) continue;
+        const brace = trimmed.indexOf('{');
+        if (brace < 0) {
+          if (!YIELD_DECL_RE.test(trimmed)) out.push(blk);
+          continue;
+        }
+        const head = trimmed.slice(0, brace);
+        const body = trimmed.slice(brace + 1, -1);
+        if (/^\s*@(?:media|supports|layer|container)\b/i.test(head)) {
+          const inner = filterBlocks(body).trim();
+          if (inner) out.push(`${head}{${inner}}`);
+          continue;
+        }
+        if (/^\s*@/i.test(head)) continue;
+        if (YIELD_DECL_RE.test(body)) continue;
+        const rawSelectors = splitCssSelectorList(head);
+        const selectors = rawSelectors.filter((sel) => !YIELD_SEL_RE.test(sel));
+        if (selectors.length === 0) continue;
+        const allSag = selectors.every((sel) => isStrictlySagSelector(sel));
+        if (allSag) {
+          out.push(selectors.length === rawSelectors.length ? blk : `${selectors.join(',')}{${body}}`);
+          continue;
+        }
+        const sagOnly = selectors.filter((sel) => isStrictlySagSelector(sel));
+        const nonSag = selectors.filter((sel) => !isStrictlySagSelector(sel));
+        if (sagOnly.length > 0) {
+          out.push(`${sagOnly.join(',')}{${body}}`);
+        }
+        if (nonSag.length > 0) {
+          const declCheck = filterYieldSafeDecls(body);
+          if (declCheck.allSafe && sagOnly.length === 0 && selectors.length === rawSelectors.length) {
+            out.push(blk);
+          } else if (declCheck.kept) {
+            out.push(`${nonSag.join(',')}{${declCheck.kept}}`);
+          }
+        }
+      }
+      return out.join('');
+    };
+    return filterBlocks(css).trim();
   }
 
   function buildThemeCss(cfg = {}) {
@@ -949,7 +1255,10 @@
       blocks.push(renderCssTpl('wide', { $W: `${H}[data-ag-sag-theme-wide="1"]` }));
     }
 
-    const safeCustom = sanitizeCustomCss(settings.customCss);
+    const rawCustom = sanitizeCustomCss(settings.customCss);
+    const safeCustom = colorsYielded && rawCustom
+      ? stripYieldedGlobalColorRules(rawCustom)
+      : rawCustom;
     if (safeCustom) {
       blocks.push(`/* ag-sag-custom-css */\n${safeCustom}`);
     }
@@ -1930,16 +2239,17 @@
       const hostScheme = detectHostColorScheme(doc, win);
       lastObservedHostScheme = hostScheme;
       const presetSpec = resolveEffectivePreset(settings.preset, settings.autoPair, hostScheme);
-      const effectiveScheme = presetSpec?.colorScheme || hostScheme || 'dark';
-      const effVars = buildEffectiveVars(presetSpec, settings.accent, effectiveScheme);
       const surfaceYielded = Boolean(prismDetected && settings.conflictPolicy === 'yield');
-      const colorsYielded = Boolean(surfaceYielded && effVars);
+      const effVarsBase = buildEffectiveVars(presetSpec, settings.accent, presetSpec?.colorScheme || hostScheme || 'dark');
+      const colorsYielded = Boolean(surfaceYielded && effVarsBase);
+      const effectiveScheme = surfaceYielded ? (hostScheme || 'dark') : (presetSpec?.colorScheme || hostScheme || 'dark');
+      const effVars = buildEffectiveVars(presetSpec, settings.accent, effectiveScheme);
       const colorsState = !effVars ? 'native' : colorsYielded ? 'yielded' : 'active';
 
       lastPrismDetected = prismDetected;
       lastColorsYielded = colorsYielded;
       lastSurfaceYielded = surfaceYielded;
-      lastResolvedPreset = presetSpec?.id || settings.preset;
+      lastResolvedPreset = surfaceYielded ? 'native' : (presetSpec?.id || settings.preset);
 
       const html = doc?.documentElement;
       if (html && typeof html.setAttribute === 'function') {

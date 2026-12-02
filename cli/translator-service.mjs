@@ -38,16 +38,20 @@ export {
   maskApiKey,
   readProviderSecrets,
   resolveCachePath,
+  resolveSagConfigDir,
   resolveSecretsPath,
   updateProviderConfig,
   writeProviderSecrets,
 } from './translation/secrets-store.mjs';
 
 export {
+  isBlockedResolvedIp,
   maskProxyUrl,
   parseMacScutilProxyOutput,
+  requestDirectSafe,
   requestViaHttpProxy,
   resolveProxyForUrl,
+  resolveVerifiedDnsAddress,
   validateEndpointUrl,
   validateProxyUrl,
 } from './translation/proxy-ssrf.mjs';

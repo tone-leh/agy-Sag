@@ -1,12 +1,25 @@
 {
   "name": "agy-sag",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "description": "agy-Sag (Antigravity Superpower & Agent Guard) — Modular Zero-ASAR CDP deep-enhancement suite for Google Antigravity 2.0: 10-language native UI translation, auto /compact guard, prompt queue, draft vault, turn bookmarks, policy-gated auto-accept, optical theme studio, read-only quota pulse & storage doctor. Zero runtime dependencies, MIT licensed.",
   "license": "MIT",
   "type": "module",
   "bin": {
     "agy-sag": "./cli/sag-cli.mjs"
   },
+  "files": [
+    "assets/",
+    "cli/",
+    "packages/core/",
+    "sidecars/daemon/",
+    "plugin.json",
+    "README.md",
+    "README.zh-CN.md",
+    "CHANGELOG.md",
+    "AGENTS.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
   "engines": {
     "node": ">=22.0.0"
   },
@@ -25,7 +38,7 @@
     "cdp-suite"
   ],
   "scripts": {
-    "test": "node --test test/*.test.mjs",
+    "test": "node scripts/test-runner.mjs",
     "workbench": "node workbench/server.mjs",
     "workbench:smoke": "node workbench/server.mjs --smoke",
     "attach": "node cli/cdp-attach.mjs --attach",

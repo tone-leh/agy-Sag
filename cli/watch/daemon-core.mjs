@@ -3,6 +3,7 @@
  * dual-star state/feed synchronization, telemetry, storage audit, and translator RPCs.
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   CORE_FILES,
@@ -79,8 +80,9 @@ export function parseWatchArgs(argv) {
     json: false,
   };
   for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a === '--once') opts.once = true;
+    const a = String(argv[i] ?? '');
+    if (a === '--help' || a === '-h') opts.help = true;
+    else if (a === '--once') opts.once = true;
     else if (a === '--json') opts.json = true;
     else if (a.startsWith('--port=')) {
       const p = Number(a.slice('--port='.length));
@@ -118,6 +120,8 @@ export function parseWatchArgs(argv) {
         throw new Error(`Invalid --max-backoff (expected 500..300000 ms): ${a}`);
       }
       opts.maxBackoffMs = Math.round(n);
+    } else if (a) {
+      throw new Error(`Unknown watch option: ${a}`);
     }
   }
   if (opts.maxBackoffMs < opts.intervalMs) {
@@ -130,9 +134,12 @@ export class SagWatchDaemon {
   constructor(options = {}) {
     this.explicitPort = options.port ?? null;
     this.config = options.config && Object.keys(options.config).length ? options.config : null;
+    this.homeDir = options.homeDir || os.homedir();
+    this.env = options.env || process.env;
+    this.platform = options.platform || process.platform;
     this.intervalMs = Math.max(500, Number(options.intervalMs) || 3000);
     this.maxBackoffMs = Math.max(this.intervalMs, Number(options.maxBackoffMs) || 30000);
-    this.discoverPort = options.discoverPort || ((p) => discoverCdpPort(p));
+    this.discoverPort = options.discoverPort || ((p) => discoverCdpPort(p, this.platform, this.homeDir, this.env));
     this.listTargets = options.listTargets || ((port) => httpGetJson(`http://127.0.0.1:${port}/json/list`));
     const hasCustomEval = typeof options.evalTarget === 'function';
     this.evalTarget = options.evalTarget || ((wsUrl, expr) => evalViaCdp(wsUrl, expr));
@@ -144,8 +151,21 @@ export class SagWatchDaemon {
     this.deferExtPack = typeof options.deferExtPack === 'boolean' ? options.deferExtPack : this.enableHostBridge;
     this.storageDataDir = options.storageDataDir || undefined;
     this._customTranslatorService = Boolean(options.translatorService);
-    this._translatorOpts = options.translatorOpts || {};
-    this.translatorService = options.translatorService || new TranslatorService(this._translatorOpts);
+    this._translatorServiceFactory =
+      typeof options.translatorServiceFactory === 'function' ? options.translatorServiceFactory : null;
+    this._ownsCurrentTranslator = options.translatorService
+      ? options.ownTranslatorService === true
+      : true;
+    this._currentTranslatorClosed = false;
+    this._translatorOpts = {
+      homeDir: this.homeDir,
+      env: this.env,
+      platform: this.platform,
+      ...(options.translatorOpts || {}),
+    };
+    this.translatorService =
+      options.translatorService ||
+      (this._translatorServiceFactory ? this._translatorServiceFactory(this._translatorOpts) : new TranslatorService(this._translatorOpts));
     this._defaultInjectCache = new Map();
     this._storageAuditCache = new Map();
     this._quotaSummaryCache = null;
@@ -188,7 +208,12 @@ export class SagWatchDaemon {
     this.now = options.now || (() => Date.now());
     this.setTimer = options.setTimer || ((fn, ms) => setTimeout(fn, ms));
     this.clearTimer = options.clearTimer || ((t) => clearTimeout(t));
-    this.novBridgeOpts = options.novBridgeOpts || {};
+    this.novBridgeOpts = {
+      homeDir: this.homeDir,
+      env: this.env,
+      platform: this.platform,
+      ...(options.novBridgeOpts || {}),
+    };
     this.createBridgeSession = typeof options.createBridgeSession === 'function' ? options.createBridgeSession : null;
 
     this.running = false;
@@ -489,6 +514,7 @@ export class SagWatchDaemon {
             parsed.type === 'sag:translate_save_provider' ||
             parsed.type === 'sag:translate_save_config' ||
             parsed.type === 'sag:translate_text' ||
+            parsed.type === 'sag:translate_cancel' ||
             parsed.type === 'sag:translate_batch_titles' ||
             parsed.type === 'sag:translate_diagnose' ||
             parsed.type === 'sag:translate_cache_stats' ||
@@ -501,9 +527,11 @@ export class SagWatchDaemon {
           const reqId = typeof parsed.reqId === 'string' && parsed.reqId.length <= 128 ? parsed.reqId : null;
           const payload = parsed.payload || {};
           const streamRequestId = typeof payload.requestId === 'string' ? payload.requestId.slice(0, 128) : '';
-          const session = meta?.targetId ? this.bridgeSessions.get(meta.targetId) : null;
-          const streamOpts =
-            parsed.type === 'sag:translate_text' && streamRequestId && session?.push
+          const scopeKey = meta?.targetId ? String(meta.targetId) : '';
+          const session = scopeKey ? this.bridgeSessions.get(scopeKey) : null;
+          const bridgeOpts = {
+            ...(scopeKey ? { scopeKey } : {}),
+            ...(parsed.type === 'sag:translate_text' && streamRequestId && session?.push
               ? {
                   onChunk: ({ partial }) => {
                     try {
@@ -511,8 +539,9 @@ export class SagWatchDaemon {
                     } catch {}
                   },
                 }
-              : undefined;
-          return Promise.resolve(this.translatorService.handleBridgeRequest(parsed.type, payload, streamOpts))
+              : {}),
+          };
+          return Promise.resolve(this.translatorService.handleBridgeRequest(parsed.type, payload, bridgeOpts))
             .then((res) => {
               const out = { reqId, ...(res || { ok: false, error: 'Translator service error' }) };
               if (out.error) out.error = sanitizePublicErrorText(out.error, 'Translator service error');
@@ -1030,15 +1059,23 @@ export class SagWatchDaemon {
     return summary;
   }
 
-  start() {
-    if (this.running) return;
-    if (!this._customTranslatorService && (!this.translatorService || this.translatorService._closed)) {
-      this.translatorService = new TranslatorService(this._translatorOpts);
+  prepareForStart() {
+    if (!this.translatorService || this._currentTranslatorClosed || this.translatorService._closed) {
+      this.translatorService = this._translatorServiceFactory
+        ? this._translatorServiceFactory(this._translatorOpts)
+        : new TranslatorService(this._translatorOpts);
+      this._ownsCurrentTranslator = true;
+      this._currentTranslatorClosed = false;
     }
-    this._runGen += 1;
-    const runGen = this._runGen;
     this._stopped = false;
     this.running = true;
+  }
+
+  start() {
+    if (this.running) return;
+    this.prepareForStart();
+    this._runGen += 1;
+    const runGen = this._runGen;
     const tick = async () => {
       if (!this.running || this._stopped || this._runGen !== runGen) return;
       let nextDelayMs = this.currentDelayMs;
@@ -1206,7 +1243,12 @@ export class SagWatchDaemon {
     this._quotaControllers.clear();
     this._quotaInFlight = null;
     this._closeAllBridgeSessions();
-    try { this.translatorService?.close?.(); } catch {}
+    if (this._ownsCurrentTranslator) {
+      try { this.translatorService?.close?.(); } catch {}
+      this._currentTranslatorClosed = true;
+      this.translatorService = null;
+      this._ownsCurrentTranslator = false;
+    }
     for (const ctrl of pendingQuotaCtrls) {
       try {
         ctrl.abort(new Error('Watch daemon stopped'));
@@ -1231,63 +1273,96 @@ export const SessionGuardWatchDaemon = SagWatchDaemon;
 
 export async function startWatchDaemonCli(argv = process.argv.slice(2), deps = {}) {
   const opts = parseWatchArgs(argv);
-  const localCfg =
-    deps.loadLocalConfig === false ? null : readLocalSagConfig({ explicitPath: deps.localConfigPath || null });
+  const out = deps.out || { stdout: (s) => console.log(s), stderr: (s) => console.error(s) };
+  if (opts.help) {
+    const usage = [
+      'Usage: agy-sag watch [--port=<1024..65535>] [--preset=<name>] [--lang=<locale>] [--threshold=<50..98|off>] [--mode=<mode>] [--interval=<ms>] [--max-backoff=<ms>] [--once] [--json] [--help]',
+    ].join('\n');
+    out.stdout(usage);
+    return { ok: true, help: true, data: usage };
+  }
+
+  const isMockedCall = Boolean(deps.discoverPort || deps.listTargets || deps.evalTarget);
+  const shouldLoadLocal =
+    deps.loadLocalConfig === true || (deps.loadLocalConfig !== false && !isMockedCall);
+  const localCfg = shouldLoadLocal
+    ? readLocalSagConfig({
+        explicitPath: deps.localConfigPath || null,
+        homeDir: deps.homeDir,
+        env: deps.env,
+        platform: deps.platform,
+      })
+    : null;
   const rawCliPatch = buildConfigPatchFromOpts(opts, localCfg);
   const cfgPatch = mergeMigratedConfigPatch(rawCliPatch, localCfg);
 
   const formatLog = (ev) => {
     if (opts.json) {
-      console.log(JSON.stringify(ev));
+      if (opts.once) out.stderr(JSON.stringify(ev));
+      else out.stdout(JSON.stringify(ev));
       return;
     }
     if (ev.event === 'waiting-port') {
-      console.log(`[agy-Sag:watch] Waiting for Antigravity CDP port... (retry in ${Math.round(ev.nextDelayMs / 1000)}s)`);
+      out.stdout(`[agy-Sag:watch] Waiting for Antigravity debug port... (retry in ${Math.round(ev.nextDelayMs / 1000)}s)`);
     } else if (ev.event === 'port-unreachable') {
-      console.log(`[agy-Sag:watch] Port ${ev.port} unreachable (${ev.error}); retrying in ${Math.round(ev.nextDelayMs / 1000)}s`);
+      out.stdout(`[agy-Sag:watch] Port ${ev.port} unreachable (${ev.error}); retrying in ${Math.round(ev.nextDelayMs / 1000)}s`);
     } else if (ev.event === 'target-attached') {
-      console.log(`[agy-Sag:watch] Attached -> "${ev.title || ev.targetId}" (port ${ev.port}, hash ${ev.codeHash})`);
+      out.stdout(`[agy-Sag:watch] Attached -> "${ev.title || ev.targetId}" (port ${ev.port}, hash ${ev.codeHash})`);
     } else if (ev.event === 'target-yielded') {
-      console.log(`[agy-Sag:watch] Yielded to host integrator on "${ev.title || ev.targetId}"`);
+      out.stdout(`[agy-Sag:watch] Yielded to host integrator on "${ev.title || ev.targetId}"`);
     } else if (ev.event === 'target-closed') {
-      console.log(`[agy-Sag:watch] Target closed -> ${ev.targetId}`);
+      out.stdout(`[agy-Sag:watch] Target closed -> ${ev.targetId}`);
     } else if (ev.event === 'nov-state-pushed') {
-      console.log(`[agy-Sag:watch] Synced agy-NOV state (preset=${ev.preset || 'custom'}) -> ${ev.targets} window(s)`);
+      out.stdout(`[agy-Sag:watch] Synced agy-NOV state (preset=${ev.preset || 'custom'}) -> ${ev.targets} window(s)`);
     } else if (ev.event === 'target-error') {
-      console.error(`[agy-Sag:watch] Target error (${ev.targetId}): ${ev.error}`);
+      out.stderr(`[agy-Sag:watch] Target error (${ev.targetId}): ${ev.error}`);
     } else if (ev.event === 'stopped') {
-      console.log('[agy-Sag:watch] Watch daemon stopped cleanly.');
+      out.stdout('[agy-Sag:watch] Watch daemon stopped cleanly.');
     }
   };
 
   const daemon = new SagWatchDaemon({
-    port: opts.port,
-    config: cfgPatch,
+    ...deps,
+    port: opts.port ?? deps.port ?? null,
+    config: Object.keys(cfgPatch).length ? cfgPatch : deps.config,
     intervalMs: opts.intervalMs,
     maxBackoffMs: opts.maxBackoffMs,
-    enableHostBridge: opts.once ? false : undefined,
-    onEvent: formatLog,
+    enableHostBridge: opts.once ? false : deps.enableHostBridge,
+    onEvent: deps.onEvent || formatLog,
   });
 
   if (opts.once) {
     const res = await daemon.reconcileOnce();
-    if (opts.json) console.log(JSON.stringify(res));
+    if (opts.json) out.stdout(JSON.stringify(res));
     if (res.status !== 'ok' || res.ok === false) process.exitCode = 1;
+    daemon.stop();
     return res;
   }
 
-  const shutdown = () => {
+  const keepAliveHandle = setInterval(() => {}, 60_000);
+  const baseStop = daemon.stop.bind(daemon);
+  let cleaned = false;
+  const onSig = () => {
     daemon.stop();
-    process.exit(0);
+    process.exitCode = 0;
   };
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
+  daemon.stop = () => {
+    if (!cleaned) {
+      cleaned = true;
+      clearInterval(keepAliveHandle);
+      process.off('SIGINT', onSig);
+      process.off('SIGTERM', onSig);
+    }
+    baseStop();
+  };
+  process.on('SIGINT', onSig);
+  process.on('SIGTERM', onSig);
 
   if (!opts.json) {
-    console.log(
-      `[agy-Sag:watch] Starting Zero-ASAR watch daemon (interval=${opts.intervalMs}ms, maxBackoff=${opts.maxBackoffMs}ms). Press Ctrl+C to stop.`
+    out.stdout(
+      `[agy-Sag:watch] Starting auto-attach watch daemon (interval=${opts.intervalMs}ms, maxBackoff=${opts.maxBackoffMs}ms). Press Ctrl+C to stop.`
     );
   }
   daemon.start();
-  setInterval(() => {}, 60_000);
+  return daemon;
 }

@@ -88,8 +88,76 @@ export function getBaseSqliteDbPathFromWalOrShm(fullPath) {
     if (lower.endsWith(`${ext}-wal`) || lower.endsWith(`${ext}-shm`)) {
       return fullPath.slice(0, -4);
     }
+    if (lower.endsWith(`${ext}-journal`)) {
+      return fullPath.slice(0, -8);
+    }
   }
   return null;
+}
+
+function probeLstatStrict(filePath) {
+  try {
+    const stat = fs.lstatSync(filePath);
+    return { exists: true, stat, probeError: false, code: null };
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      return { exists: false, stat: null, probeError: false, code: 'ENOENT' };
+    }
+    return { exists: false, stat: null, probeError: true, code: err?.code || 'ERR_PROBE' };
+  }
+}
+
+export function inspectSqliteCompanions(dbFullPath) {
+  const dbProbe = probeLstatStrict(dbFullPath);
+  const walProbe = probeLstatStrict(`${dbFullPath}-wal`);
+  const shmProbe = probeLstatStrict(`${dbFullPath}-shm`);
+  const journalProbe = probeLstatStrict(`${dbFullPath}-journal`);
+
+  const dbStat = dbProbe.stat;
+  const dbExists = Boolean(dbStat && !dbStat.isSymbolicLink() && dbStat.isFile());
+  const walExists = Boolean(walProbe.stat && !walProbe.stat.isSymbolicLink() && walProbe.stat.isFile());
+  const shmExists = Boolean(shmProbe.stat && !shmProbe.stat.isSymbolicLink() && shmProbe.stat.isFile());
+  const journalExists = Boolean(journalProbe.stat && !journalProbe.stat.isSymbolicLink() && journalProbe.stat.isFile());
+
+  const companionErrors = [];
+  for (const [label, probe] of [
+    ['-wal', walProbe],
+    ['-shm', shmProbe],
+    ['-journal', journalProbe],
+  ]) {
+    if (probe.probeError) {
+      companionErrors.push(`${label}: probe failed (${probe.code})`);
+    } else if (probe.exists && (probe.stat.isSymbolicLink() || !probe.stat.isFile())) {
+      companionErrors.push(`${label}: unsafe symlink or non-regular companion file`);
+    }
+  }
+
+  const dbBytes = dbExists ? dbStat.size : 0;
+  const walBytes = walExists ? walProbe.stat.size : 0;
+  const shmBytes = shmExists ? shmProbe.stat.size : 0;
+  const journalBytes = journalExists ? journalProbe.stat.size : 0;
+  const active = Boolean(
+    dbProbe.probeError ||
+      companionErrors.length > 0 ||
+      (walExists && walBytes > 0) ||
+      (shmExists && shmBytes > 0) ||
+      (journalExists && journalBytes > 0)
+  );
+
+  return {
+    dbStat,
+    dbExists,
+    dbProbeError: dbProbe.probeError,
+    dbBytes,
+    walExists,
+    walBytes,
+    shmExists,
+    shmBytes,
+    journalExists,
+    journalBytes,
+    companionErrors,
+    active,
+  };
 }
 
 export function isLockFilename(filename) {
@@ -222,6 +290,10 @@ export function parseStorageArgs(argv = [], homeDir = os.homedir()) {
     }
   }
 
+  if (!opts.help && opts.dryRun && opts.command !== 'backup') {
+    throw new Error(`--dry-run is only supported by "storage backup" (got "storage ${opts.command}")`);
+  }
+
   if (opts.command === 'backup') {
     opts.outDir = rawOut;
     if (!opts.help && !opts.outDir) {
@@ -249,7 +321,7 @@ export function safeLstat(filePath) {
   }
 }
 
-export function walkDirectorySafe(rootDir, { onFile, onDir, onSymlink, onDepthLimit, shouldStop, getMaxDepth } = {}) {
+export function walkDirectorySafe(rootDir, { onFile, onDir, onSymlink, onUnreadable, onSpecial, onDepthLimit, shouldStop, getMaxDepth } = {}) {
   function recurse(curDir, depth) {
     if (shouldStop?.()) return;
     const relCur = depth === 0 ? '' : toPosixRel(rootDir, curDir);
@@ -261,14 +333,21 @@ export function walkDirectorySafe(rootDir, { onFile, onDir, onSymlink, onDepthLi
     let entries;
     try {
       entries = fs.readdirSync(curDir, { withFileTypes: true });
-    } catch {
+    } catch (err) {
+      onUnreadable?.({ fullPath: curDir, relPath: relCur || '.', name: path.basename(curDir), code: err?.code || 'READ_ERROR' });
       return;
     }
     for (const entry of entries) {
       if (shouldStop?.()) return;
       const fullPath = path.join(curDir, entry.name);
-      const st = safeLstat(fullPath);
-      if (!st) continue;
+      const probed = probeLstatStrict(fullPath);
+      if (!probed.exists) {
+        if (probed.probeError) {
+          onUnreadable?.({ fullPath, relPath: toPosixRel(rootDir, fullPath), name: entry.name, code: probed.code });
+        }
+        continue;
+      }
+      const st = probed.stat;
       const relPath = toPosixRel(rootDir, fullPath);
       if (st.isSymbolicLink()) {
         onSymlink?.({ fullPath, relPath, name: entry.name });
@@ -279,6 +358,8 @@ export function walkDirectorySafe(rootDir, { onFile, onDir, onSymlink, onDepthLi
         recurse(fullPath, depth + 1);
       } else if (st.isFile()) {
         onFile?.({ fullPath, relPath, name: entry.name, stat: st, depth });
+      } else {
+        onSpecial?.({ fullPath, relPath, name: entry.name, stat: st, depth });
       }
     }
   }

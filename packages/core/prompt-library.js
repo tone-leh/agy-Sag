@@ -72,22 +72,22 @@
     Object.freeze({
       id: 'slash-clear',
       source: 'slash',
-      titleZh: '/clear · 同项目清爽重开',
-      titleEn: '/clear · Clean slate fresh restart',
-      descZh: '在当前项目开启零历史包袱的新对话',
-      descEn: 'Start a clean conversation inside the current project',
+      titleZh: '/clear blank · 纯净空白重开',
+      titleEn: '/clear blank · Clean blank restart',
+      descZh: '不带历史摘要，开启完全空白的同项目新对话',
+      descEn: 'Start a completely blank conversation inside the current project',
       tags: ['slash', 'clear'],
-      body: '/clear',
+      body: '/clear blank',
     }),
     Object.freeze({
       id: 'slash-clear-keep',
       source: 'slash',
-      titleZh: '/clear keep · 携带脱敏交接重开',
-      titleEn: '/clear keep · Fresh restart with continuity brief',
-      descZh: '新开对话并自动带入脱敏后的目标、结论与下一步',
-      descEn: 'Fresh conversation carrying a redacted continuity handoff brief',
+      titleZh: '/clear · 携带脱敏交接重开',
+      titleEn: '/clear · Fresh restart with continuity brief',
+      descZh: '新开同项目对话并自动带入脱敏后的目标、结论与下一步（等价 /clear keep）',
+      descEn: 'Fresh conversation carrying a redacted continuity handoff brief (alias: /clear keep)',
       tags: ['slash', 'clear', 'handoff'],
-      body: '/clear keep',
+      body: '/clear',
     }),
   ]);
 
@@ -465,6 +465,10 @@
     let varValues = {};
     let editorMode = false; // inline create/edit snippet mode
     let editingSnippetId = null;
+    let editingDraft = null;
+    let confirmDiscardDirty = false;
+    let lastEditorError = '';
+    let deletedSnippetUndo = null;
     let insertMode = 'append'; // 'append' | 'replace'
 
     let userSnippets = [];
@@ -696,9 +700,85 @@
       }
     }
 
+    const isSessionControlSlash = (item) =>
+      Boolean(item && item.source === 'slash' && /^\/(?:compact|clear)(?:\s|$)/i.test(String(item.body || '').trim()));
+
+    const VAR_LABEL_MAP = {
+      target: ['审查目标', 'Target'],
+      symptom: ['问题现象', 'Symptom'],
+      scope: ['影响范围', 'Scope'],
+      module: ['目标模块', 'Module'],
+      goal: ['重构目标', 'Goal'],
+      milestone: ['阶段节点', 'Milestone'],
+      path: ['目标路径', 'Path'],
+      code: ['代码片段', 'Code'],
+      selection: ['选中文本', 'Selection'],
+      error: ['报错信息', 'Error'],
+      issue: ['待查问题', 'Issue'],
+      topic: ['主题', 'Topic'],
+      subject: ['主题', 'Subject'],
+      snippet: ['文本片段', 'Snippet'],
+      context: ['上下文', 'Context'],
+      content: ['正文内容', 'Content'],
+      diff: ['代码变更', 'Diff'],
+      cmd: ['命令', 'Command'],
+    };
+
+    const formatVarFieldLabel = (varName) => {
+      const k = String(varName || '').toLowerCase();
+      const pair = VAR_LABEL_MAP[k];
+      if (!pair) return varName;
+      return isZh() ? `${pair[0]} (${varName})` : `${pair[1]} (${varName})`;
+    };
+
+    function startSnippetEditor(snippetId = null) {
+      const existing = snippetId ? userSnippets.find((s) => s.id === snippetId) : null;
+      editorMode = true;
+      editingSnippetId = existing ? existing.id : null;
+      const t0 = existing?.title || '';
+      const d0 = existing?.description || '';
+      const g0 = (existing?.tags || []).join(', ');
+      const b0 = existing?.body || '';
+      editingDraft = {
+        title: t0,
+        description: d0,
+        tagsText: g0,
+        body: b0,
+        baseTitle: t0,
+        baseDescription: d0,
+        baseTagsText: g0,
+        baseBody: b0,
+      };
+      confirmDiscardDirty = false;
+      lastEditorError = '';
+    }
+
+    function isEditorDirty() {
+      if (!editorMode || !editingDraft) return false;
+      return (
+        editingDraft.title !== editingDraft.baseTitle ||
+        editingDraft.description !== editingDraft.baseDescription ||
+        editingDraft.tagsText !== editingDraft.baseTagsText ||
+        editingDraft.body !== editingDraft.baseBody
+      );
+    }
+
+    function exitEditorCleanly(afterExit) {
+      editorMode = false;
+      editingSnippetId = null;
+      editingDraft = null;
+      confirmDiscardDirty = false;
+      lastEditorError = '';
+      if (typeof afterExit === 'function') afterExit();
+    }
+
     function saveSnippet(input) {
+      const rawTitle = String(input?.title ?? '').replace(/\s+/g, ' ').trim();
+      const rawBody = String(input?.body ?? '').trim();
+      if (!rawTitle) return { ok: false, errorCode: 'missing-title', error: t('plErrMissingTitle', 'Please enter a snippet title') };
+      if (!rawBody) return { ok: false, errorCode: 'missing-body', error: t('plErrMissingBody', 'Please enter prompt body') };
       const clean = sanitizeSnippet(input, { fallbackId: input?.id || null, source: 'user' });
-      if (!clean) return { ok: false, error: 'Title and body are required' };
+      if (!clean) return { ok: false, errorCode: 'invalid', error: t('snippetRequired', 'Title and body are required') };
 
       const prevSnippets = userSnippets.slice();
       const idx = userSnippets.findIndex((s) => s.id === clean.id);
@@ -706,13 +786,13 @@
         userSnippets[idx] = clean;
       } else {
         if (userSnippets.length >= MAX_SNIPPETS) {
-          return { ok: false, error: `Maximum ${MAX_SNIPPETS} custom snippets reached` };
+          return { ok: false, errorCode: 'limit-reached', error: t('plErrLimitReached', `Maximum ${MAX_SNIPPETS} custom snippets reached`) };
         }
         userSnippets.unshift(clean);
       }
       if (!persistSnippets()) {
         userSnippets = prevSnippets;
-        return { ok: false, error: t('plPersistErr', 'Failed to save locally (storage unavailable or full)') };
+        return { ok: false, errorCode: 'persist-failed', error: t('plPersistErr', 'Failed to save locally (storage unavailable or full)') };
       }
       notifyChanged();
       if (modalOpen) renderModal();
@@ -722,12 +802,33 @@
     function deleteSnippet(id) {
       const targetId = String(id || '');
       const prevSnippets = userSnippets.slice();
+      const idx = userSnippets.findIndex((s) => s.id === targetId);
+      if (idx < 0) return false;
+      const target = userSnippets[idx];
       userSnippets = userSnippets.filter((s) => s.id !== targetId);
-      if (userSnippets.length === prevSnippets.length) return false;
       if (!persistSnippets()) {
         userSnippets = prevSnippets;
         return false;
       }
+      deletedSnippetUndo = { snippet: target, index: idx };
+      notifyChanged();
+      if (modalOpen) renderModal();
+      return true;
+    }
+
+    function restoreDeletedSnippet() {
+      if (!deletedSnippetUndo?.snippet) return false;
+      const { snippet, index } = deletedSnippetUndo;
+      const prevSnippets = userSnippets.slice();
+      if (!userSnippets.some((s) => s.id === snippet.id)) {
+        const at = Math.max(0, Math.min(userSnippets.length, Number(index) || 0));
+        userSnippets.splice(at, 0, snippet);
+      }
+      if (!persistSnippets()) {
+        userSnippets = prevSnippets;
+        return false;
+      }
+      deletedSnippetUndo = null;
       notifyChanged();
       if (modalOpen) renderModal();
       return true;
@@ -949,6 +1050,7 @@
         ]),
       ]);
 
+      const formBody = uiEl('div', 'ag-sag-pl-form-body');
       const preview = uiEl('pre', 'ag-sag-pl-preview', '', { 'data-testid': 'ag-sag-pl-var-preview' });
       const syncPreview = () => { preview.textContent = renderTemplate(item.body, varValues); };
 
@@ -978,37 +1080,67 @@
             applySelectedItem(item);
           }
         });
-        wrap.appendChild(uiEl('label', 'ag-sag-pl-field', '', null, [uiEl('span', '', v.name), inp]));
+        formBody.appendChild(uiEl('label', 'ag-sag-pl-field', '', null, [uiEl('span', '', formatVarFieldLabel(v.name)), inp]));
       }
 
       syncPreview();
-      const queueBtn = uiBtn('ag-sag-chip', t('plEnqueueBtn', '+ Queue'), {
-        'data-testid': 'ag-sag-pl-var-enqueue',
-      }, () => { enqueueSelectedItem(item); });
+      formBody.appendChild(preview);
+      wrap.appendChild(formBody);
+
+      const isSysSlash = isSessionControlSlash(item);
+      const queueBtn = isSysSlash
+        ? null
+        : uiBtn('ag-sag-chip', t('plEnqueueBtn', '+ Queue'), {
+            'data-testid': 'ag-sag-pl-var-enqueue',
+          }, () => { enqueueSelectedItem(item); });
       const confirmBtn = uiBtn('ag-sag-chip', t('plInsertBtn', 'Insert into Composer'), {
         'aria-pressed': 'true',
         'data-testid': 'ag-sag-pl-var-insert',
       }, () => applySelectedItem(item));
-      wrap.appendChild(preview);
+
+      const switchMode = (nextMode, focusSelector) => {
+        insertMode = nextMode;
+        pendingOverwriteConfirm = null;
+        renderModal();
+        try {
+          modalEl?.querySelector?.(focusSelector)?.focus?.();
+        } catch {}
+      };
+      const appendBtn = uiBtn('ag-sag-chip', t('plOptAppend', 'Append'), {
+        role: 'radio',
+        'aria-checked': String(insertMode === 'append'),
+        'aria-pressed': String(insertMode === 'append'),
+        'data-testid': insertMode === 'replace' ? 'ag-sag-pl-insert-mode' : 'ag-sag-pl-mode-append',
+      }, () => switchMode('append', '[data-testid="ag-sag-pl-mode-append"]'));
+      const replaceBtn = uiBtn('ag-sag-chip', t('plOptReplace', 'Replace'), {
+        role: 'radio',
+        'aria-checked': String(insertMode === 'replace'),
+        'aria-pressed': String(insertMode === 'replace'),
+        'data-testid': insertMode === 'append' ? 'ag-sag-pl-insert-mode' : 'ag-sag-pl-mode-replace',
+      }, () => switchMode('replace', '[data-testid="ag-sag-pl-mode-replace"]'));
+      const modeGroup = uiEl('div', 'ag-sag-pl-radiogroup', '', {
+        role: 'radiogroup',
+        'aria-label': t('plModeGroupLabel', 'Insert mode'),
+      }, [appendBtn, replaceBtn]);
+
       wrap.appendChild(
         uiEl('div', 'ag-sag-pl-form-foot', '', null, [
-          uiBtn('ag-sag-chip', insertMode === 'append' ? t('plModeAppend', 'Mode: Append') : t('plModeReplace', 'Mode: Replace'), {
-            'data-testid': 'ag-sag-pl-insert-mode',
-          }, () => {
-            insertMode = insertMode === 'append' ? 'replace' : 'append';
-            pendingOverwriteConfirm = null;
-            renderModal();
-          }),
+          modeGroup,
           queueBtn,
           confirmBtn,
-        ])
+        ].filter(Boolean))
       );
       container.appendChild(wrap);
-      const firstVar = wrap.querySelector?.('[data-ag-sag-pl-var]');
-      try { (firstVar || confirmBtn)?.focus?.(); } catch {}
+      const activeTarget = doc.activeElement;
+      const inFormAlready = Boolean(activeTarget && modalEl && ctxSrc.ownsNode(modalEl, activeTarget));
+      if (!inFormAlready) {
+        const firstVar = wrap.querySelector?.('[data-ag-sag-pl-var]');
+        try { (firstVar || confirmBtn)?.focus?.(); } catch {}
+      }
     }
 
     function renderSnippetEditor(container) {
+      if (!editingDraft) startSnippetEditor(editingSnippetId);
       const existing = editingSnippetId ? userSnippets.find((s) => s.id === editingSnippetId) : null;
       const wrap = doc.createElement('div');
       wrap.className = 'ag-sag-pl-form';
@@ -1023,39 +1155,69 @@
       cancelBtn.className = 'ag-sag-chip';
       cancelBtn.textContent = t('plBackBtn', '← Back');
       cancelBtn.addEventListener('click', () => {
-        editorMode = false;
-        editingSnippetId = null;
-        renderModal();
+        if (isEditorDirty() && !confirmDiscardDirty) {
+          confirmDiscardDirty = true;
+          renderModal();
+          return;
+        }
+        exitEditorCleanly(() => renderModal());
       });
       head.appendChild(hTitle);
       head.appendChild(cancelBtn);
       wrap.appendChild(head);
 
+      const formBody = uiEl('div', 'ag-sag-pl-form-body');
+      const titleCounter = uiEl('div', 'ag-sag-pl-counter', `${editingDraft.title.length}/${MAX_TITLE_LEN}`);
       const titleInp = doc.createElement('input');
       titleInp.type = 'text';
       titleInp.className = 'ag-sag-search-input';
       titleInp.setAttribute('data-testid', 'ag-sag-pl-edit-title');
       titleInp.placeholder = t('plTitlePlaceholder', 'Snippet title');
-      titleInp.value = existing?.title || '';
+      titleInp.value = editingDraft.title;
 
       const descInp = uiEl('input', 'ag-sag-search-input', '', {
         type: 'text',
         'data-testid': 'ag-sag-pl-edit-desc',
         placeholder: t('plDescPlaceholder', 'Short description (optional)'),
-        value: existing?.description || '',
+        value: editingDraft.description,
       });
       const tagsInp = uiEl('input', 'ag-sag-search-input', '', {
         type: 'text',
         'data-testid': 'ag-sag-pl-edit-tags',
         placeholder: t('plTagsPlaceholder', 'Tags separated by commas'),
-        value: (existing?.tags || []).join(', '),
+        value: editingDraft.tagsText,
       });
+      const bodyCounter = uiEl('div', 'ag-sag-pl-counter', `${editingDraft.body.length}/${MAX_BODY_LEN}`);
       const bodyTa = uiEl('textarea', 'ag-sag-pack-textarea', '', {
         'data-testid': 'ag-sag-pl-edit-body',
         placeholder: t('plBodyPlaceholder', 'Prompt body, supports {{variable=default}}'),
-        value: existing?.body || '',
+        value: editingDraft.body,
       });
-      const errEl = uiEl('div', 'ag-sag-pack-status', '', { 'data-tone': 'error', hidden: true });
+      const errEl = uiEl('div', 'ag-sag-pack-status', lastEditorError, { 'data-tone': 'error', hidden: !lastEditorError });
+
+      titleInp.addEventListener('input', () => {
+        if (editingDraft) editingDraft.title = titleInp.value;
+        confirmDiscardDirty = false;
+        lastEditorError = '';
+        errEl.hidden = true;
+        titleCounter.textContent = `${titleInp.value.length}/${MAX_TITLE_LEN}`;
+      });
+      descInp.addEventListener('input', () => {
+        if (editingDraft) editingDraft.description = descInp.value;
+        confirmDiscardDirty = false;
+      });
+      tagsInp.addEventListener('input', () => {
+        if (editingDraft) editingDraft.tagsText = tagsInp.value;
+        confirmDiscardDirty = false;
+      });
+      bodyTa.addEventListener('input', () => {
+        if (editingDraft) editingDraft.body = bodyTa.value;
+        confirmDiscardDirty = false;
+        lastEditorError = '';
+        errEl.hidden = true;
+        bodyCounter.textContent = `${bodyTa.value.length}/${MAX_BODY_LEN}`;
+      });
+
       const saveBtn = uiBtn('ag-sag-chip', t('plSaveBtn', 'Save Snippet'), {
         'aria-pressed': 'true',
         'data-testid': 'ag-sag-pl-edit-save',
@@ -1068,24 +1230,47 @@
           body: bodyTa.value,
         });
         if (!res.ok) {
-          errEl.textContent = t('snippetRequired');
+          lastEditorError = res.error || t('snippetRequired');
+          errEl.textContent = lastEditorError;
           errEl.hidden = false;
           return;
         }
-        editorMode = false;
-        editingSnippetId = null;
-        activeFilter = 'user';
-        renderModal();
+        exitEditorCleanly(() => {
+          activeFilter = 'user';
+          renderModal();
+        });
       });
 
-      wrap.appendChild(titleInp);
-      wrap.appendChild(descInp);
-      wrap.appendChild(tagsInp);
-      wrap.appendChild(bodyTa);
-      wrap.appendChild(errEl);
+      formBody.appendChild(titleInp);
+      formBody.appendChild(titleCounter);
+      formBody.appendChild(descInp);
+      formBody.appendChild(tagsInp);
+      formBody.appendChild(bodyTa);
+      formBody.appendChild(bodyCounter);
+      if (confirmDiscardDirty) {
+        formBody.appendChild(
+          uiEl('div', 'ag-sag-pl-confirm', '', { 'data-testid': 'ag-sag-pl-discard-confirm' }, [
+            uiEl('span', '', t('plDiscardConfirmMsg', 'Discard unsaved snippet edits?')),
+            uiEl('div', 'ag-sag-pl-head-acts', '', null, [
+              uiBtn('ag-sag-chip', t('plKeepEditingBtn', 'Keep Editing'), { 'data-testid': 'ag-sag-pl-keep-editing' }, () => {
+                confirmDiscardDirty = false;
+                renderModal();
+              }),
+              uiBtn('ag-sag-chip', t('plConfirmDiscardBtn', 'Discard'), { 'data-risk': 'high', 'data-testid': 'ag-sag-pl-confirm-discard' }, () => {
+                exitEditorCleanly(() => renderModal());
+              }),
+            ]),
+          ])
+        );
+      }
+      formBody.appendChild(errEl);
+      wrap.appendChild(formBody);
       wrap.appendChild(uiEl('div', 'ag-sag-pl-form-foot', '', null, [saveBtn]));
       container.appendChild(wrap);
-      try { titleInp?.focus?.(); } catch {}
+      const activeInForm = Boolean(doc.activeElement && wrap.contains?.(doc.activeElement));
+      if (!activeInForm) {
+        try { titleInp?.focus?.(); } catch {}
+      }
     }
 
     function renderModal() {
@@ -1104,13 +1289,19 @@
       if (!editorMode && !activeVarItem) {
         headActs.appendChild(
           uiBtn('ag-sag-chip', t('plNewBtn', '+ New'), { 'data-testid': 'ag-sag-pl-new-btn' }, () => {
-            editorMode = true;
-            editingSnippetId = null;
+            startSnippetEditor(null);
             renderModal();
           })
         );
       }
-      headActs.appendChild(uiBtn('ag-sag-chip', t('drawerClose', 'Close'), { 'data-testid': 'ag-sag-pl-close' }, () => close()));
+      headActs.appendChild(uiBtn('ag-sag-chip', t('drawerClose', 'Close'), { 'data-testid': 'ag-sag-pl-close' }, () => {
+        if (editorMode && isEditorDirty() && !confirmDiscardDirty) {
+          confirmDiscardDirty = true;
+          renderModal();
+          return;
+        }
+        close();
+      }));
       head.appendChild(title);
       head.appendChild(headActs);
       m.appendChild(head);
@@ -1229,8 +1420,7 @@
         }
         emptyActs.push(
           uiBtn('ag-sag-chip', t('plNewBtn', '+ New'), { 'data-testid': 'ag-sag-pl-empty-new' }, () => {
-            editorMode = true;
-            editingSnippetId = null;
+            startSnippetEditor(null);
             renderModal();
           })
         );
@@ -1249,6 +1439,11 @@
 
       items.forEach((item, idx) => {
         const vars = extractVariables(item.body);
+        const varsLabel = vars.length > 0
+          ? (i18n?.formatTemplate
+              ? i18n.formatTemplate(t('plVarsNeedBadge', 'Need {n}'), { n: vars.length })
+              : `${vars.length} inputs`)
+          : '';
         const mainBtn = uiBtn('ag-sag-pl-item-main', '', {
           id: `ag-sag-pl-opt-${idx}`,
           role: 'option',
@@ -1257,13 +1452,16 @@
           uiEl('div', 'ag-sag-pl-item-top', '', null, [
             uiEl('span', 'ag-sag-pl-item-title', item.title),
             uiEl('span', 'ag-sag-pl-badge', sourceLabels[item.source] || item.source, { 'data-source': item.source }),
-            vars.length > 0 ? uiEl('span', 'ag-sag-pl-badge', `{{${vars.length}}}`) : null,
+            vars.length > 0 ? uiEl('span', 'ag-sag-pl-badge', varsLabel) : null,
           ]),
           uiEl('div', 'ag-sag-pl-item-desc', item.description || item.body.slice(0, 100)),
         ]);
 
+        const sysSlash = isSessionControlSlash(item);
         const rowActs = [
           uiBtn('ag-sag-chip', t('plEnqueueBtn', '+ Queue'), {
+            disabled: sysSlash,
+            title: sysSlash ? t('plSlashDirectOnly', 'Runs directly in composer only') : false,
             'data-ag-sag-pl-enqueue': item.id,
             'aria-label': `${t('plEnqueueBtn', '+ Queue')} ${item.title}`,
           }, () => { enqueueSelectedItem(item); }, 1),
@@ -1274,8 +1472,7 @@
               'data-ag-sag-pl-edit': item.id,
               'aria-label': `${t('plEditBtn', 'Edit')} ${item.title}`,
             }, () => {
-              editorMode = true;
-              editingSnippetId = item.id;
+              startSnippetEditor(item.id);
               renderModal();
             }, 1),
             uiBtn('ag-sag-chip', t('plDeleteBtn', 'Delete'), {
@@ -1285,7 +1482,17 @@
             }, () => {
               if (!deleteSnippet(item.id)) {
                 showCtxToast(t('plPersistErr', 'Failed to save locally (storage unavailable or full)'));
+                return;
               }
+              showCtxToast(t('plDeletedUndoMsg', 'Snippet removed'), {
+                actionLabel: t('plUndoBtn', 'Undo'),
+                actionTestId: 'ag-sag-pl-undo-del',
+                onAction: () => {
+                  if (!restoreDeletedSnippet()) {
+                    showCtxToast(t('plPersistErr', 'Failed to save locally (storage unavailable or full)'));
+                  }
+                },
+              });
             }, 1)
           );
         }
@@ -1645,8 +1852,7 @@
       modalOpen = false;
       modalOwner = null;
       activeVarItem = null;
-      editorMode = false;
-      editingSnippetId = null;
+      exitEditorCleanly();
       pendingOverwriteConfirm = null;
       selectionContext = '';
       if (shouldRestore) {
@@ -1715,10 +1921,15 @@
           renderModal();
           try { searchInputEl?.focus?.(); } catch {}
         } else if (editorMode) {
-          editorMode = false;
-          editingSnippetId = null;
-          renderModal();
-          try { searchInputEl?.focus?.(); } catch {}
+          if (isEditorDirty() && !confirmDiscardDirty) {
+            confirmDiscardDirty = true;
+            renderModal();
+            return;
+          }
+          exitEditorCleanly(() => {
+            renderModal();
+            try { searchInputEl?.focus?.(); } catch {}
+          });
         } else {
           close();
         }
@@ -1803,10 +2014,14 @@
         if (ed && target !== ed && !ed.contains?.(target)) return;
         const val = String(ctxSrc?.readComposerDraft ? ctxSrc.readComposerDraft(doc, getScope()) : target.value || '').trim();
         if (val === '//') {
-          if (ed && (String(ed.tagName || '').toUpperCase() === 'TEXTAREA' || String(ed.tagName || '').toUpperCase() === 'INPUT')) {
-            ed.value = '';
-          } else {
-            insertIntoComposer('', { mode: 'replace' });
+          const activeEd = ed || target;
+          if (!writeComposerSafe(activeEd, '', true)) {
+            if (/^(TEXTAREA|INPUT)$/.test(String(activeEd?.tagName || '').toUpperCase())) {
+              activeEd.value = '';
+              try {
+                activeEd.dispatchEvent?.(new (win?.Event || Event)('input', { bubbles: true }));
+              } catch {}
+            }
           }
           open();
         }

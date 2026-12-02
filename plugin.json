@@ -1,7 +1,7 @@
 {
   "name": "agy-sag",
   "displayName": "agy-Sag",
-  "description": "Modular Zero-ASAR CDP suite for Antigravity 2.0: 10-language UI, opt-in thought translator, auto /compact, queue, themes & storage doctor.",
-  "version": "1.9.0",
+  "description": "Modular Zero-ASAR CDP suite for Antigravity 2.0: 10-language UI, on-demand thought translator, auto /compact, queue, themes & storage tools.",
+  "version": "1.10.0",
   "logo": "assets/logo.svg"
 }

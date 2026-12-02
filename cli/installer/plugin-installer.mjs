@@ -13,6 +13,7 @@ import {
   expandTildePath,
   isPathWithinBase,
 } from '../platform-utils.mjs';
+import { withFileLockSync } from '../shared/file-lock.mjs';
 import { resolveRepoRoot } from '../shared/paths.mjs';
 import {
   INSTALL_MANIFEST_FILE,
@@ -103,15 +104,87 @@ export function parseInstallArgs(argv, homeDir = os.homedir()) {
     targetDir: path.join(homeDir, '.gemini', 'config', 'plugins', 'agy-sag'),
     dryRun: false,
   };
-  for (const a of argv || []) {
-    if (a === '--dry-run') opts.dryRun = true;
+  for (const raw of argv || []) {
+    const a = String(raw ?? '');
+    if (a === '--help' || a === '-h') opts.help = true;
+    else if (a === '--dry-run') opts.dryRun = true;
     else if (a.startsWith('--dir=')) {
       const p = a.slice('--dir='.length).trim();
       if (!p) throw new Error(`Invalid --dir value: ${a}`);
       opts.targetDir = path.resolve(expandTildePath(p, homeDir));
+    } else if (a) {
+      throw new Error(`Unknown install option: ${a}`);
     }
   }
   return opts;
+}
+
+function inspectInstallTarget({ resolvedTargetDir, planned }) {
+  const preTargetStat = assertNotSymlinkIfExists(resolvedTargetDir);
+  if (preTargetStat && !preTargetStat.isDirectory()) {
+    throw new Error(`Security violation: targetDir exists and is not a directory (${resolvedTargetDir})`);
+  }
+  const plannedRelSet = new Set(planned.map((p) => p.rel.replace(/\\/g, '/')));
+  const plannedParentDirs = new Set();
+  for (const rel of plannedRelSet) {
+    const segs = rel.split('/');
+    for (let idx = 1; idx < segs.length; idx += 1) {
+      plannedParentDirs.add(segs.slice(0, idx).join('/'));
+    }
+  }
+  let unmanaged = [];
+  let obsoleteManagedFiles = [];
+  let willOverwrite = 0;
+
+  if (preTargetStat) {
+    assertNoSymlinkAncestors(resolvedTargetDir);
+    const realExisting = canonicalRealpathSync(resolvedTargetDir);
+    for (const item of planned) {
+      assertSafeInstallDestination(resolvedTargetDir, item.dst);
+      if (fs.existsSync(path.dirname(item.dst))) {
+        const realParent = canonicalRealpathSync(path.dirname(item.dst));
+        if (!isPathWithinBase(realParent, realExisting)) {
+          throw new Error(`Security violation: destination directory escapes targetDir (${item.dst})`);
+        }
+      }
+      const dstStat = safeLstat(item.dst);
+      if (dstStat && dstStat.isFile()) willOverwrite += 1;
+    }
+    if (!isOwnedAgySagDir(resolvedTargetDir, realExisting)) {
+      throw new Error(`Refusing to overwrite non-empty unmanaged directory without agy-sag manifest: ${resolvedTargetDir}`);
+    }
+    const prevManaged = readInstallManifestSet(resolvedTargetDir, realExisting);
+    const obsoleteManagedSet = prevManaged
+      ? new Set([...prevManaged].filter((rel) => !plannedRelSet.has(rel)))
+      : new Set();
+    obsoleteManagedFiles = [...obsoleteManagedSet];
+    unmanaged = collectUnmanagedEntries(
+      resolvedTargetDir,
+      realExisting,
+      plannedRelSet,
+      obsoleteManagedSet,
+      plannedParentDirs
+    );
+  }
+  const preservedFiles = unmanaged.filter((u) => u.kind === 'file').length;
+  return { preTargetStat, unmanaged, preservedFiles, willOverwrite, obsoleteManagedFiles };
+}
+
+function findRecoverableOrphanedBackup(parentDir, baseName) {
+  if (!fs.existsSync(parentDir)) return null;
+  try {
+    const bakPrefix = `.${baseName}.bak.`;
+    const orphanedBaks = fs.readdirSync(parentDir).filter((n) => n.startsWith(bakPrefix));
+    if (orphanedBaks.length !== 1) return null;
+    const bakPath = path.join(parentDir, orphanedBaks[0]);
+    const bakStat = assertNotSymlinkIfExists(bakPath);
+    if (!bakStat || !bakStat.isDirectory()) return null;
+    const realBak = canonicalRealpathSync(bakPath);
+    if (!realBak || !isOwnedAgySagDir(bakPath, realBak)) return null;
+    return { bakPath, realBak };
+  } catch {
+    return null;
+  }
 }
 
 export function installLocalPlugin({ repoRoot = REPO_ROOT, targetDir, dryRun = false, _ops = null } = {}) {
@@ -119,6 +192,7 @@ export function installLocalPlugin({ repoRoot = REPO_ROOT, targetDir, dryRun = f
   const resolvedRepoRoot = path.resolve(expandTildePath(String(repoRoot)));
   const resolvedTargetDir = path.resolve(expandTildePath(String(targetDir)));
   const renameSyncFn = typeof _ops?.renameSync === 'function' ? _ops.renameSync : fs.renameSync;
+  const rmSyncFn = typeof _ops?.rmSync === 'function' ? _ops.rmSync : fs.rmSync;
 
   assertNoSymlinkAncestors(resolvedRepoRoot);
   assertNoSymlinkAncestors(resolvedTargetDir);
@@ -176,156 +250,171 @@ export function installLocalPlugin({ repoRoot = REPO_ROOT, targetDir, dryRun = f
     }
   }
 
-  let preservedFiles = 0;
-
-  if (!dryRun) {
-    const parentDir = path.dirname(resolvedTargetDir);
-    const baseName = path.basename(resolvedTargetDir);
-    fs.mkdirSync(parentDir, { recursive: true });
-    assertNoSymlinkAncestors(parentDir);
-    const preParentReal = canonicalRealpathSync(parentDir);
-
-    if (!safeLstat(resolvedTargetDir)) {
-      const bakPrefix = `.${baseName}.bak.`;
-      const orphanedBaks = fs.readdirSync(parentDir).filter((n) => n.startsWith(bakPrefix));
-      if (orphanedBaks.length === 1) {
-        const bakPath = path.join(parentDir, orphanedBaks[0]);
-        const bakStat = assertNotSymlinkIfExists(bakPath);
-        if (bakStat && bakStat.isDirectory()) {
-          const realBak = canonicalRealpathSync(bakPath);
-          if (realBak && isOwnedAgySagDir(bakPath, realBak)) {
-            renameSyncFn(bakPath, resolvedTargetDir);
-          }
-        }
-      }
-    }
-
-    const preTargetStat = assertNotSymlinkIfExists(resolvedTargetDir);
-    if (preTargetStat && !preTargetStat.isDirectory()) {
-      throw new Error(`Security violation: targetDir exists and is not a directory (${resolvedTargetDir})`);
-    }
-    let unmanaged = [];
-    if (preTargetStat) {
-      assertNoSymlinkAncestors(resolvedTargetDir);
-      const realExisting = canonicalRealpathSync(resolvedTargetDir);
-      for (const item of planned) {
-        assertSafeInstallDestination(resolvedTargetDir, item.dst);
-        if (fs.existsSync(path.dirname(item.dst))) {
-          const realParent = canonicalRealpathSync(path.dirname(item.dst));
-          if (!isPathWithinBase(realParent, realExisting)) {
-            throw new Error(`Security violation: destination directory escapes targetDir (${item.dst})`);
-          }
-        }
-      }
-      if (!isOwnedAgySagDir(resolvedTargetDir, realExisting)) {
-        throw new Error(`Refusing to overwrite non-empty unmanaged directory without agy-sag manifest: ${resolvedTargetDir}`);
-      }
-      const plannedRelSet = new Set(planned.map((p) => p.rel.replace(/\\/g, '/')));
-      const plannedParentDirs = new Set();
-      for (const rel of plannedRelSet) {
-        const segs = rel.split('/');
-        for (let idx = 1; idx < segs.length; idx += 1) {
-          plannedParentDirs.add(segs.slice(0, idx).join('/'));
-        }
-      }
-      const prevManaged = readInstallManifestSet(resolvedTargetDir, realExisting);
-      const obsoleteManagedSet = prevManaged
-        ? new Set([...prevManaged].filter((rel) => !plannedRelSet.has(rel)))
-        : new Set();
-      unmanaged = collectUnmanagedEntries(
-        resolvedTargetDir,
-        realExisting,
-        plannedRelSet,
-        obsoleteManagedSet,
-        plannedParentDirs
-      );
-    }
-
-    const suffix = `${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}`;
-    const stagingDir = path.join(parentDir, `.${baseName}.staging.${suffix}`);
-    const backupDir = path.join(parentDir, `.${baseName}.bak.${suffix}`);
-    let movedOldToBackup = false;
-
-    try {
-      fs.mkdirSync(stagingDir, { mode: 0o700 });
-      const realStaging = canonicalRealpathSync(stagingDir);
-      if (!realStaging || !isPathWithinBase(realStaging, preParentReal)) {
-        throw new Error(`Security violation: staging directory escapes parentDir (${stagingDir})`);
-      }
-      copyTreeIntoStaging(planned, stagingDir, realStaging);
-      for (const reqRel of REQUIRED_INSTALL_FILES) {
-        const reqStage = path.join(stagingDir, reqRel);
-        const stReq = assertNotSymlinkIfExists(reqStage);
-        if (!stReq || !stReq.isFile() || stReq.size <= 0) {
-          throw new Error(`Staging verification failed: missing or empty required file (${reqRel})`);
-        }
-      }
-      for (const entry of unmanaged) {
-        const stageDest = path.join(stagingDir, entry.rel);
-        assertSafeInstallDestination(stagingDir, stageDest);
-        if (entry.kind === 'dir') {
-          fs.mkdirSync(stageDest, { recursive: true });
-        } else {
-          fs.mkdirSync(path.dirname(stageDest), { recursive: true });
-          const realParent = canonicalRealpathSync(path.dirname(stageDest));
-          if (!isPathWithinBase(realParent, realStaging)) {
-            throw new Error(`Security violation: preserved destination escapes staging root (${stageDest})`);
-          }
-          copyFileSafeAtomic(entry.src, stageDest, realStaging);
-          preservedFiles += 1;
-        }
-      }
-      const manifestStagePath = path.join(stagingDir, INSTALL_MANIFEST_FILE);
-      fs.writeFileSync(
-        manifestStagePath,
-        JSON.stringify({ schemaVersion: 1, files: planned.map((p) => p.rel.replace(/\\/g, '/')) }, null, 2) + '\n',
-        { mode: 0o644 }
-      );
-      try {
-        fs.chmodSync(stagingDir, 0o755);
-      } catch {}
-
-      assertNoSymlinkAncestors(parentDir);
-      if (canonicalRealpathSync(parentDir) !== preParentReal) {
-        throw new Error(`Security violation: parent directory identity changed before commit (${parentDir})`);
-      }
-
-      if (preTargetStat) {
-        renameSyncFn(resolvedTargetDir, backupDir);
-        movedOldToBackup = true;
-      }
-      renameSyncFn(stagingDir, resolvedTargetDir);
-      if (movedOldToBackup) {
-        fs.rmSync(backupDir, { recursive: true, force: true });
-      }
-    } catch (err) {
-      if (movedOldToBackup && !safeLstat(resolvedTargetDir) && safeLstat(backupDir)) {
-        try {
-          renameSyncFn(backupDir, resolvedTargetDir);
-        } catch {}
-      }
-      try {
-        if (safeLstat(stagingDir)) fs.rmSync(stagingDir, { recursive: true, force: true });
-      } catch {}
-      throw err;
-    }
+  if (dryRun) {
+    const parentDirCheck = path.dirname(resolvedTargetDir);
+    const baseNameCheck = path.basename(resolvedTargetDir);
+    const preStatCheck = assertNotSymlinkIfExists(resolvedTargetDir);
+    const orphan = !preStatCheck ? findRecoverableOrphanedBackup(parentDirCheck, baseNameCheck) : null;
+    const willRecoverOrphanedBackup = Boolean(orphan);
+    const inspection = orphan
+      ? inspectInstallTarget({
+          resolvedTargetDir: orphan.bakPath,
+          planned: planned.map((p) => ({ ...p, dst: path.join(orphan.bakPath, p.rel) })),
+        })
+      : inspectInstallTarget({ resolvedTargetDir, planned });
+    return {
+      ok: true,
+      dryRun: true,
+      targetDir: resolvedTargetDir,
+      filesCopied: planned.length,
+      preservedFiles: inspection.preservedFiles,
+      willOverwrite: inspection.willOverwrite,
+      obsoleteManagedFiles: inspection.obsoleteManagedFiles,
+      willRecoverOrphanedBackup,
+      files: planned.map((p) => p.rel),
+    };
   }
 
-  return {
-    ok: true,
-    dryRun,
-    targetDir: resolvedTargetDir,
-    filesCopied: planned.length,
-    preservedFiles,
-    files: planned.map((p) => p.rel),
-  };
+  const parentDir = path.dirname(resolvedTargetDir);
+  const baseName = path.basename(resolvedTargetDir);
+  fs.mkdirSync(parentDir, { recursive: true });
+  assertNoSymlinkAncestors(parentDir);
+
+  const lockPath = path.join(parentDir, `.${baseName}.install.lock`);
+  return withFileLockSync(
+    lockPath,
+    () => {
+      assertNoSymlinkAncestors(parentDir);
+      const preParentReal = canonicalRealpathSync(parentDir);
+
+      const preTarget = safeLstat(resolvedTargetDir);
+      const orphan = !preTarget ? findRecoverableOrphanedBackup(parentDir, baseName) : null;
+      const inspection = orphan
+        ? inspectInstallTarget({
+            resolvedTargetDir: orphan.bakPath,
+            planned: planned.map((p) => ({ ...p, dst: path.join(orphan.bakPath, p.rel) })),
+          })
+        : inspectInstallTarget({ resolvedTargetDir, planned });
+      if (orphan) {
+        renameSyncFn(orphan.bakPath, resolvedTargetDir);
+        for (const entry of inspection.unmanaged) {
+          entry.src = path.join(resolvedTargetDir, entry.rel);
+        }
+      }
+      const suffix = `${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}`;
+      const stagingDir = path.join(parentDir, `.${baseName}.staging.${suffix}`);
+      const backupDir = path.join(parentDir, `.${baseName}.bak.${suffix}`);
+      let movedOldToBackup = false;
+      let committed = false;
+      let preservedFiles = 0;
+      let cleanupWarning = null;
+
+      try {
+        fs.mkdirSync(stagingDir, { mode: 0o700 });
+        const realStaging = canonicalRealpathSync(stagingDir);
+        if (!realStaging || !isPathWithinBase(realStaging, preParentReal)) {
+          throw new Error(`Security violation: staging directory escapes parentDir (${stagingDir})`);
+        }
+        copyTreeIntoStaging(planned, stagingDir, realStaging);
+        for (const reqRel of REQUIRED_INSTALL_FILES) {
+          const reqStage = path.join(stagingDir, reqRel);
+          const stReq = assertNotSymlinkIfExists(reqStage);
+          if (!stReq || !stReq.isFile() || stReq.size <= 0) {
+            throw new Error(`Staging verification failed: missing or empty required file (${reqRel})`);
+          }
+        }
+        for (const entry of inspection.unmanaged) {
+          const stageDest = path.join(stagingDir, entry.rel);
+          assertSafeInstallDestination(stagingDir, stageDest);
+          if (entry.kind === 'dir') {
+            fs.mkdirSync(stageDest, { recursive: true });
+          } else {
+            fs.mkdirSync(path.dirname(stageDest), { recursive: true });
+            const realParent = canonicalRealpathSync(path.dirname(stageDest));
+            if (!isPathWithinBase(realParent, realStaging)) {
+              throw new Error(`Security violation: preserved destination escapes staging root (${stageDest})`);
+            }
+            copyFileSafeAtomic(entry.src, stageDest, realStaging, { preserveMode: true });
+            preservedFiles += 1;
+          }
+        }
+        const manifestStagePath = path.join(stagingDir, INSTALL_MANIFEST_FILE);
+        fs.writeFileSync(
+          manifestStagePath,
+          JSON.stringify({ schemaVersion: 1, files: planned.map((p) => p.rel.replace(/\\/g, '/')) }, null, 2) + '\n',
+          { mode: 0o644 }
+        );
+        try {
+          fs.chmodSync(stagingDir, 0o755);
+        } catch {}
+
+        assertNoSymlinkAncestors(parentDir);
+        if (canonicalRealpathSync(parentDir) !== preParentReal) {
+          throw new Error(`Security violation: parent directory identity changed before commit (${parentDir})`);
+        }
+
+        if (inspection.preTargetStat) {
+          renameSyncFn(resolvedTargetDir, backupDir);
+          movedOldToBackup = true;
+        }
+        renameSyncFn(stagingDir, resolvedTargetDir);
+        committed = true;
+
+        if (movedOldToBackup) {
+          try {
+            rmSyncFn(backupDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+          } catch (rmErr) {
+            cleanupWarning = `Installed plugin but failed to clean temporary backup (${backupDir}): ${rmErr?.message || String(rmErr)}`;
+          }
+        }
+      } catch (err) {
+        if (!committed) {
+          if (movedOldToBackup && !safeLstat(resolvedTargetDir) && safeLstat(backupDir)) {
+            try {
+              renameSyncFn(backupDir, resolvedTargetDir);
+            } catch {}
+          }
+          try {
+            if (safeLstat(stagingDir)) fs.rmSync(stagingDir, { recursive: true, force: true });
+          } catch {}
+        }
+        throw err;
+      }
+
+      return {
+        ok: true,
+        dryRun: false,
+        targetDir: resolvedTargetDir,
+        filesCopied: planned.length,
+        preservedFiles,
+        willOverwrite: inspection.willOverwrite,
+        obsoleteManagedFiles: inspection.obsoleteManagedFiles,
+        files: planned.map((p) => p.rel),
+        ...(cleanupWarning ? { cleanupWarning, warnings: [cleanupWarning] } : {}),
+      };
+    },
+    { conflictMessage: `Another agy-sag install is already running for ${resolvedTargetDir}`, ...(_ops?.lockOpts || {}) }
+  );
 }
 
-export function runInstallPluginCli(argv = process.argv.slice(2)) {
-  const opts = parseInstallArgs(argv);
+export function runInstallPluginCli(argv = process.argv.slice(2), io = {}) {
+  const out = io.stdout || ((s) => console.log(s));
+  const errOut = io.stderr || ((s) => console.error(s));
+  const opts = parseInstallArgs(argv, io.homeDir || os.homedir());
+  if (opts.help) {
+    const usage = [
+      'Usage: agy-sag install [--dir=<target-dir>] [--dry-run] [--help]',
+      '  Copies plugin manifest, sidecar, core modules & CLI into ~/.gemini/config/plugins/agy-sag by default.',
+    ].join('\n');
+    out(usage);
+    return { ok: true, help: true, data: usage };
+  }
   const res = installLocalPlugin(opts);
-  console.log(
+  out(
     `[agy-Sag:install] ${res.dryRun ? 'Dry-run' : 'Installed'} ${res.filesCopied} files -> ${res.targetDir}`
   );
+  if (res.cleanupWarning) {
+    errOut(`[agy-Sag:install:warn] ${res.cleanupWarning}`);
+  }
   return res;
 }

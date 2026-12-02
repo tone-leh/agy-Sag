@@ -55,11 +55,12 @@
     let toastTimer = null;
     const slashTimers = new Set();
     let submitToken = 0;
+    let evalSeq = 0;
     let countdownRemaining = 0;
     let countdownCanceledForSession = new Set();
     let lastSnapshot = null;
     let lastWatchdog = null;
-    let activeRecovery = null;
+    const recoveryBySession = new Map();
     let bannerEl = null;
     let recoveryEl = null;
     let recoveryMsgEl = null;
@@ -354,7 +355,7 @@
       const k = cid || 'default-session';
       let s = sessionState.get(k);
       if (!s) {
-        s = { dismissedAtPct: null, lastCompactedCount: 0, autoSentAtPct: null, lastAutoSentAtMs: 0, lowDropStreak: 0 };
+        s = { dismissedAtPct: null, lastCompactedCount: 0, autoSentAtPct: null, lastAutoSentAtMs: 0, lowDropStreak: 0, thresholdNotifiedAtPct: null };
         sessionState.set(k, s);
       }
       return s;
@@ -562,15 +563,19 @@
       }
     };
 
-    const findSlashCompactTarget = () => {
+    const findSlashCompactTarget = (editor = null) => {
       if (!doc || typeof doc.querySelectorAll !== 'function') return null;
+      const ownedConv = editor?.closest?.('[data-testid="conversation-view"]') || null;
+      const activeScope = getScope();
       const opts = Array.from(
         doc.querySelectorAll('[id^="typeahead-item-"][role="option"], [role="option"], [data-testid*="command-item"]') || []
       );
       const seen = new Set();
+      let fallbackHit = null;
       for (const el of opts) {
         if (!el || seen.has(el)) continue;
         seen.add(el);
+        if (isAuxNode(el) || el.closest?.('[data-ag-sg-owned="1"], [data-ag-sag-owned="1"]')) continue;
         if (
           el.getAttribute?.('aria-disabled') === 'true' ||
           el.querySelector?.('[data-testid="menu-category-row"], [aria-disabled="true"]')
@@ -585,26 +590,38 @@
           Boolean(el.closest?.('[role="listbox"], [data-testid*="slash"], [data-testid*="command"], [data-testid*="typeahead"]'));
         if (!inSlashMenu) continue;
 
+        const elConv = el.closest?.('[data-testid="conversation-view"]') || null;
+        if (ownedConv && elConv && elConv !== ownedConv) continue;
+        const inActiveScope =
+          !activeScope ||
+          activeScope === doc ||
+          (typeof ctxSrc.ownsNode === 'function' ? ctxSrc.ownsNode(activeScope, el) : activeScope.contains?.(el));
+
+        let hit = null;
         // Antigravity v2.34/v2.35 renders inner [data-testid="menu-option-label"] with bare "compact" and
         // attaches React onClickCapture on the inner row/label rather than the outer [role="option"].
         const labelEl = el.querySelector?.('[data-testid="menu-option-label"]');
         if (labelEl) {
           const lv = String(labelEl.textContent || '').trim().toLowerCase();
           if (lv === 'compact' || lv === '/compact') {
-            return { opt: el, clickTarget: labelEl };
+            hit = { opt: el, clickTarget: labelEl };
           }
-          continue;
+        } else {
+          const dataVal = String(el.getAttribute?.('data-value') || '').trim().toLowerCase();
+          if (dataVal === 'compact' || dataVal === '/compact') {
+            hit = { opt: el, clickTarget: el };
+          } else {
+            const txt = String(el.textContent || '').trim().toLowerCase();
+            if (/^(?:\/compact|compact)(?:\s|$)/.test(txt)) {
+              hit = { opt: el, clickTarget: el };
+            }
+          }
         }
-        const dataVal = String(el.getAttribute?.('data-value') || '').trim().toLowerCase();
-        if (dataVal === 'compact' || dataVal === '/compact') {
-          return { opt: el, clickTarget: el };
-        }
-        const txt = String(el.textContent || '').trim().toLowerCase();
-        if (/^(?:\/compact|compact)(?:\s|$)/.test(txt)) {
-          return { opt: el, clickTarget: el };
-        }
+        if (!hit) continue;
+        if (inActiveScope) return hit;
+        if (!fallbackHit) fallbackHit = hit;
       }
-      return null;
+      return fallbackHit;
     };
 
     const clickComposerSendButton = (editor, scope) => {
@@ -811,10 +828,15 @@
                   return;
                 }
               }
-              commitSubmittedCooldown();
-              clickComposerSendButton(written.editor, scope);
-              restoreReadingFocus(written.editor);
+              const sentVia = clickComposerSendButton(written.editor, scope);
               const shortCmd = cmd.length > 36 ? `${cmd.slice(0, 36)}…` : cmd;
+              if (sentVia === 'none') {
+                shield?.release?.();
+                setToast(i18n.formatTemplate(strings.toastFilled, { cmd: shortCmd }), 'warn');
+                return;
+              }
+              commitSubmittedCooldown();
+              restoreReadingFocus(written.editor);
               setToast(i18n.formatTemplate(strings.toastSent, { cmd: shortCmd }), 'ok');
             };
             if (slashSubmitDelayMs === 0) {
@@ -824,7 +846,7 @@
             }
           };
 
-          const immediateTarget = findSlashCompactTarget();
+          const immediateTarget = findSlashCompactTarget(written.editor);
           if (immediateTarget) {
             executePickedSlash(immediateTarget);
             return { ok: true, submitted: true, viaSlashOption: true, command: cmd };
@@ -837,7 +859,7 @@
               shield?.release?.();
               return;
             }
-            const found = findSlashCompactTarget();
+            const found = findSlashCompactTarget(written.editor);
             if (found) {
               executePickedSlash(found);
               return;
@@ -853,8 +875,6 @@
             }
           };
           scheduleSlashTimer(pollSlash, slashPollMs, myToken);
-          const shortCmd = cmd.length > 36 ? `${cmd.slice(0, 36)}…` : cmd;
-          setToast(i18n.formatTemplate(strings.toastFilled, { cmd: shortCmd }), 'ok');
           return { ok: true, submitted: false, pendingSlashOption: true, command: cmd };
         }
 
@@ -863,10 +883,15 @@
           shield?.release?.();
           return { ok: false, reason: 'session-changed' };
         }
-        commitSubmittedCooldown();
-        clickComposerSendButton(written.editor, scope);
-        restoreReadingFocus(written.editor);
+        const sentVia = clickComposerSendButton(written.editor, scope);
         const shortCmd = cmd.length > 36 ? `${cmd.slice(0, 36)}…` : cmd;
+        if (sentVia === 'none') {
+          shield?.release?.();
+          setToast(i18n.formatTemplate(strings.toastFilled, { cmd: shortCmd }), 'warn');
+          return { ok: true, submitted: false, command: cmd };
+        }
+        commitSubmittedCooldown();
+        restoreReadingFocus(written.editor);
         setToast(i18n.formatTemplate(strings.toastSent, { cmd: shortCmd }), 'ok');
         return { ok: true, submitted: true, command: cmd };
       }
@@ -893,23 +918,31 @@
         strings,
       });
       if (!built.ok) {
-        setToast(strings.toastExportEmpty, 'warn');
+        setToast(built.emptyBookmarks ? (strings.toastNoBookmarksExport || strings.toastExportEmpty) : strings.toastExportEmpty, 'warn');
         return built;
       }
       if (download) {
         const filename = exporter.buildRecapFilename(cid, new Date(), { onlyBookmarked: onlyBookmarked && bm.size > 0 });
         const dl = exporter.downloadRecapMarkdown(built.markdown, filename, win, doc);
         const payload = { ...built, filename, downloaded: dl.ok };
-        if (typeof options.onDownloadMarkdown === 'function') {
+        if (dl.ok && typeof options.onDownloadMarkdown === 'function') {
           options.onDownloadMarkdown(payload);
         }
-        if (typeof options.onExportMarkdown === 'function') {
+        if (dl.ok && typeof options.onExportMarkdown === 'function') {
           options.onExportMarkdown(payload);
+        }
+        if (!dl.ok) {
+          setToast(strings.toastClipboardFailed || strings.toastExportEmpty, 'warn');
+          return payload;
         }
         setToast(i18n.formatTemplate(strings.toastDownloaded, { file: filename, turns: built.count }), 'ok');
         return payload;
       }
-      await exporter.copyRecapToClipboard(built.markdown, win);
+      const copied = await exporter.copyRecapToClipboard(built.markdown, win);
+      if (copied === false) {
+        setToast(strings.toastClipboardFailed || strings.toastExportEmpty, 'warn');
+        return { ...built, ok: false, copied: false };
+      }
       if (typeof options.onExportMarkdown === 'function') {
         options.onExportMarkdown(built);
       }
@@ -937,7 +970,11 @@
         setToast(strings.toastExportEmpty, 'warn');
         return built;
       }
-      await exporter.copyRecapToClipboard(built.prompt, win);
+      const copied = await exporter.copyRecapToClipboard(built.prompt, win);
+      if (copied === false) {
+        setToast(strings.toastClipboardFailed || strings.toastExportEmpty, 'warn');
+        return { ...built, ok: false, copied: false };
+      }
       if (typeof options.onCopyHandoff === 'function') {
         options.onCopyHandoff({ ...built, cascadeId: cid });
       }
@@ -987,6 +1024,9 @@
             return b;
           })();
 
+    const activeRecoveryCid = () => lastSnapshot?.cascadeId || ctxSrc.detectCascadeId(doc, win, getScope()) || '';
+    const getActiveRecovery = (cid = activeRecoveryCid()) => (cid ? recoveryBySession.get(cid) || null : null);
+
     const ensureRecoveryBar = () => {
       if (!doc) return null;
       const anchor = findBannerAnchor();
@@ -1010,27 +1050,43 @@
       acts.className = 'ag-sg-actions';
 
       recoveryFillBtn = mkBtn('ag-sg-btn ag-sg-btn-primary', '', 'recovery-fill', () => {
-        if (!activeRecovery?.prompt) return;
-        const written = writeTextIntoComposer(activeRecovery.prompt, { allowSameAs: [activeRecovery.prompt] });
+        const cid = activeRecoveryCid();
+        const rec = getActiveRecovery(cid);
+        if (!rec?.prompt) return;
+        const scope = getScope();
+        const liveCid = ctxSrc.detectCascadeId(doc, win, scope);
+        if (rec.cascadeId && liveCid && rec.cascadeId !== liveCid) {
+          renderRecoveryBar();
+          return;
+        }
+        const written = writeTextIntoComposer(rec.prompt, { allowSameAs: [rec.prompt], scope });
         if (written.ok) {
-          if (typeof options.onRecoveryFill === 'function') options.onRecoveryFill(activeRecovery);
-          handoff?.clearSnapshot?.(storage, activeRecovery.cascadeId);
-          activeRecovery = null;
+          if (typeof options.onRecoveryFill === 'function') options.onRecoveryFill(rec);
+          handoff?.clearSnapshot?.(storage, rec.cascadeId);
+          if (rec.cascadeId) recoveryBySession.delete(rec.cascadeId);
           renderRecoveryBar();
           setToast(S().recoveryFilledToast, 'ok');
         }
       });
 
       recoveryCopyBtn = mkBtn('ag-sg-btn', '', 'recovery-copy', async () => {
-        if (!activeRecovery?.prompt) return;
-        await exporter?.copyRecapToClipboard?.(activeRecovery.prompt, win);
-        if (typeof options.onRecoveryCopy === 'function') options.onRecoveryCopy(activeRecovery);
+        const rec = getActiveRecovery();
+        if (!rec?.prompt) return;
+        const ok = await exporter?.copyRecapToClipboard?.(rec.prompt, win);
+        if (ok === false) {
+          setToast(S().toastClipboardFailed || S().toastExportEmpty, 'warn');
+          return;
+        }
+        if (typeof options.onRecoveryCopy === 'function') options.onRecoveryCopy(rec);
         setToast(S().recoveryCopiedToast, 'ok');
       });
 
       recoveryDismissBtn = mkBtn('ag-sg-btn', '', 'recovery-dismiss', () => {
-        if (activeRecovery?.cascadeId) handoff?.clearSnapshot?.(storage, activeRecovery.cascadeId);
-        activeRecovery = null;
+        const rec = getActiveRecovery();
+        if (rec?.cascadeId) {
+          handoff?.clearSnapshot?.(storage, rec.cascadeId);
+          recoveryBySession.delete(rec.cascadeId);
+        }
         renderRecoveryBar();
       });
 
@@ -1047,7 +1103,8 @@
 
     const renderRecoveryBar = () => {
       if (destroyed) return;
-      if (!activeRecovery || !activeRecovery.prompt) {
+      const rec = getActiveRecovery();
+      if (!rec || !rec.prompt || !config.modules.compactGuard) {
         if (recoveryEl) recoveryEl.hidden = true;
         return;
       }
@@ -1055,10 +1112,48 @@
       if (!el) return;
       const strings = S();
       el.hidden = false;
-      recoveryMsgEl.textContent = i18n.formatTemplate(strings.recoveryMsg, { n: activeRecovery.anchorCount || 1 });
+      recoveryMsgEl.textContent = i18n.formatTemplate(strings.recoveryMsg, { n: rec.anchorCount || 1 });
       recoveryFillBtn.textContent = strings.recoveryFillBtn;
       recoveryCopyBtn.textContent = strings.recoveryCopyBtn;
       recoveryDismissBtn.textContent = strings.recoveryDismissBtn;
+    };
+
+    let srLiveEl = null;
+    let lastSrPhase = '';
+    const ensureLiveRegion = () => {
+      if (srLiveEl && srLiveEl.isConnected !== false) return srLiveEl;
+      if (!doc || !doc.body) return null;
+      const live = coexist.markOwnedNoTranslate(doc.createElement('div'));
+      live.setAttribute('role', 'status');
+      live.setAttribute('aria-live', 'polite');
+      live.setAttribute('aria-atomic', 'true');
+      live.setAttribute('data-testid', 'ag-sg-compact-live');
+      if (live.style) {
+        live.style.position = 'fixed';
+        live.style.width = '1px';
+        live.style.height = '1px';
+        live.style.overflow = 'hidden';
+        live.style.opacity = '0';
+        live.style.pointerEvents = 'none';
+      }
+      doc.body.appendChild(live);
+      srLiveEl = live;
+      return srLiveEl;
+    };
+    const updateLiveStatus = (phase, text) => {
+      if (!phase) {
+        if (lastSrPhase) {
+          lastSrPhase = '';
+          if (srLiveEl) srLiveEl.textContent = '';
+        }
+        return;
+      }
+      const live = ensureLiveRegion();
+      if (!live) return;
+      if (lastSrPhase !== phase) {
+        lastSrPhase = phase;
+        live.textContent = String(text || '');
+      }
     };
 
     const ensureBanner = () => {
@@ -1076,7 +1171,6 @@
 
       const wrap = coexist.markOwnedNoTranslate(doc.createElement('div'));
       wrap.className = 'ag-sg-banner';
-      wrap.setAttribute('role', 'status');
       wrap.setAttribute('data-testid', 'ag-sg-compact-banner');
       wrap.hidden = true;
 
@@ -1145,29 +1239,32 @@
       return bannerEl;
     };
 
-    const shouldShowForSnapshot = (snap) => {
+    const shouldShowForSnapshot = (snap, { commitTick = true } = {}) => {
       if (!snap || !config.modules.compactGuard) return false;
       const sess = getSess(snap.cascadeId);
       const th = config.compactThreshold === 'off' ? null : Number(config.compactThreshold);
 
-      // Detect compaction completed -> reset dismiss state (require 2 consecutive low samples on drop to ignore cross-tab flicker!)
-      const compactedByCount = snap.compactedCount > sess.lastCompactedCount;
-      const isBelowReset = th !== null && Number.isFinite(th) && snap.usedPct <= th - config.resetDropPct;
-      if (isBelowReset) sess.lowDropStreak += 1;
-      else sess.lowDropStreak = 0;
-      const compactedByDrop = isBelowReset && sess.lowDropStreak >= 2;
-      if (compactedByCount || compactedByDrop) {
-        const hadPriorCompactCycle = compactedByCount || sess.dismissedAtPct !== null || sess.autoSentAtPct !== null;
-        sess.lastCompactedCount = Math.max(sess.lastCompactedCount, snap.compactedCount);
-        sess.dismissedAtPct = null;
-        sess.autoSentAtPct = null;
-        sess.lowDropStreak = 0;
-        countdownCanceledForSession.delete(snap.cascadeId);
-        if (hadPriorCompactCycle || compactedByCount) {
-          const saved = handoff?.loadSnapshot?.(storage, snap.cascadeId) || null;
-          // Only surface post-compact recovery strip if the user explicitly starred anchors
-          if (saved && saved.pendingRecovery && Number(saved.starredCount) > 0) {
-            activeRecovery = saved;
+      if (commitTick) {
+        // Detect compaction completed -> reset dismiss state (require 2 consecutive low samples on drop to ignore cross-tab flicker!)
+        const compactedByCount = snap.compactedCount > sess.lastCompactedCount;
+        const isBelowReset = th !== null && Number.isFinite(th) && snap.usedPct <= th - config.resetDropPct;
+        if (isBelowReset) sess.lowDropStreak += 1;
+        else sess.lowDropStreak = 0;
+        const compactedByDrop = isBelowReset && sess.lowDropStreak >= 2;
+        if (compactedByCount || compactedByDrop) {
+          const hadPriorCompactCycle = compactedByCount || sess.dismissedAtPct !== null || sess.autoSentAtPct !== null;
+          sess.lastCompactedCount = Math.max(sess.lastCompactedCount, snap.compactedCount);
+          sess.dismissedAtPct = null;
+          sess.autoSentAtPct = null;
+          sess.thresholdNotifiedAtPct = null;
+          sess.lowDropStreak = 0;
+          countdownCanceledForSession.delete(snap.cascadeId);
+          if (hadPriorCompactCycle || compactedByCount) {
+            const saved = handoff?.loadSnapshot?.(storage, snap.cascadeId) || null;
+            // Only surface post-compact recovery strip if the user explicitly starred anchors
+            if (saved && saved.pendingRecovery && Number(saved.starredCount) > 0 && snap.cascadeId) {
+              recoveryBySession.set(snap.cascadeId, saved);
+            }
           }
         }
       }
@@ -1319,7 +1416,7 @@
     const render = () => {
       if (destroyed) return;
       const snap = lastSnapshot;
-      const visible = shouldShowForSnapshot(snap);
+      const visible = shouldShowForSnapshot(snap, { commitTick: false });
       renderRecoveryBar();
 
       const isStallAlert = Boolean(lastWatchdog?.stalled && !lastWatchdog?.stallDismissed);
@@ -1329,6 +1426,7 @@
       if (config.compactTriggerMode === 'auto-silent' && !isStallAlert) {
         stopCountdown();
         if (bannerEl) bannerEl.hidden = true;
+        updateLiveStatus('', '');
         maybeManageSilentAutoCompact(snap, visible, false);
         return;
       }
@@ -1338,6 +1436,7 @@
       if (!visible) {
         stopCountdown();
         if (bannerEl) bannerEl.hidden = true;
+        updateLiveStatus('', '');
         return;
       }
       const el = ensureBanner();
@@ -1355,6 +1454,7 @@
       el.hidden = !visible;
       el.setAttribute('data-severity', isStallAlert ? 'stall' : isCounting ? 'countdown' : isOverflow ? 'overflow' : 'warn');
 
+      let livePhase = '';
       if (isStallAlert) {
         const totalSec = Math.max(1, Number(lastWatchdog.stalledForSec) || 0);
         const min = Math.floor(totalSec / 60);
@@ -1367,15 +1467,21 @@
           stallTxt += ` ${i18n.formatTemplate(strings.pillStallElapsed, { min: eMin, sec: eSec })}`;
         }
         msgEl.textContent = stallTxt;
+        livePhase = 'stall';
       } else if (isCounting) {
         msgEl.textContent = i18n.formatTemplate(strings.pillCountdown, { pct, sec: countdownRemaining });
+        livePhase = 'countdown';
       } else if (snap?.streaming) {
         msgEl.textContent = i18n.formatTemplate(strings.pillStreaming, { pct });
+        livePhase = 'streaming';
       } else if (isOverflow) {
         msgEl.textContent = i18n.formatTemplate(strings.pillOverflow, { pct, used, max });
+        livePhase = `overflow:${snap?.cascadeId || ''}`;
       } else {
         msgEl.textContent = i18n.formatTemplate(strings.pillReached, { pct, used, max });
+        livePhase = `reached:${snap?.cascadeId || ''}`;
       }
+      updateLiveStatus(livePhase, msgEl.textContent);
 
       if (focusTagEl) {
         const showFocus = !isStallAlert && config.compactFocusPreset !== 'default';
@@ -1401,7 +1507,9 @@
     };
 
     async function evaluateNow() {
-      if (destroyed || coexist.isWindowHibernated(doc, win, blurred)) return lastSnapshot;
+      const hibernated = coexist.isWindowHibernated(doc, win, blurred);
+      if (destroyed || (hibernated && !config.modules.sessionWatchdog)) return lastSnapshot;
+      const myEvalSeq = ++evalSeq;
       if (!config.modules.compactGuard) {
         stopCountdown();
         stopSilent();
@@ -1417,9 +1525,18 @@
         scopeEl: scope,
         getContextSnapshot: options.getContextSnapshot,
       });
+      const stillHibernated = coexist.isWindowHibernated(doc, win, blurred);
+      if (destroyed || myEvalSeq !== evalSeq || (stillHibernated && !config.modules.sessionWatchdog)) {
+        return lastSnapshot;
+      }
+      if (!config.modules.compactGuard && !config.modules.sessionWatchdog) {
+        return lastSnapshot;
+      }
       const prevCid = lastSnapshot?.cascadeId || '';
       lastSnapshot = snap;
       if (prevCid && snap?.cascadeId && snap.cascadeId !== prevCid) {
+        stopCountdown();
+        stopSilent();
         cancelPendingSlashSubmits();
       }
       if (watchdog && snap) {
@@ -1438,7 +1555,21 @@
           } catch {}
         }
       }
-      render();
+      if (snap && config.modules.compactGuard && shouldShowForSnapshot(snap) && !(lastWatchdog?.stalled && !lastWatchdog?.stallDismissed)) {
+        const sess = getSess(snap.cascadeId);
+        if (sess && sess.thresholdNotifiedAtPct === null && typeof options.onThresholdAlert === 'function') {
+          sess.thresholdNotifiedAtPct = snap.usedPct;
+          try {
+            options.onThresholdAlert({
+              pct: snap.usedPct,
+              used: ctxSrc.formatTokens(snap.usedTokens),
+              max: ctxSrc.formatTokens(snap.maxTokens),
+              cascadeId: snap.cascadeId,
+            });
+          } catch {}
+        }
+      }
+      if (!stillHibernated) render();
       if (typeof options.onEvaluated === 'function') {
         try { options.onEvaluated(snap, lastWatchdog); } catch {}
       }
@@ -1454,10 +1585,15 @@
 
     const startPoll = () => {
       stopPoll();
-      if (destroyed || options.autoPoll === false || coexist.isWindowHibernated(doc, win, blurred)) return;
-      const intervalMs = Math.max(500, Number(options.pollIntervalMs) || 3000);
+      if (destroyed || options.autoPoll === false) return;
+      const hibernated = coexist.isWindowHibernated(doc, win, blurred);
+      if (hibernated && !config.modules.sessionWatchdog) return;
+      const intervalMs = hibernated
+        ? Math.max(10000, Number(options.pollIntervalMs) || 3000)
+        : Math.max(500, Number(options.pollIntervalMs) || 3000);
       pollTimer = setInterval(() => {
-        if (destroyed || coexist.isWindowHibernated(doc, win, blurred)) {
+        const curHibernated = coexist.isWindowHibernated(doc, win, blurred);
+        if (destroyed || (curHibernated && !config.modules.sessionWatchdog)) {
           stopPoll();
           stopCountdown();
           return;
@@ -1477,6 +1613,18 @@
         enabled: Boolean(config.modules.sessionWatchdog),
         stallThresholdSeconds: config.stallThresholdSeconds,
       });
+      if (!config.modules.sessionWatchdog || config.stallThresholdSeconds === 'off') {
+        lastWatchdog = {
+          enabled: false,
+          usedPct: null,
+          deltaCount: 0,
+          estimatedTurnsLeft: null,
+          stalled: false,
+          stallSeconds: 0,
+          stallThresholdSeconds: config.stallThresholdSeconds,
+          lastProgressAt: null,
+        };
+      }
       if (!config.modules.compactGuard || config.compactTriggerMode !== prevMode || config.compactThreshold === 'off') {
         cancelPendingSlashSubmits();
       }
@@ -1541,21 +1689,26 @@
 
     addL(win, 'blur', () => {
       blurred = true;
-      stopPoll();
       stopCountdown();
       stopSilent();
+      if (config.modules.sessionWatchdog) startPoll();
+      else stopPoll();
     });
     addL(win, 'focus', () => {
       blurred = false;
+      watchdog?.reanchorProgressTimestamps?.();
       void evaluateNow();
       startPoll();
     });
     addL(doc, 'visibilitychange', () => {
       if (doc?.hidden) {
-        stopPoll();
         stopCountdown();
+        stopSilent();
+        if (config.modules.sessionWatchdog) startPoll();
+        else stopPoll();
       } else {
         blurred = false;
+        watchdog?.reanchorProgressTimestamps?.();
         void evaluateNow();
         startPoll();
       }
@@ -1601,10 +1754,13 @@
       }
       try { bannerEl?.remove?.(); } catch {}
       try { recoveryEl?.remove?.(); } catch {}
+      try { srLiveEl?.remove?.(); } catch {}
       coexist?.releaseCoreStyle?.(styleState);
+      srLiveEl = null;
+      lastSrPhase = '';
       bannerEl = recoveryEl = recoveryMsgEl = recoveryFillBtn = recoveryCopyBtn = recoveryDismissBtn = null;
       msgEl = focusTagEl = actionsEl = primaryBtn = snoozeBtn = cancelCdBtn = dismissBtn = toastEl = null;
-      activeRecovery = null;
+      recoveryBySession.clear();
       lastWatchdog = null;
       watchdog?.resetAll?.();
       sessionState.clear();

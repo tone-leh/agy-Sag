@@ -17,7 +17,7 @@ L1 界面
  ├── themeStudio     — 零 :has() 15 套深浅与风格光学皮肤、8 套一键外观方案、材质圆角、代码字体、流式淡入与丝滑光标（默认 OFF）
  └── readingNav      — 长代码自动折叠、吸顶复制、Alt+↑/↓ 迷你导航与一键顺滑滚底（默认 OFF，power/full-auto 开启）
 
-L2 对话层「用得顺」（Tab: 对话 | conversation）
+L2 对话控制（Tab: 对话 | conversation）
  ├── compactGuard    — 自动静默 /compact、视口滚动盾与 /clear 轻重开（默认 ON，含 precompactExport 子开关）
  ├── draftGuard      — 按会话未发送草稿保险箱（默认 ON）
  ├── promptQueue     — 流式运行中提示词排队与三重安全熔断（默认 ON）
@@ -27,8 +27,8 @@ L2 对话层「用得顺」（Tab: 对话 | conversation）
 L3 提醒与自动确认
  ├── sessionWatchdog — 燃尽率剩余轮数预测与流式卡死监测（默认 ON）
  ├── sessionRadar    — 侧栏运行/待确认聚光、失焦桌面与音频/本地语音提醒（默认 OFF）
- ├── safeAutoAccept  — 受铁壁黑名单保护的前端规则化自动审批（默认 OFF，Strict Opt-in）
- └── quotaPulse      — 纯只读、零凭据 5h/7d 活动台账与限流倒计时识别（默认 OFF）
+ ├── safeAutoAccept  — 受铁壁黑名单保护的前端规则自动审批（默认 OFF；缺宿主校验通道时锁定为试运行记录，实机保持人工确认）
+ └── quotaPulse      — 零外网请求、零云端/OAuth/API 凭证 5h/7d 估算台账与倒计时，以及仅随附本地防跨站头的本机 127.0.0.1 回环只读余量摘要查询（默认 OFF）
 
 L4 配套插件（更多 → 配套插件）
  └── agy-NOV 零端口桥 — 13 模块 / 5 预设即时热控 + 只读数据流呈现（guard/radar/mem/spec）

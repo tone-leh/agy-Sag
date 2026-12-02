@@ -407,15 +407,16 @@
         const filename = exporter.buildRecapFilename(cid, new Date(), { onlyBookmarked: true });
         const dl = exporter.downloadRecapMarkdown(built.markdown, filename, win, doc);
         const payload = { ...built, filename, downloaded: dl.ok };
-        if (typeof options.onDownloadMarkdown === 'function') {
+        if (dl.ok && typeof options.onDownloadMarkdown === 'function') {
           try { options.onDownloadMarkdown(payload); } catch {}
         }
-        if (typeof options.onExportMarkdown === 'function') {
+        if (dl.ok && typeof options.onExportMarkdown === 'function') {
           try { options.onExportMarkdown(payload); } catch {}
         }
         return payload;
       }
-      await exporter.copyRecapToClipboard(built.markdown, win);
+      const copied = await exporter.copyRecapToClipboard(built.markdown, win);
+      if (copied === false) return { ...built, ok: false, copied: false };
       if (typeof options.onExportMarkdown === 'function') {
         try { options.onExportMarkdown(built); } catch {}
       }
@@ -437,7 +438,8 @@
         strings,
       });
       if (!built.ok) return built;
-      await exporter.copyRecapToClipboard(built.prompt, win);
+      const copied = await exporter.copyRecapToClipboard(built.prompt, win);
+      if (copied === false) return { ...built, ok: false, copied: false };
       if (typeof options.onCopyHandoff === 'function') {
         try { options.onCopyHandoff(built); } catch {}
       }
@@ -466,6 +468,28 @@
       } catch {}
     }
 
+    function positionDrawerInViewport() {
+      if (!drawerOpen || !drawerEl?.style || !chipBtn) return;
+      const vw = Number(win?.innerWidth) || 0;
+      const vh = Number(win?.innerHeight) || 0;
+      const chipRect = typeof chipBtn.getBoundingClientRect === 'function' ? chipBtn.getBoundingClientRect() : null;
+      if (!(vw > 0 && chipRect && chipRect.width > 0)) return;
+      const drawerW = Math.min(304, Math.max(200, vw - 20));
+      const safeLeft = Math.round(Math.max(10, Math.min(chipRect.right - drawerW, vw - drawerW - 10)));
+      const maxH = vh > 0 ? Math.min(340, Math.max(160, vh - 56)) : 340;
+      drawerEl.style.width = `${drawerW}px`;
+      drawerEl.style.left = `${safeLeft}px`;
+      drawerEl.style.right = 'auto';
+      drawerEl.style.maxHeight = `${maxH}px`;
+      const measuredH = Math.min(maxH, Number(drawerEl.offsetHeight) || Number(drawerEl.getBoundingClientRect?.().height) || 180);
+      let safeTop = chipRect.bottom + 6;
+      if (vh > 0 && safeTop + measuredH > vh - 8) {
+        const aboveTop = chipRect.top - measuredH - 6;
+        safeTop = aboveTop >= 8 ? aboveTop : Math.max(8, vh - measuredH - 8);
+      }
+      drawerEl.style.top = `${Math.round(Math.max(8, safeTop))}px`;
+    }
+
     function renderNativeJumpDock(bubbles) {
       const conv = getConv();
       if (!conv) return;
@@ -487,6 +511,14 @@
         }
         chipBtn = uiBtn('ag-sg-bm-chip', '', { 'data-ag-sg-act': 'bm-drawer-toggle' }, () => {
           drawerOpen = !drawerOpen;
+          if (drawerOpen) {
+            try {
+              const rnavOut = doc?.querySelector?.('[data-testid="ag-sag-rnav-outline"]');
+              if (rnavOut) {
+                rnavOut.querySelector?.('[data-testid="ag-sag-rnav-outline-close"]')?.click?.();
+              }
+            } catch {}
+          }
           renderNativeJumpDock(getUserBubbles());
         }, 1);
         drawerEl = uiEl('div', 'ag-sg-bm-drawer', '', { 'data-testid': 'ag-sg-bm-drawer', hidden: true });
@@ -512,7 +544,7 @@
       chipBtn.setAttribute('aria-expanded', String(drawerOpen));
       drawerEl.hidden = !drawerOpen;
       if (!drawerOpen) return;
-
+      // Populate contents first so offsetHeight reflects real rendered drawer height
       while (drawerEl.firstChild) drawerEl.removeChild(drawerEl.firstChild);
 
       drawerEl.appendChild(
@@ -536,25 +568,22 @@
         const cleanSnippet = exporter.redactSecrets(rawSnippet).replace(/\s+/g, ' ').trim();
         const snippet = cleanSnippet.length > 56 ? `${cleanSnippet.slice(0, 56)}…` : cleanSnippet || '—';
 
-        const row = uiEl('div', 'ag-sg-bm-item', '', {
-          role: 'button',
-          tabindex: '0',
+        const row = uiEl('div', 'ag-sg-bm-row');
+        const jumpBtn = uiBtn('ag-sg-bm-item', '', {
           'data-ag-sg-jump': String(turnNum),
-        });
-        row.addEventListener('click', (ev) => {
-          ev?.preventDefault?.();
-          ev?.stopPropagation?.();
+        }, () => {
           if (ctxSrc.sameConversation(owner, ctxSrc.conversationOwner(doc, win))) jumpToTurn(turnNum);
-        });
-        const num = uiEl('span', 'ag-sg-bm-num', i18n?.formatTemplate ? i18n.formatTemplate(strings.bmTurnPrefix, { n: turnNum }) : `#${turnNum}`);
-        const txt = uiEl('span', 'ag-sg-bm-snippet', snippet);
+        }, 1, [
+          uiEl('span', 'ag-sg-bm-num', i18n?.formatTemplate ? i18n.formatTemplate(strings.bmTurnPrefix, { n: turnNum }) : `#${turnNum}`),
+          uiEl('span', 'ag-sg-bm-snippet', snippet),
+        ]);
         const rm = uiBtn('ag-sg-bm-unstar', '×', {
           'data-ag-sg-unstar': String(turnNum),
           title: strings.bmUnstarTitle,
+          'aria-label': strings.bmUnstarTitle,
         }, () => toggleBookmark(turnNum), 1);
 
-        row.appendChild(num);
-        row.appendChild(txt);
+        row.appendChild(jumpBtn);
         row.appendChild(rm);
         list.appendChild(row);
       }
@@ -586,6 +615,7 @@
         uiBtn('ag-sg-btn ag-sg-btn-primary', strings.bmDownloadStars, { 'data-ag-sg-act': 'bm-download-md' }, () => void exportBookmarked({ download: true }), 1)
       );
       drawerEl.appendChild(foot);
+      positionDrawerInViewport();
     }
 
     const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -1010,8 +1040,11 @@
     }
     if (win && typeof win.addEventListener === 'function') {
       const onFocusWake = () => handleWakeup(false);
+      const onResizeReposition = () => { if (drawerOpen) positionDrawerInViewport(); };
       win.addEventListener('focus', onFocusWake);
+      win.addEventListener('resize', onResizeReposition);
       listeners.push(() => win.removeEventListener?.('focus', onFocusWake));
+      listeners.push(() => win.removeEventListener?.('resize', onResizeReposition));
     }
 
     function handleWakeup(forceSync = true) {

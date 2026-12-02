@@ -84,6 +84,28 @@ export function canonicalRealpathSync(targetPath, realpathSyncFn = fs.realpathSy
   return realpathSyncFn(targetPath);
 }
 
+/**
+ * Resolves the deepest existing ancestor via canonical realpath and rejoins any
+ * not-yet-created suffix segments so containment checks stay immune to parent symlinks.
+ */
+export function canonicalizeAllowMissingSync(targetPath, platform = process.platform) {
+  const abs = resolvePathForPlatform(String(targetPath ?? ''), platform);
+  if (!abs) return '';
+  const tail = [];
+  let cur = abs;
+  while (true) {
+    try {
+      const real = canonicalRealpathSync(cur);
+      return tail.length ? path.join(real, ...tail.reverse()) : real;
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return abs;
+      tail.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
 function safeRealpathOrResolve(p, platform = process.platform, realpathSyncFn = fs.realpathSync) {
   const raw = String(p ?? '');
   if (!raw) return '';
@@ -298,7 +320,7 @@ export function copyFileSafeAtomic(
   srcPath,
   destPath,
   realDestRoot,
-  { platform = process.platform, maxBytes = null } = {}
+  { platform = process.platform, maxBytes = null, mode = null, preserveMode = false } = {}
 ) {
   const hasMaxBytes = maxBytes !== null && maxBytes !== undefined;
   const byteLimit = hasMaxBytes ? Number(maxBytes) : Infinity;
@@ -342,7 +364,9 @@ export function copyFileSafeAtomic(
     srcFd = fs.openSync(srcPath, srcFlags);
     const srcStat = fs.fstatSync(srcFd);
     if (!srcStat.isFile()) {
-      throw new Error(`Security violation: refusing to copy non-regular file (${srcPath})`);
+      const err = new Error(`Source file is not a regular file (${srcPath})`);
+      err.code = 'ENOTREG_SOURCE';
+      throw err;
     }
     if (hasMaxBytes && srcStat.size > byteLimit) {
       const err = new Error(`Copy aborted: source exceeds maxBytes limit (${srcStat.size} > ${byteLimit} bytes)`);
@@ -350,10 +374,17 @@ export function copyFileSafeAtomic(
       throw err;
     }
 
+    let targetMode = 0o600;
+    if (typeof mode === 'number' && Number.isFinite(mode)) {
+      targetMode = mode & 0o777;
+    } else if (preserveMode && typeof srcStat.mode === 'number') {
+      targetMode = srcStat.mode & 0o777;
+    }
+
     tmpFd = fs.openSync(
       tmpPath,
       fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL,
-      0o600
+      targetMode
     );
     createdTmp = true;
 
@@ -375,6 +406,12 @@ export function copyFileSafeAtomic(
         }
         offset += written;
       }
+    }
+
+    if (platform !== 'win32' && (typeof mode === 'number' || preserveMode)) {
+      try {
+        fs.fchmodSync(tmpFd, targetMode);
+      } catch {}
     }
 
     fs.closeSync(tmpFd);

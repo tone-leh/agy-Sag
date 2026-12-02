@@ -8,7 +8,8 @@ const core = require('../packages/core/index.js');
 const prismBridge = require('../packages/core/prism-bridge.js');
 const novSynergyMod = require('../packages/core/nov-synergy.js');
 const i18n = require('../packages/core/i18n.js');
-const { MODULE_META } = require('../packages/core/coexist.js');
+const coexist = require('../packages/core/coexist.js');
+const { MODULE_META } = coexist;
 const { THEME_PRESETS } = require('../packages/core/theme-studio.js');
 
 function createHubDom({ savedTab = null, withNativeSettings = true } = {}) {
@@ -918,5 +919,105 @@ test('Core style ref-counting & prismBridge IME guard + root-scoped focus retent
     assert.equal(api3.prismBridge.getDebugState().drawerOpen, false);
   } finally {
     api3.destroy();
+  }
+});
+
+test('Domain 1 UX & safety gates: two-step live autoAccept/full-auto confirm, partial import diff/undo, strict bool & deduped search', () => {
+  assert.equal(coexist.sanitizeConfig({ modules: { safeAutoAccept: 'false' } }).modules.safeAutoAccept, false);
+  assert.equal(
+    coexist.sanitizeConfig({ autoAcceptDryRun: 'false' }, { ...coexist.DEFAULT_CONFIG, autoAcceptDryRun: true }).autoAcceptDryRun,
+    true
+  );
+
+  const { win, doc, storage } = createHubDom();
+  const api = core.mountSag({ win, doc, storage, autoPoll: false, autoObserve: false });
+  try {
+    const sec = doc.querySelector('[data-testid="ag-sg-native-settings-section"]');
+    // P0.1: Clicking full-auto opens inline confirmation first and keeps live autoAccept off until confirmed
+    sec.querySelector('[data-ag-sag-preset="full-auto"]').click();
+    assert.equal(api.getConfig().modules.safeAutoAccept, false);
+    const fullAutoConfirmBtn = sec.querySelector('[data-testid="ag-sag-full-auto-confirm-yes"]');
+    assert.ok(fullAutoConfirmBtn, 'Full-auto preset must present inline confirmation card');
+    fullAutoConfirmBtn.click();
+    assert.equal(api.getConfig().modules.safeAutoAccept, true);
+    assert.equal(api.getConfig().autoAcceptDryRun, true, 'Full-auto preset must enter trial log-only mode first');
+
+    // P0.1: Live Enable radio stays disabled when host verifier is absent (trial-only safety lock)
+    api.prismBridge.setActiveSubTab('guard');
+    const unverifiedRunBtn = sec.querySelector('[data-ag-sag-aa-mode="run"]');
+    assert.equal(unverifiedRunBtn.disabled, true, 'Live Enable must remain disabled without a host request verifier');
+    unverifiedRunBtn.click();
+    assert.equal(api.getConfig().autoAcceptDryRun, true);
+    assert.equal(sec.querySelector('[data-testid="ag-sag-aa-confirm-box"]'), null);
+
+    // Switching from dry-run to live Enable requires explicit confirmation when verifyApprovalRequest is supplied
+    const { win: vWin, doc: vDoc, storage: vStorage } = createHubDom();
+    const vApi = core.mountSag({
+      win: vWin,
+      doc: vDoc,
+      storage: vStorage,
+      autoPoll: false,
+      autoObserve: false,
+      verifyApprovalRequest: ({ rawRequestId, workspace }) => Boolean(rawRequestId && workspace?.ok),
+    });
+    try {
+      const vSec = vDoc.querySelector('[data-testid="ag-sg-native-settings-section"]');
+      vApi.updateConfig({ modules: { safeAutoAccept: true }, autoAcceptDryRun: true });
+      vApi.prismBridge.setActiveSubTab('guard');
+      const verifiedRunBtn = vSec.querySelector('[data-ag-sag-aa-mode="run"]');
+      assert.equal(verifiedRunBtn.disabled, false);
+      verifiedRunBtn.click();
+      assert.equal(vApi.getConfig().autoAcceptDryRun, true, 'Live autoAccept must stay off before confirmation');
+      const aaConfirmYes = vSec.querySelector('[data-testid="ag-sag-aa-confirm-yes"]');
+      assert.ok(aaConfirmYes, 'Live auto-approval toggle must show confirmation box');
+      aaConfirmYes.click();
+      assert.equal(vApi.getConfig().autoAcceptDryRun, false);
+    } finally {
+      vApi.destroy();
+    }
+
+    // P2.13: Invalid regex rule on Custom patterns does not silently report valid save
+    const customTa = sec.querySelector('[data-testid="ag-sag-aa-custom-textarea"]');
+    customTa.value = '[unclosed(';
+    sec.querySelector('[data-testid="ag-sag-aa-custom-apply"]').click();
+    assert.equal(sec.querySelector('[data-testid="ag-sag-aa-custom-status"]').getAttribute('data-tone'), 'error');
+
+    // P0.2: Partial JSON import preserves unrelated settings, blocks unconfirmed live AA, and supports Undo
+    api.updateConfig({ compactThreshold: 85, stallThresholdSeconds: 240, modules: { safeAutoAccept: false }, autoAcceptDryRun: true });
+    api.prismBridge.setActiveSubTab('advanced');
+    const impTa = sec.querySelector('[data-testid="ag-sag-cfg-import-textarea"]');
+    impTa.value = JSON.stringify({ compactThreshold: 90, unknownKey: 123 });
+    impTa.dispatchEvent({ type: 'input', target: impTa });
+    const preview = sec.querySelector('[data-testid="ag-sag-cfg-preview"]');
+    assert.equal(preview.hidden, false, 'Import diff preview must render before apply');
+    sec.querySelector('[data-testid="ag-sag-cfg-import-btn"]').click();
+    assert.equal(api.getConfig().compactThreshold, 90);
+    assert.equal(api.getConfig().stallThresholdSeconds, 240, 'Partial import must preserve unmentioned user settings');
+    const undoBtn = sec.querySelector('[data-testid="ag-sag-cfg-undo-btn"]');
+    assert.ok(undoBtn, 'Undo button must appear after import');
+    undoBtn.click();
+    assert.equal(api.getConfig().compactThreshold, 85, 'Undo must restore snapshot before import');
+
+    // Live AA inside JSON import triggers safety confirmation
+    const impTa2 = sec.querySelector('[data-testid="ag-sag-cfg-import-textarea"]');
+    impTa2.value = JSON.stringify({ modules: { safeAutoAccept: true }, autoAcceptDryRun: false });
+    sec.querySelector('[data-testid="ag-sag-cfg-import-btn"]').click();
+    assert.equal(api.getConfig().modules.safeAutoAccept, false, 'JSON enabling live AA must wait for explicit confirm');
+    sec.querySelector('[data-testid="ag-sag-cfg-aa-confirm-safe"]').click();
+    assert.equal(api.getConfig().modules.safeAutoAccept, true);
+    assert.equal(api.getConfig().autoAcceptDryRun, true);
+
+    // P1.6: Search deduplicates theme module vs theme setting & supports empty-state hints
+    const searchInp = sec.querySelector('[data-testid="ag-sag-search-input"]');
+    searchInp.value = 'theme';
+    searchInp.dispatchEvent({ type: 'input', target: searchInp });
+    const themeResults = Array.from(sec.querySelectorAll('[data-testid="ag-sag-search-results"] [data-ag-sag-result="theme"]'));
+    assert.equal(themeResults.length, 1);
+    searchInp.value = 'zzzznohitzzzz';
+    searchInp.dispatchEvent({ type: 'input', target: searchInp });
+    const hintBtn = sec.querySelector('[data-testid="ag-sag-search-empty"] button');
+    assert.ok(hintBtn, 'Empty search state must provide quick suggestion hints');
+  } finally {
+    api.destroy();
   }
 });

@@ -21,7 +21,11 @@
 
   function normalizeQuietHours(raw) {
     const s = String(raw || '').trim();
-    return QUIET_HOURS_RE.test(s) ? s : '';
+    const m = QUIET_HOURS_RE.exec(s);
+    if (!m) return '';
+    const startMin = Number(m[1]) * 60 + Number(m[2]);
+    const endMin = Number(m[3]) * 60 + Number(m[4]);
+    return startMin === endMin ? '' : s;
   }
 
   function isWithinQuietHours(quietHoursStr, nowInput = null) {
@@ -89,7 +93,20 @@
     try {
       synth.cancel?.();
       const utter = new UtterCtor(cleanText);
-      utter.lang = String(lang || 'en');
+      const reqLang = String(lang || 'en');
+      utter.lang = reqLang;
+      if (typeof synth.getVoices === 'function') {
+        const voices = synth.getVoices() || [];
+        const prefix = reqLang.toLowerCase().split(/[-_]/)[0];
+        const localVoice =
+          voices.find((v) => v?.localService === true && String(v.lang || '').toLowerCase().startsWith(prefix)) ||
+          voices.find((v) => v?.localService === true) ||
+          null;
+        if (!localVoice) return false;
+        utter.voice = localVoice;
+      } else {
+        return false;
+      }
       utter.rate = 1.05;
       utter.volume = 0.85;
       synth.speak(utter);
@@ -99,7 +116,59 @@
     }
   }
 
-  function classifyRowStatus(row) {
+  function hashRowFallbackKey(text) {
+    const s = String(text || 'row');
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i += 1) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return `fallback-${(h >>> 0).toString(16)}`;
+  }
+
+  function extractStatusRegionText(node) {
+    if (!node) return '';
+    if (node.nodeType === 3) return String(node.nodeValue || '');
+    if (node.nodeType !== 1) return '';
+    if (isButtonLikeNode(node)) return '';
+    if (node.getAttribute?.('data-ag-sg-owned') === '1' || node.getAttribute?.('data-ag-sag-owned') === '1') return '';
+    if (node.getAttribute?.('data-testid') === 'conversation-title' || node.classList?.contains?.('truncate')) return '';
+    if (node.childNodes && node.childNodes.length > 0) {
+      const parts = [];
+      for (let i = 0; i < node.childNodes.length; i += 1) {
+        parts.push(extractStatusRegionText(node.childNodes[i]));
+      }
+      return parts.join(' ');
+    }
+    if (node.children && node.children.length > 0) {
+      const parts = [];
+      if (typeof node._text === 'string' && node._text) parts.push(node._text);
+      for (let i = 0; i < node.children.length; i += 1) {
+        parts.push(extractStatusRegionText(node.children[i]));
+      }
+      return parts.join(' ');
+    }
+    return String(node.textContent || '');
+  }
+
+  function extractRowTitleText(row) {
+    if (!row) return '';
+    let titleNode = null;
+    try {
+      const candidates = row.querySelectorAll?.('[data-testid="conversation-title"], .truncate, span') || [];
+      for (let i = 0; i < candidates.length; i += 1) {
+        const c = candidates[i];
+        if (!c || isInsideButtonWithin(c, row)) continue;
+        if (c.getAttribute?.('data-ag-sg-owned') === '1' || c.getAttribute?.('data-ag-sag-owned') === '1') continue;
+        titleNode = c;
+        break;
+      }
+    } catch {}
+    const rawTitle = extractTextExcludingButtons(titleNode || row);
+    return String(rawTitle || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  }
+
+  function classifyRowStatus(row, rowTitle = '') {
     if (!row) return 'idle';
     const explicit = String(
       row.getAttribute?.('data-status') ||
@@ -126,7 +195,12 @@
     ) {
       return 'running';
     }
-    const label = `${row.getAttribute?.('aria-label') || ''} ${row.textContent || ''}`;
+    let ariaRaw = String(row.getAttribute?.('aria-label') || '');
+    const titleStr = String(rowTitle || '').trim();
+    if (ariaRaw && titleStr) {
+      ariaRaw = ariaRaw.split(titleStr).join(' ');
+    }
+    const label = `${ariaRaw} ${extractStatusRegionText(row)}`.trim();
     if (AWAITING_RE.test(label)) return 'awaiting_decision';
     if (RUNNING_RE.test(label)) return 'running';
     return 'idle';
@@ -173,26 +247,25 @@
     return String(node.textContent || '');
   }
 
-  function extractRowMeta(row, index) {
-    const id =
+  const anonRowIds = new WeakMap();
+  let nextAnonRowId = 0;
+
+  function extractRowMeta(row, _index) {
+    const title = extractRowTitleText(row);
+    let id =
       row.getAttribute?.('data-cascade-id') ||
       row.getAttribute?.('data-conversation-id') ||
       row.getAttribute?.('data-id') ||
-      `row-${index + 1}`;
-    let titleNode = null;
-    try {
-      const candidates = row.querySelectorAll?.('[data-testid="conversation-title"], .truncate, span') || [];
-      for (let i = 0; i < candidates.length; i += 1) {
-        const c = candidates[i];
-        if (!c || isInsideButtonWithin(c, row)) continue;
-        if (c.getAttribute?.('data-ag-sg-owned') === '1' || c.getAttribute?.('data-ag-sag-owned') === '1') continue;
-        titleNode = c;
-        break;
+      '';
+    if (!id) {
+      id = anonRowIds.get(row);
+      if (!id) {
+        nextAnonRowId += 1;
+        id = `anon-${nextAnonRowId}`;
+        try { anonRowIds.set(row, id); } catch {}
       }
-    } catch {}
-    const rawTitle = extractTextExcludingButtons(titleNode || row);
-    const title = String(rawTitle || '').replace(/\s+/g, ' ').trim().slice(0, 80);
-    return { id, title, status: classifyRowStatus(row), el: row };
+    }
+    return { id, title, status: classifyRowStatus(row, title), el: row };
   }
 
   function detectAttentionTransitions(prevById, nextSessions) {
@@ -236,6 +309,7 @@
     let quietSuppressedCount = 0;
     const listeners = [];
     const hiddenRows = new Set();
+    const activeNotifications = new Set();
     const autoObserve = options.autoObserve !== false;
     const backgroundPollMs = Math.max(30, Number(options.backgroundPollMs) || 3000);
     let bgPollTimer = null;
@@ -345,8 +419,9 @@
     };
 
     const maybeNotify = (ev) => {
+      const eventAllowedByMode = notifyMode !== 'awaiting' || ev.type !== 'completed';
       const osAllowed = notifyMode !== 'off' && (notifyMode !== 'awaiting' || ev.type === 'awaiting_decision');
-      const audioAllowed = audioMode !== 'off';
+      const audioAllowed = audioMode !== 'off' && eventAllowedByMode;
       if (!osAllowed && !audioAllowed) return false;
       const windowHidden = typeof coexist?.isWindowHibernated === 'function'
         ? coexist.isWindowHibernated(doc, win, blurred)
@@ -386,7 +461,12 @@
         if (typeof NotifCtor === 'function' && NotifCtor.permission === 'granted') {
           try {
             const n = new NotifCtor(title, { body, tag: `ag-sg-${ev.id}` });
+            activeNotifications.add(n);
+            n.onclose = () => {
+              activeNotifications.delete(n);
+            };
             n.onclick = () => {
+              activeNotifications.delete(n);
               try { win.focus?.(); } catch {}
               try { ev.el?.click?.(); } catch {}
             };
@@ -608,10 +688,12 @@
       return res;
     }
 
-    function notifyCompactThreshold({ pct = 80, cascadeId = '' } = {}) {
+    function notifyCompactThreshold({ pct = 80, used = '—', max = '—', cascadeId = '' } = {}) {
       if (destroyed || !enabled) return false;
       const tpl = S().pillReached || 'Context at {pct}%';
-      const body = i18n?.formatTemplate ? i18n.formatTemplate(tpl, { pct }) : tpl.replace('{pct}', String(pct));
+      const body = i18n?.formatTemplate
+        ? i18n.formatTemplate(tpl, { pct, used, max })
+        : tpl.replace('{pct}', String(pct)).replace('{used}', String(used)).replace('{max}', String(max));
       return maybeNotify({ type: 'compact_warn', id: cascadeId || 'active-session', title: body, el: null });
     }
 
@@ -620,6 +702,14 @@
       destroyed = true;
       enabled = false;
       stopObserver();
+      for (const n of Array.from(activeNotifications)) {
+        try {
+          n.onclick = null;
+          n.onclose = null;
+          n.close?.();
+        } catch {}
+      }
+      activeNotifications.clear();
       while (listeners.length) {
         try { listeners.pop()(); } catch {}
       }
@@ -674,6 +764,8 @@
         audioPlayedCount,
         ttsSpokenCount,
         quietSuppressedCount,
+        notifPermission: typeof win?.Notification === 'function' ? String(win.Notification.permission || 'default') : 'unsupported',
+        activeNotifCount: activeNotifications.size,
       }),
       destroy,
     };

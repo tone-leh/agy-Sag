@@ -140,14 +140,18 @@ function createApprovalDom() {
     querySelector: (s) => doc.documentElement.querySelector(s),
   };
   doc.documentElement = makeEl('html');
+  doc.documentElement.setAttribute('data-workspace', 'repo-a');
   doc.body = makeEl('body');
   doc.documentElement.appendChild(doc.body);
+  let cardSeq = 0;
 
-  function addCard({ text, confirmLabel = 'Allow', denyLabel = 'Deny', containerClass = 'approval-card', testId = '', role = '', disabled = false } = {}) {
+  function addCard({ text, confirmLabel = 'Allow', denyLabel = 'Deny', containerClass = 'approval-card', testId = '', role = '', disabled = false, workspace = 'repo-a', requestId = `req-${++cardSeq}` } = {}) {
     const card = makeEl('div');
     if (containerClass) card.className = containerClass;
     if (testId) card.setAttribute('data-testid', testId);
     if (role) card.setAttribute('role', role);
+    if (workspace) card.setAttribute('data-workspace', workspace);
+    if (requestId) card.setAttribute('data-request-id', requestId);
 
     const body = makeEl('p');
     body.textContent = text;
@@ -376,6 +380,7 @@ test('Controller scans cards, ignores Deny/disabled buttons, prevents double-cli
     cooldownMs: 1500,
     autoObserve: false,
     now: () => now,
+    verifyApprovalRequest: ({ rawRequestId, workspace }) => Boolean(rawRequestId && workspace?.ok),
   });
 
   const c1 = dom.addCard({ text: 'Run command: npm test', confirmLabel: '运行', denyLabel: '拒绝' });
@@ -383,9 +388,10 @@ test('Controller scans cards, ignores Deny/disabled buttons, prevents double-cli
   const cDisabled = dom.addCard({ text: 'git diff', confirmLabel: 'Allow', disabled: true });
   const cHardDeny = dom.addCard({ text: 'rm -rf /tmp/cache', confirmLabel: 'Allow', role: 'alertdialog', containerClass: '' });
 
-  // First scan: clicks c1, skips c2 due to cooldown, ignores disabled, hard-denies rm -rf
+  // First scan: clicks c1 (dispatched pending host confirmation), skips c2 due to cooldown, ignores disabled, hard-denies rm -rf
   const s1 = ctrl.scanNow();
-  assert.equal(s1.accepted, 1);
+  assert.equal(s1.dispatched, 1);
+  assert.equal(s1.accepted, 0);
   assert.equal(s1.cooldownSkipped, 1);
   assert.equal(s1.deniedHard, 1);
   assert.equal(c1.getConfirmClicks(), 1);
@@ -397,11 +403,13 @@ test('Controller scans cards, ignores Deny/disabled buttons, prevents double-cli
   // Scan again during cooldown: c1 not clicked twice (WeakSet), c2 still waiting on cooldown
   now += 500;
   const s2 = ctrl.scanNow();
+  assert.equal(s2.dispatched, 0);
   assert.equal(s2.accepted, 0);
   assert.equal(s2.cooldownSkipped, 1);
   assert.equal(c1.getConfirmClicks(), 1);
 
-  // Advance past cooldown -> c2 clicked once; c1 still never clicked again
+  // Advance past cooldown & host marks c2 accepted -> c2 accepted=1; c1 still never clicked again
+  c2.card.setAttribute('data-approval-state', 'accepted');
   now += 1500;
   const s3 = ctrl.scanNow();
   assert.equal(s3.accepted, 1);
@@ -412,6 +420,7 @@ test('Controller scans cards, ignores Deny/disabled buttons, prevents double-cli
   now += 5000;
   const s4 = ctrl.scanNow();
   assert.equal(s4.accepted, 0);
+  assert.equal(s4.dispatched, 0);
   assert.equal(c1.getConfirmClicks(), 1);
   assert.equal(c2.getConfirmClicks(), 1);
 
@@ -436,6 +445,7 @@ test('Dry-run, emergency pause, 50-entry ring buffer audit log, secret redaction
     cooldownMs: 0,
     autoObserve: true,
     now: () => (now += 10),
+    verifyApprovalRequest: ({ rawRequestId, workspace }) => Boolean(rawRequestId && workspace?.ok),
   });
 
   ctrl.setEnabled(true);
@@ -459,10 +469,11 @@ test('Dry-run, emergency pause, 50-entry ring buffer audit log, secret redaction
   assert.equal(rPaused.active, false);
   assert.equal(dryCard.getConfirmClicks(), 0);
 
-  // Unpause -> dryCard can now be accepted once dryRun is off
+  // Unpause -> dryCard dispatches click once dryRun is off
   ctrl.setPaused(false);
   const rReal = ctrl.scanNow();
-  assert.equal(rReal.accepted, 1);
+  assert.equal(rReal.dispatched, 1);
+  assert.equal(rReal.accepted, 0);
   assert.equal(dryCard.getConfirmClicks(), 1);
 
   // Ring buffer caps audit log at 50 entries
@@ -533,6 +544,7 @@ test('SafeAutoAccept UMD global mount, permission/dialog containers, rm flag reo
     policy: 'readonly-safe',
     cooldownMs: 0,
     autoObserve: true,
+    verifyApprovalRequest: ({ rawRequestId, workspace }) => Boolean(rawRequestId && workspace?.ok),
   });
 
   const permCard = dom.addCard({
@@ -542,12 +554,21 @@ test('SafeAutoAccept UMD global mount, permission/dialog containers, rm flag reo
     containerClass: '',
     testId: 'workspace-permission-card',
   });
-  const dialogCard = dom.addCard({
+  const genericDialogCard = dom.addCard({
     text: 'Continue to next step',
     confirmLabel: 'Continue',
     denyLabel: 'Cancel',
     containerClass: '',
     role: 'dialog',
+    requestId: null,
+  });
+  const markedDialogCard = dom.addCard({
+    text: 'Continue to next step',
+    confirmLabel: 'Continue',
+    denyLabel: 'Cancel',
+    containerClass: '',
+    role: 'dialog',
+    testId: 'approval-dialog',
   });
 
   moCallback([{ target: dom.doc.body }]);
@@ -555,8 +576,9 @@ test('SafeAutoAccept UMD global mount, permission/dialog containers, rm flag reo
 
   assert.equal(permCard.getConfirmClicks(), 1);
   assert.equal(permCard.getDenyClicks(), 0);
-  assert.equal(dialogCard.getConfirmClicks(), 1);
-  assert.equal(dialogCard.getDenyClicks(), 0);
+  assert.equal(genericDialogCard.getConfirmClicks(), 0, 'Unmarked generic role=dialog must never be auto-clicked');
+  assert.equal(markedDialogCard.getConfirmClicks(), 1);
+  assert.equal(markedDialogCard.getDenyClicks(), 0);
   assert.equal(ctrl.getAuditLog().length, 2);
   ctrl.destroy();
 });
@@ -873,6 +895,7 @@ test('Batch 3: safeAutoAccept ignores generic non-approval [role="dialog"], hand
     cooldownMs: 0,
     autoObserve: false,
     onError: (e) => recordedErrors.push(e),
+    verifyApprovalRequest: ({ rawRequestId, workspace }) => Boolean(rawRequestId && workspace?.ok),
   });
 
   // 1. Generic modal dialog with [role="dialog"] and an "Allow" button but NO approval semantics must never be clicked (even under custom ".*")
@@ -887,29 +910,49 @@ test('Batch 3: safeAutoAccept ignores generic non-approval [role="dialog"], hand
   dialog.appendChild(titleEl);
   dialog.appendChild(genBtn);
   dom.doc.body.appendChild(dialog);
+  assert.equal(ctrl.scanNow().dispatched, 0);
   assert.equal(ctrl.scanNow().accepted, 0);
   assert.equal(genClicks, 0, 'Generic dialog without approval semantics must not be clicked');
   dialog.remove();
 
   // 2. Same DOM button node reused for two different semantic cards -> second card still evaluates & runs
-  const card = dom.addCard({ text: 'git status', confirmLabel: 'Run' });
-  assert.equal(ctrl.scanNow().accepted, 1);
+  const card = dom.addCard({ text: 'git status', confirmLabel: 'Run', requestId: null });
+  const ctlNoReqId = saaMod.createSafeAutoAcceptController({
+    win: { document: dom.doc },
+    doc: dom.doc,
+    enabled: true,
+    policy: 'dev-flow',
+    cooldownMs: 0,
+    autoObserve: false,
+    requireVerifiedRequest: false,
+    verifyApprovalRequest: () => true,
+  });
+  assert.equal(ctlNoReqId.scanNow().dispatched, 1);
   assert.equal(card.getConfirmClicks(), 1);
   // Same card rescanned without semantic change -> never double-clicked
-  assert.equal(ctrl.scanNow().accepted, 0);
+  assert.equal(ctlNoReqId.scanNow().dispatched, 0);
   assert.equal(card.getConfirmClicks(), 1);
   // Card text changes while reusing same DOM button node -> re-evaluates cleanly
   card.card.children[0].textContent = 'npm test';
-  assert.equal(ctrl.scanNow().accepted, 1);
+  assert.equal(ctlNoReqId.scanNow().dispatched, 1);
   assert.equal(card.getConfirmClicks(), 2);
 
-  // 3. Thrown click handler records diagnostic error instead of counting as accepted
+  // 3. Thrown click handler records diagnostic error instead of counting as accepted or dispatched
   card.confirmBtn.click = () => { throw new Error('DOM click rejected'); };
   card.card.children[0].textContent = 'git log -n 3';
-  assert.equal(ctrl.scanNow().accepted, 0);
-  assert.ok(ctrl.getAuditLog().some((e) => e.decision === 'click-failed'));
-  assert.ok(String(ctrl.getDebugState().lastError || '').includes('DOM click rejected'));
+  assert.equal(ctlNoReqId.scanNow().dispatched, 0);
+  assert.ok(ctlNoReqId.getAuditLog().some((e) => e.decision === 'click-failed'));
+  assert.ok(String(ctlNoReqId.getDebugState().lastError || '').includes('DOM click rejected'));
+  assert.equal(recordedErrors.length, 0);
+  ctlNoReqId.destroy();
+  card.card.remove();
+
+  // Re-test error surfacing on primary ctrl with verified request ID
+  const cardErr = dom.addCard({ text: 'git log -n 3', confirmLabel: 'Run' });
+  cardErr.confirmBtn.click = () => { throw new Error('DOM click rejected'); };
+  assert.equal(ctrl.scanNow().dispatched, 0);
   assert.equal(recordedErrors.length, 1);
+  cardErr.card.remove();
 
   // 4. Same request (or same command with tweaked header wording) after cooldown is never double-clicked,
   //    and distinct data-request-id items still trigger once each even with identical >512 char prefix
@@ -917,13 +960,13 @@ test('Batch 3: safeAutoAccept ignores generic non-approval [role="dialog"], hand
   cReq1.card.setAttribute('data-request-id', 'req-alpha-1');
   let reqClicks = 0;
   cReq1.confirmBtn.click = () => { reqClicks += 1; };
-  assert.equal(ctrl.scanNow().accepted, 1);
+  assert.equal(ctrl.scanNow().dispatched, 1);
   assert.equal(reqClicks, 1);
   cReq1.card.children[0].textContent = 'Command: git status';
-  assert.equal(ctrl.scanNow().accepted, 0);
+  assert.equal(ctrl.scanNow().dispatched, 0);
   assert.equal(reqClicks, 1);
   cReq1.card.setAttribute('data-request-id', 'req-alpha-2');
-  assert.equal(ctrl.scanNow().accepted, 1);
+  assert.equal(ctrl.scanNow().dispatched, 1);
   assert.equal(reqClicks, 2);
   ctrl.destroy();
 });

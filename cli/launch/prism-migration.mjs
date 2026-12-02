@@ -4,8 +4,19 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { canonicalRealpathSync, isPathWithinBase } from '../platform-utils.mjs';
+import { canonicalizeAllowMissingSync, isPathWithinBase } from '../platform-utils.mjs';
+import { readSafeTextFileNoFollow } from '../shared/bounded-io.mjs';
+import { findSymlinkViolation } from '../shared/paths.mjs';
+import { resolveSagConfigDir } from '../translation/secrets-store.mjs';
+import { validateProxyUrl } from '../translation/proxy-ssrf.mjs';
+import { PROXY_MODES, STYLE_PRESETS } from '../translation/constants.mjs';
 import { assertNoSymlinkPath, readJsonFileRejectSymlink, writeJsonAtomic0600 } from './circuit-state.mjs';
+
+function normalizeAllowedString(value, allowedList) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim().toLowerCase();
+  return trimmed && allowedList.includes(trimmed) ? trimmed : '';
+}
 
 const PRISM_PALETTE_MAP = Object.freeze({
   native: 'native',
@@ -54,23 +65,26 @@ function mapPrismPaletteToSagPreset(raw) {
   return Object.prototype.hasOwnProperty.call(PRISM_PALETTE_MAP, key) ? PRISM_PALETTE_MAP[key] : null;
 }
 
-function readFirstExistingJsonNoSymlink(candidates) {
+function isPlainObject(v) {
+  return Boolean(v && typeof v === 'object' && !Array.isArray(v));
+}
+
+function readFirstExistingJsonNoSymlink(candidates, { homeDir = null } = {}) {
   for (const filePath of candidates) {
     if (!filePath) continue;
     const resolved = path.resolve(filePath);
-    try {
-      assertNoSymlinkPath(resolved);
-    } catch (err) {
+    const violation = findSymlinkViolation(resolved, homeDir);
+    if (violation) {
       return {
         path: resolved,
         ok: false,
         exists: true,
         symlinkRejected: true,
-        error: err?.message || String(err),
+        error: violation,
         data: null,
       };
     }
-    const res = readJsonFileRejectSymlink(resolved);
+    const res = readJsonFileRejectSymlink(resolved, { homeDir });
     if (res.exists || res.symlinkRejected) {
       return { path: resolved, ...res };
     }
@@ -121,6 +135,8 @@ function buildPrismMigrationPlan({
   sagConfigDir,
   homeDir = os.homedir(),
   launchAgentsDir = null,
+  platform = process.platform,
+  env = process.env,
 } = {}) {
   const resolvedHome = path.resolve(homeDir || os.homedir());
   const resolvedPluginDir = path.resolve(
@@ -130,7 +146,7 @@ function buildPrismMigrationPlan({
     prismConfigDir || path.join(resolvedHome, '.gemini', 'config')
   );
   const resolvedSagCfgDir = path.resolve(
-    sagConfigDir || path.join(resolvedHome, '.config', 'agy-sag')
+    sagConfigDir || resolveSagConfigDir({ platform, homeDir: resolvedHome, env })
   );
   const resolvedLaunchAgentsDir = path.resolve(
     launchAgentsDir || path.join(resolvedHome, 'Library', 'LaunchAgents')
@@ -148,114 +164,293 @@ function buildPrismMigrationPlan({
     path.join(resolvedPluginDir, 'obsidian-prism-thought.json'),
   ];
 
-  const mainRes = readFirstExistingJsonNoSymlink(prismConfigCandidates);
-  const thoughtRes = readFirstExistingJsonNoSymlink(thoughtConfigCandidates);
+  const mainRes = readFirstExistingJsonNoSymlink(prismConfigCandidates, { homeDir: resolvedHome });
+  const thoughtRes = readFirstExistingJsonNoSymlink(thoughtConfigCandidates, { homeDir: resolvedHome });
 
-  const mainCfg = mainRes.ok && mainRes.data && typeof mainRes.data === 'object' ? mainRes.data : {};
-  const thoughtCfg = thoughtRes.ok && thoughtRes.data && typeof thoughtRes.data === 'object' ? thoughtRes.data : {};
+  const mainCfgRaw = mainRes.ok && isPlainObject(mainRes.data) ? mainRes.data : null;
+  const thoughtCfgRaw = thoughtRes.ok && isPlainObject(thoughtRes.data) ? thoughtRes.data : null;
+  const mainCfg = mainCfgRaw || {};
+  const thoughtCfg = thoughtCfgRaw || {};
 
-  const suggestedConfig = {
-    modules: {
-      quotaPulse: true,
-    },
-  };
+  function extractCorePrismConfig(cfg) {
+    const suggested = {};
+    const modules = {};
+    let verifiedCount = 0;
 
-  if (mainCfg.hostLocalization !== undefined) {
-    if (typeof mainCfg.hostLocalization === 'boolean') {
-      suggestedConfig.hostI18n = mainCfg.hostLocalization;
-      suggestedConfig.modules.hostI18n = mainCfg.hostLocalization;
-    } else if (typeof mainCfg.hostLocalization === 'string' && mainCfg.hostLocalization.trim()) {
-      const rawLoc = mainCfg.hostLocalization.trim();
-      const enabledLoc = rawLoc.toLowerCase() !== 'off';
-      suggestedConfig.hostI18n = enabledLoc;
-      suggestedConfig.modules.hostI18n = enabledLoc;
-      if (enabledLoc && rawLoc.toLowerCase() !== 'on') {
-        suggestedConfig.hostI18nLocale = rawLoc;
+    if (!cfg || !isPlainObject(cfg)) {
+      return { suggested, modules, verifiedCount, mappedPalette: null, hasCoreMarker: false };
+    }
+
+    if (cfg.hostLocalization !== undefined) {
+      if (typeof cfg.hostLocalization === 'boolean') {
+        suggested.hostI18n = cfg.hostLocalization;
+        modules.hostI18n = cfg.hostLocalization;
+        verifiedCount += 1;
+      } else if (typeof cfg.hostLocalization === 'string' && cfg.hostLocalization.trim()) {
+        const rawLoc = cfg.hostLocalization.trim();
+        const enabledLoc = rawLoc.toLowerCase() !== 'off';
+        suggested.hostI18n = enabledLoc;
+        modules.hostI18n = enabledLoc;
+        if (enabledLoc && rawLoc.toLowerCase() !== 'on') {
+          suggested.hostI18nLocale = rawLoc;
+        }
+        verifiedCount += 1;
+      } else if (isPlainObject(cfg.hostLocalization)) {
+        const hasValidEnabled = typeof cfg.hostLocalization.enabled === 'boolean';
+        const hasValidLoc =
+          typeof cfg.hostLocalization.locale === 'string' && cfg.hostLocalization.locale.trim().length > 0;
+        if (hasValidEnabled || hasValidLoc) {
+          const enabledLoc = hasValidEnabled ? cfg.hostLocalization.enabled : true;
+          suggested.hostI18n = enabledLoc;
+          modules.hostI18n = enabledLoc;
+          if (hasValidLoc) {
+            suggested.hostI18nLocale = cfg.hostLocalization.locale.trim();
+          }
+          verifiedCount += 1;
+        }
       }
-    } else if (mainCfg.hostLocalization && typeof mainCfg.hostLocalization === 'object') {
-      const enabledLoc = mainCfg.hostLocalization.enabled !== false;
-      suggestedConfig.hostI18n = enabledLoc;
-      suggestedConfig.modules.hostI18n = enabledLoc;
-      if (typeof mainCfg.hostLocalization.locale === 'string' && mainCfg.hostLocalization.locale.trim()) {
-        suggestedConfig.hostI18nLocale = mainCfg.hostLocalization.locale.trim();
+    }
+    const explicitLang =
+      typeof cfg.language === 'string' && cfg.language.trim()
+        ? cfg.language.trim()
+        : typeof cfg.lang === 'string' && cfg.lang.trim()
+          ? cfg.lang.trim()
+          : '';
+    if (explicitLang && !suggested.hostI18nLocale) {
+      suggested.hostI18nLocale = explicitLang;
+      verifiedCount += 1;
+    }
+
+    const mappedPalette = typeof cfg.palette === 'string' ? mapPrismPaletteToSagPreset(cfg.palette) : null;
+    if (mappedPalette) {
+      suggested.themePreset = mappedPalette;
+      if (mappedPalette !== 'native') modules.themeStudio = true;
+      verifiedCount += 1;
+    }
+    if (cfg.lightPreset !== undefined) {
+      const rawLight = typeof cfg.lightPreset === 'string' ? cfg.lightPreset.trim().toLowerCase() : '';
+      const mappedLight = rawLight ? mapPrismPaletteToSagPreset(rawLight) : null;
+      if (typeof cfg.lightPreset === 'boolean' || rawLight === 'off' || mappedLight) {
+        suggested.themeAutoPair =
+          typeof cfg.lightPreset === 'boolean' ? cfg.lightPreset : Boolean(rawLight && rawLight !== 'off');
+        if (mappedLight && !suggested.themePreset) {
+          suggested.themePreset = mappedLight;
+        }
+        verifiedCount += 1;
       }
     }
-  }
-  const explicitLang = typeof mainCfg.language === 'string' ? mainCfg.language.trim() : typeof mainCfg.lang === 'string' ? mainCfg.lang.trim() : '';
-  if (explicitLang && !suggestedConfig.hostI18nLocale) {
-    suggestedConfig.hostI18nLocale = explicitLang;
+    if (typeof cfg.accentTone === 'string') {
+      const acc = cfg.accentTone.trim().toLowerCase();
+      if (PRISM_ACCENT_ALLOWED.has(acc)) {
+        suggested.themeAccent = acc;
+        verifiedCount += 1;
+      }
+    }
+    if (typeof cfg.cornerStyle === 'string') {
+      const cor = cfg.cornerStyle.trim().toLowerCase();
+      if (PRISM_CORNER_ALLOWED.has(cor)) {
+        suggested.themeCorners = cor;
+        verifiedCount += 1;
+      }
+    }
+    if (typeof cfg.smoothCaret === 'boolean') {
+      suggested.themeSmoothCaret = cfg.smoothCaret;
+      verifiedCount += 1;
+    }
+
+    const rawThoughtMode = typeof cfg.thoughtTranslate === 'string' ? cfg.thoughtTranslate.trim().toLowerCase() : '';
+    const validThoughtMode =
+      typeof cfg.thoughtTranslate === 'boolean' ||
+      ['off', 'ai', 'llm', 'openai', 'mt', 'machine', 'on'].includes(rawThoughtMode);
+    if (validThoughtMode && cfg.thoughtTranslate !== undefined) {
+      const enabled = typeof cfg.thoughtTranslate === 'boolean' ? cfg.thoughtTranslate : rawThoughtMode !== 'off';
+      suggested.thoughtTranslate = enabled;
+      modules.thoughtTranslate = enabled;
+      if (enabled) {
+        suggested.thoughtEngine = ['mt', 'machine'].includes(rawThoughtMode) ? 'mt' : 'openai';
+      }
+      verifiedCount += 1;
+    }
+    if (typeof cfg.thoughtView === 'string' && cfg.thoughtView.trim()) {
+      const v = cfg.thoughtView.trim().toLowerCase();
+      if (['immersive', 'translated', 'bilingual'].includes(v)) {
+        suggested.thoughtViewMode = v === 'immersive' || v === 'translated' ? 'translated' : 'bilingual';
+        verifiedCount += 1;
+      }
+    }
+    if (typeof cfg.translateTitles === 'boolean') {
+      suggested.thoughtTranslateTitles = cfg.translateTitles;
+      verifiedCount += 1;
+    }
+
+    const hasCoreMarker = Boolean(
+      suggested.hostI18n !== undefined ||
+        mappedPalette !== null ||
+        suggested.themeAutoPair !== undefined ||
+        typeof suggested.themeAccent === 'string' ||
+        typeof suggested.themeCorners === 'string' ||
+        typeof suggested.themeSmoothCaret === 'boolean' ||
+        suggested.thoughtTranslate !== undefined ||
+        typeof suggested.thoughtViewMode === 'string'
+    );
+    return { suggested, modules, verifiedCount, mappedPalette, hasCoreMarker };
   }
 
-  const mappedPalette = mapPrismPaletteToSagPreset(mainCfg.palette);
-  if (mappedPalette) {
-    suggestedConfig.themePreset = mappedPalette;
-    if (mappedPalette !== 'native') suggestedConfig.modules.themeStudio = true;
+  function applySharedThoughtOptions(srcCfg, targetObj) {
+    let matched = 0;
+    const validStyle = normalizeAllowedString(srcCfg.stylePreset, STYLE_PRESETS);
+    if (validStyle) {
+      targetObj.thoughtStylePreset = validStyle;
+      matched += 1;
+    }
+    const validProxy = normalizeAllowedString(srcCfg.proxyMode, PROXY_MODES);
+    if (validProxy) {
+      targetObj.thoughtProxyMode = validProxy;
+      matched += 1;
+    }
+    const activeProf =
+      typeof srcCfg.activeProfileId === 'string' && srcCfg.activeProfileId.trim()
+        ? srcCfg.activeProfileId.trim()
+        : typeof srcCfg.activeProfile === 'string' && srcCfg.activeProfile.trim()
+          ? srcCfg.activeProfile.trim()
+          : '';
+    if (activeProf) {
+      targetObj.thoughtActiveProfile = activeProf;
+      matched += 1;
+    }
+    return matched;
   }
-  if (mainCfg.lightPreset !== undefined) {
-    const mappedLight = mapPrismPaletteToSagPreset(mainCfg.lightPreset);
-    suggestedConfig.themeAutoPair = Boolean(mainCfg.lightPreset && String(mainCfg.lightPreset).trim().toLowerCase() !== 'off');
-    if (mappedLight && !suggestedConfig.themePreset) {
-      suggestedConfig.themePreset = mappedLight;
+
+  // Extract nested plugin settings first (lower precedence), then apply top-level mainCfg overrides.
+  const nestedPrismObj = isPlainObject(mainCfg?.plugins?.['obsidian-prism'])
+    ? mainCfg.plugins['obsidian-prism']
+    : null;
+  const nestedCore = nestedPrismObj ? extractCorePrismConfig(nestedPrismObj) : null;
+  const mainSuggested = {};
+  const mainModules = {};
+  let verifiedMainMappings = 0;
+
+  if (nestedCore) {
+    Object.assign(mainSuggested, nestedCore.suggested);
+    Object.assign(mainModules, nestedCore.modules);
+    verifiedMainMappings += nestedCore.verifiedCount;
+    verifiedMainMappings += applySharedThoughtOptions(nestedPrismObj, mainSuggested);
+    if (nestedPrismObj.enabled === true && verifiedMainMappings === 0) {
+      verifiedMainMappings += 1;
     }
   }
-  if (typeof mainCfg.accentTone === 'string') {
-    const acc = mainCfg.accentTone.trim().toLowerCase();
-    if (PRISM_ACCENT_ALLOWED.has(acc)) suggestedConfig.themeAccent = acc;
-  }
-  if (typeof mainCfg.cornerStyle === 'string') {
-    const cor = mainCfg.cornerStyle.trim().toLowerCase();
-    if (PRISM_CORNER_ALLOWED.has(cor)) suggestedConfig.themeCorners = cor;
-  }
-  if (typeof mainCfg.smoothCaret === 'boolean') {
-    suggestedConfig.themeSmoothCaret = mainCfg.smoothCaret;
-  }
 
-  const rawThoughtMode = typeof mainCfg.thoughtTranslate === 'string' ? mainCfg.thoughtTranslate.trim().toLowerCase() : '';
-  const thoughtEnabled =
-    typeof mainCfg.thoughtTranslate === 'boolean'
-      ? mainCfg.thoughtTranslate
-      : rawThoughtMode
-        ? rawThoughtMode !== 'off'
-        : typeof thoughtCfg.enabled === 'boolean'
-          ? thoughtCfg.enabled
-          : undefined;
-  if (thoughtEnabled !== undefined) {
-    suggestedConfig.thoughtTranslate = thoughtEnabled;
-    suggestedConfig.modules.thoughtTranslate = thoughtEnabled;
-    if (thoughtEnabled) {
-      suggestedConfig.thoughtEngine = ['mt', 'machine'].includes(rawThoughtMode) ? 'mt' : 'openai';
+  const coreMain = extractCorePrismConfig(mainCfg);
+  Object.assign(mainSuggested, coreMain.suggested);
+  Object.assign(mainModules, coreMain.modules);
+  if (coreMain.suggested.hostI18n === false && coreMain.suggested.hostI18nLocale === undefined) {
+    delete mainSuggested.hostI18nLocale;
+  }
+  if (coreMain.suggested.thoughtTranslate === false && coreMain.suggested.thoughtEngine === undefined) {
+    delete mainSuggested.thoughtEngine;
+  }
+  if (coreMain.suggested.themePreset === 'native') {
+    delete mainModules.themeStudio;
+  }
+  verifiedMainMappings += coreMain.verifiedCount;
+  verifiedMainMappings += applySharedThoughtOptions(mainCfg, mainSuggested);
+
+  // Require at least one validated core Obsidian Prism setting across all main config candidates
+  // so generic/empty plugin stubs or files containing only proxyMode/stylePreset never trigger false migration.
+  const hasValidNestedPrismPlugin = Boolean(
+    nestedPrismObj &&
+      (typeof nestedPrismObj.enabled === 'boolean' || nestedCore?.hasCoreMarker)
+  );
+  const hasExplicitPrismMarker = hasValidNestedPrismPlugin || coreMain.hasCoreMarker;
+  const prismConfigFound = Boolean(mainCfgRaw && verifiedMainMappings > 0 && hasExplicitPrismMarker);
+
+  // Independently validate & build thoughtCfg fields
+  const thoughtSuggested = {};
+  const thoughtModules = {};
+  let verifiedThoughtMappings = 0;
+
+  if (typeof thoughtCfg.enabled === 'boolean') {
+    thoughtSuggested.thoughtTranslate = thoughtCfg.enabled;
+    thoughtModules.thoughtTranslate = thoughtCfg.enabled;
+    if (thoughtCfg.enabled) thoughtSuggested.thoughtEngine = 'openai';
+    verifiedThoughtMappings += 1;
+  }
+  const thoughtViewVal =
+    typeof thoughtCfg.viewMode === 'string'
+      ? thoughtCfg.viewMode
+      : typeof thoughtCfg.thoughtView === 'string'
+        ? thoughtCfg.thoughtView
+        : null;
+  if (typeof thoughtViewVal === 'string' && thoughtViewVal.trim()) {
+    const v = thoughtViewVal.trim().toLowerCase();
+    if (['immersive', 'translated', 'bilingual'].includes(v)) {
+      thoughtSuggested.thoughtViewMode = v === 'immersive' || v === 'translated' ? 'translated' : 'bilingual';
+      verifiedThoughtMappings += 1;
     }
   }
-  const thoughtView = mainCfg.thoughtView ?? thoughtCfg.viewMode ?? thoughtCfg.thoughtView;
-  if (typeof thoughtView === 'string' && thoughtView.trim()) {
-    const v = thoughtView.trim().toLowerCase();
-    suggestedConfig.thoughtViewMode = v === 'immersive' || v === 'translated' ? 'translated' : 'bilingual';
+  if (typeof thoughtCfg.translateTitles === 'boolean') {
+    thoughtSuggested.thoughtTranslateTitles = thoughtCfg.translateTitles;
+    verifiedThoughtMappings += 1;
   }
-  const translateTitles = mainCfg.translateTitles ?? thoughtCfg.translateTitles;
-  if (typeof translateTitles === 'boolean') {
-    suggestedConfig.thoughtTranslateTitles = translateTitles;
-  }
-  const stylePreset = thoughtCfg.stylePreset ?? mainCfg.stylePreset;
-  if (typeof stylePreset === 'string' && stylePreset.trim()) {
-    suggestedConfig.thoughtStylePreset = stylePreset.trim();
-  }
-  const proxyMode = thoughtCfg.proxyMode ?? mainCfg.proxyMode;
-  if (typeof proxyMode === 'string' && proxyMode.trim()) {
-    suggestedConfig.thoughtProxyMode = proxyMode.trim();
-  }
-  const activeProfile = thoughtCfg.activeProfileId ?? thoughtCfg.activeProfile ?? mainCfg.activeProfileId ?? mainCfg.activeProfile;
-  if (typeof activeProfile === 'string' && activeProfile.trim()) {
-    suggestedConfig.thoughtActiveProfile = activeProfile.trim();
+  verifiedThoughtMappings += applySharedThoughtOptions(thoughtCfg, thoughtSuggested);
+
+  const rawThoughtProxyUrl = typeof thoughtCfg.customProxyUrl === 'string' ? thoughtCfg.customProxyUrl.trim() : '';
+  const validThoughtProxyCheck = rawThoughtProxyUrl ? validateProxyUrl(rawThoughtProxyUrl) : null;
+  const validThoughtProxyUrl = validThoughtProxyCheck && validThoughtProxyCheck.ok ? validThoughtProxyCheck.url : '';
+  if (validThoughtProxyUrl) {
+    verifiedThoughtMappings += 1;
   }
 
-  const rawProfiles = extractRawThoughtProfiles(thoughtCfg);
+  const validThoughtPrompt =
+    typeof thoughtCfg.customPrompt === 'string' && thoughtCfg.customPrompt.trim()
+      ? thoughtCfg.customPrompt.trim().slice(0, 600)
+      : '';
+  if (validThoughtPrompt) {
+    verifiedThoughtMappings += 1;
+  }
+
+  const rawProfiles = thoughtCfgRaw ? extractRawThoughtProfiles(thoughtCfgRaw) : [];
+  if (rawProfiles.length > 0) verifiedThoughtMappings += rawProfiles.length;
+  const thoughtConfigFound = Boolean(thoughtCfgRaw && verifiedThoughtMappings > 0);
+
+  // Merge strictly from validated sources only
+  const suggestedConfig = {};
+  const suggestedModules = {};
+  if (prismConfigFound) {
+    Object.assign(suggestedConfig, mainSuggested);
+    Object.assign(suggestedModules, mainModules);
+  }
+  if (thoughtConfigFound) {
+    for (const [k, v] of Object.entries(thoughtSuggested)) {
+      if (
+        k === 'thoughtStylePreset' ||
+        k === 'thoughtProxyMode' ||
+        k === 'thoughtActiveProfile' ||
+        suggestedConfig[k] === undefined
+      ) {
+        suggestedConfig[k] = v;
+      }
+    }
+    for (const [mk, mv] of Object.entries(thoughtModules)) {
+      if (suggestedModules[mk] === undefined) suggestedModules[mk] = mv;
+    }
+  }
+  if (prismConfigFound || thoughtConfigFound) {
+    suggestedModules.quotaPulse = true;
+    suggestedConfig.modules = suggestedModules;
+  }
+
+  const resolvedActiveProfile = suggestedConfig.thoughtActiveProfile || null;
+  const resolvedProxyMode = suggestedConfig.thoughtProxyMode || '';
+  const resolvedStylePreset = suggestedConfig.thoughtStylePreset || '';
+
   const sanitizedProfiles = rawProfiles.map((p, idx) => ({
     id: p.id || `prism_${idx + 1}`,
     name: p.name,
     baseUrl: p.baseUrl,
     model: p.model,
     hasApiKey: Boolean(p.apiKey && p.apiKey.trim().length > 0),
-    active: Boolean(activeProfile && (p.id === activeProfile || p.name === activeProfile)),
+    active: Boolean(resolvedActiveProfile && (p.id === resolvedActiveProfile || p.name === resolvedActiveProfile)),
   }));
 
   const prismWatchPlistPath = path.join(resolvedLaunchAgentsDir, 'local.antigravity-prism-watch.plist');
@@ -279,7 +474,7 @@ function buildPrismMigrationPlan({
   }
   if (sanitizedProfiles.some((p) => p.hasApiKey)) {
     recommendations.push(
-      'Thought translation API keys are never returned in inspect output and must only be written to an isolated 0600 secrets file outside ~/.gemini/antigravity/.'
+      'Thought translation API keys are never returned in inspect output and must only be written to an isolated private secrets file outside ~/.gemini/antigravity/.'
     );
   }
 
@@ -289,9 +484,9 @@ function buildPrismMigrationPlan({
       readOnly: true,
       sources: {
         prismConfigPath: mainRes.exists ? mainRes.path : null,
-        prismConfigFound: Boolean(mainRes.exists && mainRes.ok),
+        prismConfigFound,
         thoughtConfigPath: thoughtRes.exists ? thoughtRes.path : null,
-        thoughtConfigFound: Boolean(thoughtRes.exists && thoughtRes.ok),
+        thoughtConfigFound,
         symlinkRejected: Boolean(mainRes.symlinkRejected || thoughtRes.symlinkRejected),
       },
       sagConfigDir: resolvedSagCfgDir,
@@ -302,11 +497,11 @@ function buildPrismMigrationPlan({
       recommendations,
     },
     internalSecrets: {
-      activeProfile: typeof activeProfile === 'string' ? activeProfile.trim() : null,
-      proxyMode: typeof proxyMode === 'string' && proxyMode.trim() ? proxyMode.trim() : 'auto',
-      customProxyUrl: typeof thoughtCfg.customProxyUrl === 'string' ? thoughtCfg.customProxyUrl.trim() : '',
-      stylePreset: typeof stylePreset === 'string' && stylePreset.trim() ? stylePreset.trim() : 'technical',
-      customPrompt: typeof thoughtCfg.customPrompt === 'string' ? thoughtCfg.customPrompt.trim().slice(0, 600) : '',
+      activeProfile: resolvedActiveProfile,
+      proxyMode: resolvedProxyMode,
+      customProxyUrl: thoughtConfigFound ? validThoughtProxyUrl : '',
+      stylePreset: resolvedStylePreset,
+      customPrompt: thoughtConfigFound ? validThoughtPrompt : '',
       profiles: rawProfiles,
     },
   };
@@ -316,21 +511,44 @@ export function inspectPrismMigration(options = {}) {
   return buildPrismMigrationPlan(options).publicReport;
 }
 
-function canonicalizeAllowMissing(p) {
-  const abs = path.resolve(p);
-  const tail = [];
-  let cur = abs;
-  while (true) {
-    try {
-      const real = canonicalRealpathSync(cur);
-      return tail.length ? path.join(real, ...tail.reverse()) : real;
-    } catch {
-      const parent = path.dirname(cur);
-      if (parent === cur) return abs;
-      tail.push(path.basename(cur));
-      cur = parent;
-    }
+function prepareMigrationTargetSnapshot(
+  filePath,
+  maxBytes = 512 * 1024,
+  platform = process.platform,
+  homeDir = os.homedir()
+) {
+  const resolved = path.resolve(filePath);
+  const violation = findSymlinkViolation(resolved, homeDir);
+  if (violation) {
+    throw new Error(`Security violation: ${violation}`);
   }
+  const dir = path.dirname(resolved);
+  const res = readSafeTextFileNoFollow(resolved, {
+    maxBytes,
+    baseDir: dir,
+    homeDir,
+    platform,
+  });
+  if (!res.exists && res.status === 'missing') {
+    return { exists: false, raw: null };
+  }
+  if (!res.ok || typeof res.text !== 'string') {
+    throw new Error(res.error || `Failed to read target file safely: ${filePath}`);
+  }
+  return { exists: true, raw: res.text };
+}
+
+function rollbackTargetSnapshot(filePath, snapshot, { platform = process.platform, writeJsonFn = writeJsonAtomic0600 } = {}) {
+  if (!snapshot?.exists) {
+    try {
+      fs.unlinkSync(filePath);
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
+    return;
+  }
+  const parsed = JSON.parse(snapshot.raw);
+  writeJsonFn(filePath, parsed, { platform });
 }
 
 export function applyPrismMigration({
@@ -342,6 +560,8 @@ export function applyPrismMigration({
   homeDir = os.homedir(),
   launchAgentsDir = null,
   platform = process.platform,
+  env = process.env,
+  writeJsonFn = writeJsonAtomic0600,
 } = {}) {
   const resolvedHome = path.resolve(homeDir || os.homedir());
   const plan = buildPrismMigrationPlan({
@@ -350,6 +570,8 @@ export function applyPrismMigration({
     sagConfigDir,
     homeDir: resolvedHome,
     launchAgentsDir,
+    platform,
+    env,
   });
   const report = plan.publicReport;
   const resolvedConfigPath = path.join(report.sagConfigDir, 'config.json');
@@ -360,8 +582,8 @@ export function applyPrismMigration({
   // Never allow writing secrets into ~/.gemini/antigravity/
   const forbiddenAgDir = path.join(resolvedHome, '.gemini', 'antigravity');
   if (
-    isPathWithinBase(canonicalizeAllowMissing(resolvedSecretsPath), canonicalizeAllowMissing(forbiddenAgDir)) ||
-    isPathWithinBase(canonicalizeAllowMissing(resolvedConfigPath), canonicalizeAllowMissing(forbiddenAgDir))
+    isPathWithinBase(canonicalizeAllowMissingSync(resolvedSecretsPath, platform), canonicalizeAllowMissingSync(forbiddenAgDir, platform), platform) ||
+    isPathWithinBase(canonicalizeAllowMissingSync(resolvedConfigPath, platform), canonicalizeAllowMissingSync(forbiddenAgDir, platform), platform)
   ) {
     throw new Error(`Security violation: refusing to write migration files inside ${forbiddenAgDir}`);
   }
@@ -378,80 +600,173 @@ export function applyPrismMigration({
     };
   }
 
-  writeJsonAtomic0600(
-    resolvedConfigPath,
-    {
-      version: 1,
-      migratedFrom: 'obsidian-prism',
-      migratedAt: new Date().toISOString(),
-      ...report.suggestedConfig,
-    },
-    { platform }
-  );
+  if (report.sources.symlinkRejected) {
+    throw new Error('Security violation: refusing Prism migration from symlinked source config');
+  }
+  if (!report.sources.prismConfigFound && !report.sources.thoughtConfigFound) {
+    throw new Error('No valid Obsidian Prism or thought translation configuration found to migrate');
+  }
 
-  let secretsWritten = false;
-  if (plan.internalSecrets.profiles.length > 0) {
-    // Preserve existing non-OpenAI provider secrets & non-colliding profiles if target file already exists
-    let existingStore = null;
+  // Validate and build both payloads BEFORE writing either file
+  const configSnapshot = prepareMigrationTargetSnapshot(resolvedConfigPath, 512 * 1024, platform, resolvedHome);
+  let existingConfig = null;
+  if (configSnapshot.exists) {
+    let parsedCfg;
     try {
-      assertNoSymlinkPath(resolvedSecretsPath);
-      const st = fs.lstatSync(resolvedSecretsPath);
-      if (st && !st.isSymbolicLink() && st.isFile() && st.size <= 256 * 1024) {
-        const parsed = JSON.parse(fs.readFileSync(resolvedSecretsPath, 'utf8'));
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) existingStore = parsed;
-      }
-    } catch {
-      existingStore = null;
+      parsedCfg = JSON.parse(configSnapshot.raw);
+    } catch (err) {
+      throw new Error(`Refusing to overwrite corrupted config file at ${resolvedConfigPath}: ${err?.message || String(err)}`);
     }
-    const mappedProfiles = plan.internalSecrets.profiles.map((p, idx) => ({
-      id: p.id || `prism_${idx + 1}`,
-      name: p.name || `Prism ${idx + 1}`,
-      engine: 'openai',
-      baseUrl: p.baseUrl || '',
-      model: p.model || '',
-      apiKey: p.apiKey || '',
-    }));
+    if (!parsedCfg || typeof parsedCfg !== 'object' || Array.isArray(parsedCfg)) {
+      throw new Error(`Refusing to overwrite malformed config file at ${resolvedConfigPath}`);
+    }
+    existingConfig = parsedCfg;
+  }
+
+  const nextConfigPayload = {
+    ...(existingConfig || {}),
+    version: 1,
+    migratedFrom: 'obsidian-prism',
+    migratedAt: new Date().toISOString(),
+    ...report.suggestedConfig,
+    modules: {
+      ...(existingConfig?.modules && typeof existingConfig.modules === 'object' && !Array.isArray(existingConfig.modules)
+        ? existingConfig.modules
+        : {}),
+      ...(report.suggestedConfig?.modules || {}),
+    },
+  };
+
+  let secretsSnapshot = null;
+  let nextSecretsPayload = null;
+  const hasThoughtSecretsUpdates =
+    plan.internalSecrets.profiles.length > 0 ||
+    Boolean(
+      plan.internalSecrets.activeProfile ||
+        plan.internalSecrets.proxyMode ||
+        plan.internalSecrets.stylePreset ||
+        plan.internalSecrets.customProxyUrl ||
+        plan.internalSecrets.customPrompt
+    );
+  if (hasThoughtSecretsUpdates) {
+    secretsSnapshot = prepareMigrationTargetSnapshot(resolvedSecretsPath, 256 * 1024, platform, resolvedHome);
+    let existingStore = null;
+    if (secretsSnapshot.exists) {
+      let parsed;
+      try {
+        parsed = JSON.parse(secretsSnapshot.raw);
+      } catch (err) {
+        throw new Error(`Refusing to overwrite corrupted secrets store at ${resolvedSecretsPath}: ${err?.message || String(err)}`);
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error(`Refusing to overwrite malformed secrets store at ${resolvedSecretsPath}`);
+      }
+      existingStore = parsed;
+    }
+
     const existingProfiles = Array.isArray(existingStore?.profiles) ? existingStore.profiles : [];
-    const mappedIds = new Set(mappedProfiles.map((p) => p.id));
-    const mergedProfiles = [
-      ...existingProfiles.filter((p) => p && typeof p === 'object' && p.id && !mappedIds.has(p.id)),
-      ...mappedProfiles,
-    ];
-    const activeObj =
-      mappedProfiles.find(
-        (p) =>
-          plan.internalSecrets.activeProfile &&
-          (p.id === plan.internalSecrets.activeProfile || p.name === plan.internalSecrets.activeProfile)
-      ) ||
-      mappedProfiles.find((p) => p.apiKey) ||
-      mappedProfiles[0];
     const existingProviders =
       existingStore?.providers && typeof existingStore.providers === 'object' ? existingStore.providers : {};
-    writeJsonAtomic0600(
-      resolvedSecretsPath,
-      {
-        ...(existingStore || {}),
-        version: 1,
-        migratedFrom: 'obsidian-prism-thought',
-        migratedAt: new Date().toISOString(),
-        proxyMode: plan.internalSecrets.proxyMode || existingStore?.proxyMode || 'auto',
-        customProxyUrl: plan.internalSecrets.customProxyUrl || existingStore?.customProxyUrl || '',
-        stylePreset: plan.internalSecrets.stylePreset || existingStore?.stylePreset || 'technical',
-        customPrompt: plan.internalSecrets.customPrompt || existingStore?.customPrompt || '',
-        activeProfileId: activeObj?.id || existingStore?.activeProfileId || '',
-        profiles: mergedProfiles,
-        providers: {
-          ...existingProviders,
-          openai: {
-            baseUrl: activeObj?.baseUrl || existingProviders.openai?.baseUrl || 'https://api.openai.com/v1',
-            model: activeObj?.model || existingProviders.openai?.model || 'gpt-4o-mini',
-            apiKey: activeObj?.apiKey || existingProviders.openai?.apiKey || '',
-          },
+
+    let mergedProfiles = existingProfiles;
+    let activeProfileIdOut = plan.internalSecrets.activeProfile || existingStore?.activeProfileId || '';
+    let nextProviders = existingProviders;
+
+    if (plan.internalSecrets.profiles.length > 0) {
+      const mappedProfiles = plan.internalSecrets.profiles.map((p, idx) => ({
+        id: p.id || `prism_${idx + 1}`,
+        name: p.name || `Prism ${idx + 1}`,
+        engine: 'openai',
+        baseUrl: p.baseUrl || '',
+        model: p.model || '',
+        apiKey: p.apiKey || '',
+      }));
+      const mappedIds = new Set(mappedProfiles.map((p) => p.id));
+      mergedProfiles = [
+        ...existingProfiles.filter((p) => p && typeof p === 'object' && p.id && !mappedIds.has(p.id)),
+        ...mappedProfiles,
+      ];
+      const activeObj =
+        mappedProfiles.find(
+          (p) =>
+            plan.internalSecrets.activeProfile &&
+            (p.id === plan.internalSecrets.activeProfile || p.name === plan.internalSecrets.activeProfile)
+        ) ||
+        mappedProfiles.find((p) => p.apiKey) ||
+        mappedProfiles[0];
+
+      const normUrl = (u) => {
+        const s = String(u || '').trim().replace(/\/+$/, '');
+        if (!s) return '';
+        try {
+          const parsed = new URL(s);
+          return `${parsed.protocol}//${parsed.host}${parsed.pathname.replace(/\/+$/, '')}${parsed.search}`;
+        } catch {
+          return s;
+        }
+      };
+      const prevBaseUrl = existingProviders.openai?.baseUrl || 'https://api.openai.com/v1';
+      const nextBaseUrl = activeObj?.baseUrl || existingProviders.openai?.baseUrl || 'https://api.openai.com/v1';
+      const sameEndpoint = Boolean(prevBaseUrl && normUrl(nextBaseUrl) === normUrl(prevBaseUrl));
+      const nextApiKey = activeObj?.apiKey
+        ? activeObj.apiKey
+        : sameEndpoint
+          ? (existingProviders.openai?.apiKey || '')
+          : '';
+
+      activeProfileIdOut = activeObj?.id || activeProfileIdOut;
+      nextProviders = {
+        ...existingProviders,
+        openai: {
+          baseUrl: nextBaseUrl,
+          model: activeObj?.model || existingProviders.openai?.model || 'gpt-4o-mini',
+          apiKey: nextApiKey,
         },
-      },
-      { platform }
-    );
+      };
+    }
+
+    nextSecretsPayload = {
+      ...(existingStore || {}),
+      version: 1,
+      migratedFrom: 'obsidian-prism-thought',
+      migratedAt: new Date().toISOString(),
+      proxyMode: plan.internalSecrets.proxyMode || existingStore?.proxyMode || 'auto',
+      customProxyUrl: plan.internalSecrets.customProxyUrl || existingStore?.customProxyUrl || '',
+      stylePreset: plan.internalSecrets.stylePreset || existingStore?.stylePreset || 'technical',
+      customPrompt: plan.internalSecrets.customPrompt || existingStore?.customPrompt || '',
+      activeProfileId: activeProfileIdOut,
+      profiles: mergedProfiles,
+      providers: nextProviders,
+    };
+  }
+
+  let secretsWritten = false;
+  if (nextSecretsPayload) {
+    writeJsonFn(resolvedSecretsPath, nextSecretsPayload, { platform });
     secretsWritten = true;
+  }
+  try {
+    writeJsonFn(resolvedConfigPath, nextConfigPayload, { platform });
+  } catch (err) {
+    const rollbackErrors = [];
+    if (secretsWritten) {
+      try {
+        rollbackTargetSnapshot(resolvedSecretsPath, secretsSnapshot, { platform, writeJsonFn });
+      } catch (rbErr) {
+        rollbackErrors.push(`secrets(${resolvedSecretsPath}): ${rbErr?.message || String(rbErr)}`);
+      }
+    }
+    if (configSnapshot.exists) {
+      try {
+        rollbackTargetSnapshot(resolvedConfigPath, configSnapshot, { platform, writeJsonFn });
+      } catch (rbErr) {
+        rollbackErrors.push(`config(${resolvedConfigPath}): ${rbErr?.message || String(rbErr)}`);
+      }
+    }
+    if (rollbackErrors.length > 0) {
+      throw new Error(`Migration failed (${err?.message || String(err)}); rollback failed: ${rollbackErrors.join('; ')}`);
+    }
+    throw err;
   }
 
   return {

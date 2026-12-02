@@ -24,9 +24,36 @@ import {
 import { deepEqualAcrossRealms, evalUmdModuleInSandbox, freezeParityEqual } from './lz-ascii.mjs';
 
 const UMD_2_RE =
-  /^(\(function\(root,factory\)\{if\(typeof module==='object'&&module\.exports\)\{module\.exports=factory\(root\);\}else\{root\.([A-Za-z0-9_$]+)=factory\(root\);root\.([A-Za-z0-9_$]+)=root\.\2;\}\s*\}\)\(typeof globalThis!=='undefined'\?globalThis:typeof window!=='undefined'\?window:this,function\(([A-Za-z0-9_$]*)\)\{)([\s\S]*)(\}\s*\);?)$/;
+  /^(\(function\(root,factory\)\{if\(typeof module==='object'&&module\.exports\)\{?module\.exports=factory\((?:root)?\);\}?else(?:\s*\{|\s+)root\.([A-Za-z0-9_$]+)=factory\((?:root)?\);root\.([A-Za-z0-9_$]+)=root\.\2;\}?\s*\}\)\(typeof globalThis!=='undefined'\?globalThis:typeof window!=='undefined'\?window:this,function\(([A-Za-z0-9_$]*)\)\{)([\s\S]*)(\}\s*\);?)$/;
 const UMD_1_RE =
-  /^(\(function\(root,factory\)\{if\(typeof module==='object'&&module\.exports\)\{?module\.exports=factory\((?:root)?\);\}?else\{?root\.([A-Za-z0-9_$]+)=factory\((?:root)?\);\}?\s*\}\)\(typeof globalThis!=='undefined'\?globalThis:typeof window!=='undefined'\?window:this,function\(([A-Za-z0-9_$]*)\)\{)([\s\S]*)(\}\s*\);?)$/;
+  /^(\(function\(root,factory\)\{if\(typeof module==='object'&&module\.exports\)\{?module\.exports=factory\((?:root)?\);\}?else(?:\s*\{|\s+)root\.([A-Za-z0-9_$]+)=factory\((?:root)?\);\}?\s*\}\)\(typeof globalThis!=='undefined'\?globalThis:typeof window!=='undefined'\?window:this,function\(([A-Za-z0-9_$]*)\)\{)([\s\S]*)(\}\s*\);?)$/;
+
+function exportParityEqual(a, b, seen = new WeakMap()) {
+  if (Object.is(a, b)) return true;
+  if (typeof a === 'function' && typeof b === 'function') return a.length === b.length;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
+  const tagA = Object.prototype.toString.call(a);
+  if (tagA !== Object.prototype.toString.call(b)) return false;
+  if (tagA === '[object RegExp]') return a.source === b.source && a.flags === b.flags;
+  if (seen.get(a) === b) return true;
+  seen.set(a, b);
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!exportParityEqual(a[i], b[i], seen)) return false;
+    }
+    return true;
+  }
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (let i = 0; i < aKeys.length; i += 1) {
+    const k = aKeys[i];
+    if (!Object.prototype.hasOwnProperty.call(b, k)) return false;
+    if (!exportParityEqual(a[k], b[k], seen)) return false;
+  }
+  return true;
+}
 
 const RESERVED_OR_BUILTIN = new Set([
   // Keywords & literals
@@ -407,12 +434,61 @@ function collectScopedReplacements(tokens, allIdents, factoryParam) {
     }
   }
 
-  // Pre-detect `for [await] (...) {` and `catch (...) {` header ranges (skipping object/class method headers)
-  const parenScopeStart = new Map(); // openParenIdx -> { reuseAtBraceIdx, isCatch, forParen: bool }
+  // Pre-detect `for [await] (...) {`, `catch (...) {`, and concise arrow expressions `x => expr`
+  const parenScopeStart = new Map(); // openParenIdx -> { braceOpen, isCatch }
   const catchBraceToScope = new Map();
   const extraPopAtBraceClose = new Map(); // braceCloseIdx -> count of extra header scopes to pop
+  const conciseArrowEnd = new Map(); // arrowTokIdx -> endTokIdx (exclusive)
+  const conciseArrowToScope = new Map(); // arrowTokIdx -> scopeId
+  const conciseCloseAt = new Map(); // tokIdx -> count of concise scopes to pop before tokIdx
   for (let i = 0; i < n; i += 1) {
     const t = nonNl[i];
+    if (t.kind === 'p' && t.val === '=>') {
+      const nextTok = i + 1 < n ? nonNl[i + 1] : null;
+      if (!nextTok || nextTok.kind !== 'p' || nextTok.val !== '{') {
+        let depth = 0;
+        let tern = 0;
+        let endK = n;
+        for (let k = i + 1; k < n; k += 1) {
+          const kt = nonNl[k];
+          if (kt.kind === 'p') {
+            if (kt.val === '(' || kt.val === '[' || kt.val === '{' || kt.val === '${') {
+              depth += 1;
+              continue;
+            }
+            if (kt.val === ')' || kt.val === ']' || kt.val === '}') {
+              if (depth === 0) {
+                endK = k;
+                break;
+              }
+              depth -= 1;
+              continue;
+            }
+            if (depth === 0) {
+              if (kt.val === ',' || kt.val === ';') {
+                endK = k;
+                break;
+              }
+              if (kt.val === '?') tern += 1;
+              else if (kt.val === ':') {
+                if (tern > 0) tern -= 1;
+                else {
+                  endK = k;
+                  break;
+                }
+              }
+            }
+            continue;
+          }
+          if (k > i + 1 && depth === 0 && kt.kind === 'id' && kt.atStmtStart) {
+            endK = k;
+            break;
+          }
+        }
+        if (endK > i + 1) conciseArrowEnd.set(i, endK);
+      }
+      continue;
+    }
     if (t.kind !== 'id' || t.isDotProp || t.inObjHeader || t.inClassHeader) continue;
     if (t.val === 'for') {
       let openP = i + 1;
@@ -432,9 +508,12 @@ function collectScopedReplacements(tokens, allIdents, factoryParam) {
     }
   }
 
-  // First pass: construct scope tree for every block / fn body / for-header / catch-header
+  // First pass: construct scope tree for every block / fn body / for-header / catch-header / concise-arrow
   const openToScopeId = new Map();
   for (let i = 0; i < n; i += 1) {
+    const cPop = conciseCloseAt.get(i) || 0;
+    for (let p = 0; p < cPop && scopeStack.length > 1; p += 1) scopeStack.pop();
+
     const hdrSpec = parenScopeStart.get(i);
     if (hdrSpec) {
       const parentId = scopeStack[scopeStack.length - 1];
@@ -482,6 +561,16 @@ function collectScopedReplacements(tokens, allIdents, factoryParam) {
         for (let p = 0; p < extra && scopeStack.length > 1; p += 1) scopeStack.pop();
       }
     }
+
+    const cArrowEnd = conciseArrowEnd.get(i);
+    if (cArrowEnd !== undefined) {
+      const parentId = scopeStack[scopeStack.length - 1];
+      const sid = scopes.length;
+      scopes.push({ id: sid, parentId, fnScopeId: sid, kind: 'fn', startIdx: i, endIdx: cArrowEnd, bindings: new Map() });
+      conciseArrowToScope.set(i, sid);
+      scopeStack.push(sid);
+      conciseCloseAt.set(cArrowEnd, (conciseCloseAt.get(cArrowEnd) || 0) + 1);
+    }
   }
 
   const complexNames = new Set();
@@ -508,6 +597,83 @@ function collectScopedReplacements(tokens, allIdents, factoryParam) {
     bindingsByName.set(name, arr);
   };
 
+  const markRangeComplex = (startIdx, endIdx) => {
+    for (let k = startIdx; k < endIdx; k += 1) {
+      if (nonNl[k].kind === 'id' && !nonNl[k].isDotProp && !nonNl[k].inObjHeader) {
+        complexNames.add(nonNl[k].val);
+      } else if (
+        nonNl[k].kind === 'id' &&
+        nonNl[k].inObjHeader &&
+        !(nonNl[k + 1]?.kind === 'p' && nonNl[k + 1].val === ':')
+      ) {
+        complexNames.add(nonNl[k].val);
+      }
+    }
+  };
+
+  // Handle flat `[a, b, ...rest]` and `{ a, b: alias, ...rest }` patterns losslessly; mark nested/defaulted ones complex
+  const parsePatternIntoScope = (openIdx, closeIdx, targetScopeId, declKind = 'let') => {
+    const kind = nonNl[openIdx]?.val;
+    if (targetScopeId < 0 || closeIdx <= openIdx + 1 || (kind !== '[' && kind !== '{')) {
+      markRangeComplex(openIdx + 1, closeIdx);
+      return;
+    }
+    for (let k = openIdx + 1; k < closeIdx; k += 1) {
+      const kt = nonNl[k];
+      if (kt.kind === 'p' && (kt.val === '(' || kt.val === ')' || kt.val === '[' || kt.val === ']' || kt.val === '{' || kt.val === '}' || kt.val === '${' || kt.val === '=')) {
+        markRangeComplex(openIdx + 1, closeIdx);
+        return;
+      }
+    }
+    const items = [];
+    const propKeys = [];
+    let segStart = openIdx + 1;
+    for (let k = openIdx + 1; k <= closeIdx; k += 1) {
+      const isEnd = k === closeIdx || (nonNl[k].kind === 'p' && nonNl[k].val === ',');
+      if (!isEnd) continue;
+      const segLen = k - segStart;
+      if (segLen > 0) {
+        const s0 = nonNl[segStart];
+        const s1 = segStart + 1 < k ? nonNl[segStart + 1] : null;
+        const s2 = segStart + 2 < k ? nonNl[segStart + 2] : null;
+        if (kind === '[') {
+          if (segLen === 1 && s0.kind === 'id' && !s0.isDotProp) {
+            items.push({ tokIdx: segStart, needsKeyPrefix: false });
+          } else if (segLen === 2 && s0.kind === 'p' && s0.val === '...' && s1?.kind === 'id' && !s1.isDotProp) {
+            items.push({ tokIdx: segStart + 1, needsKeyPrefix: false });
+          } else {
+            markRangeComplex(openIdx + 1, closeIdx);
+            return;
+          }
+        } else if (segLen === 1 && s0.kind === 'id' && !s0.isDotProp) {
+          items.push({ tokIdx: segStart, needsKeyPrefix: true });
+        } else if (segLen === 2 && s0.kind === 'p' && s0.val === '...' && s1?.kind === 'id' && !s1.isDotProp) {
+          items.push({ tokIdx: segStart + 1, needsKeyPrefix: false });
+        } else if (
+          segLen === 3 &&
+          s0.kind === 'id' &&
+          !s0.isDotProp &&
+          s1?.kind === 'p' &&
+          s1.val === ':' &&
+          s2?.kind === 'id' &&
+          !s2.isDotProp
+        ) {
+          propKeys.push(segStart);
+          items.push({ tokIdx: segStart + 2, needsKeyPrefix: false });
+        } else {
+          markRangeComplex(openIdx + 1, closeIdx);
+          return;
+        }
+      }
+      segStart = k + 1;
+    }
+    for (const pk of propKeys) nonNl[pk].isObjPropKey = true;
+    for (const it of items) {
+      if (it.needsKeyPrefix) nonNl[it.tokIdx].needsKeyPrefix = true;
+      registerDecl(targetScopeId, nonNl[it.tokIdx].val, it.tokIdx, declKind);
+    }
+  };
+
   // Helper to collect simple param list from paren [openIdx .. closeIdx] into targetFnScopeId
   const parseParamsIntoScope = (openIdx, closeIdx, targetFnScopeId) => {
     let depth = 0;
@@ -518,12 +684,9 @@ function collectScopedReplacements(tokens, allIdents, factoryParam) {
       if (pt.kind === 'p') {
         if (pt.val === '(' || pt.val === '[' || pt.val === '{') {
           if (depth === 0 && !inDefault && (pt.val === '[' || pt.val === '{')) {
-            // Destructured parameter: collect contained idents as complex
             const endD = parenMatch[j];
             if (endD > j) {
-              for (let k = j + 1; k < endD; k += 1) {
-                if (nonNl[k].kind === 'id' && !nonNl[k].isDotProp) complexNames.add(nonNl[k].val);
-              }
+              parsePatternIntoScope(j, endD, targetFnScopeId);
               j = endD;
               expectParam = false;
               continue;
@@ -569,14 +732,15 @@ function collectScopedReplacements(tokens, allIdents, factoryParam) {
       // Arrow params: `x => ...` or `(a, b) => ...`
       if (t.kind === 'p' && t.val === '=>') {
         const bodyOpen = next && next.kind === 'p' && next.val === '{' ? openToScopeId.get(i + 1) : undefined;
+        const targetScope = bodyOpen !== undefined ? bodyOpen : conciseArrowToScope.get(i);
         if (prev && prev.kind === 'id' && !prev.isDotProp) {
-          if (bodyOpen !== undefined) registerDecl(bodyOpen, prev.val, i - 1);
+          if (targetScope !== undefined) registerDecl(targetScope, prev.val, i - 1);
           else complexNames.add(prev.val);
         } else if (prev && prev.kind === 'p' && prev.val === ')') {
           const openIdx = parenMatch[i - 1];
           if (openIdx >= 0) {
-            if (bodyOpen !== undefined) {
-              parseParamsIntoScope(openIdx, i - 1, bodyOpen);
+            if (targetScope !== undefined) {
+              parseParamsIntoScope(openIdx, i - 1, targetScope);
             } else {
               for (let k = openIdx + 1; k < i - 1; k += 1) {
                 if (nonNl[k].kind === 'id' && !nonNl[k].isDotProp) complexNames.add(nonNl[k].val);
@@ -592,12 +756,24 @@ function collectScopedReplacements(tokens, allIdents, factoryParam) {
 
     // Skip/flag object keys/methods vs object shorthand & labels
     if (t.inObjHeader) {
+      if (t.isObjPropKey || declTokToBinding.has(i)) continue;
       if (next && next.kind === 'p' && (next.val === ':' || next.val === '(')) {
         // Object literal key `{ foo: bar }` or method key `{ foo() {} }` / `{ get foo() {} }`
         t.isObjPropKey = true;
         continue;
       }
-      // Shorthand `{ foo }` or modifier before method name (`async`/`get`/`set`)
+      if (
+        prev &&
+        prev.kind === 'p' &&
+        (prev.val === '{' || prev.val === ',') &&
+        next &&
+        next.kind === 'p' &&
+        (next.val === ',' || next.val === '}')
+      ) {
+        t.needsKeyPrefix = true;
+        continue;
+      }
+      // Modifier before method name (`async`/`get`/`set`), spread `{ ...foo }`, or defaulted destructure `{ foo = 1 }`
       complexNames.add(t.val);
       continue;
     }
@@ -711,13 +887,7 @@ function collectScopedReplacements(tokens, allIdents, factoryParam) {
             if (depth === 0 && !inInit && (dt.val === '[' || dt.val === '{')) {
               const endD = parenMatch[j];
               if (endD > j) {
-                for (let k = j + 1; k < endD; k += 1) {
-                  if (nonNl[k].kind === 'id' && !nonNl[k].isDotProp && !nonNl[k].inObjHeader) {
-                    complexNames.add(nonNl[k].val);
-                  } else if (nonNl[k].kind === 'id' && nonNl[k].inObjHeader && !(nonNl[k + 1]?.kind === 'p' && nonNl[k + 1].val === ':')) {
-                    complexNames.add(nonNl[k].val);
-                  }
-                }
+                parsePatternIntoScope(j, endD, targetScopeId, declKind);
                 j = endD;
                 expectBinding = false;
                 continue;
@@ -828,22 +998,41 @@ function collectScopedReplacements(tokens, allIdents, factoryParam) {
   const nextShort = createShortNameAllocator(forbidden);
   const replacements = [];
 
+  const candidates = [];
   for (const sc of scopes) {
     for (const b of sc.bindings.values()) {
       if (b.multiSameScope) continue;
       if (complexNames.has(b.name)) continue;
       if (freeNames.has(b.name)) continue;
-      if (b.name.length < 3) continue;
+      if (b.name.length < 2) continue;
       if (b.name.startsWith('__ag') || b.name.startsWith('_sag')) continue;
       if (b.refs.length < 2) continue;
-      const short = nextShort();
-      if (!short || short.length >= b.name.length) continue;
-      const net = (b.name.length - short.length) * b.refs.length;
-      if (net <= 0) continue;
+      let plainCount = 0;
+      let prefixCount = 0;
       for (const tokIdx of b.refs) {
-        const t = nonNl[tokIdx];
-        replacements.push({ start: t.start, end: t.end, text: short });
+        if (nonNl[tokIdx].needsKeyPrefix) prefixCount += 1;
+        else plainCount += 1;
       }
+      const bestCaseNet = plainCount * (b.name.length - 1) - prefixCount * 2;
+      if (bestCaseNet <= 0) continue;
+      candidates.push({ b, plainCount, prefixCount, bestCaseNet });
+    }
+  }
+  candidates.sort((x, y) => y.bestCaseNet - x.bestCaseNet || x.b.declTokIdx - y.b.declTokIdx);
+
+  for (const item of candidates) {
+    const { b, plainCount, prefixCount } = item;
+    const short = nextShort();
+    if (!short || short.length >= b.name.length) continue;
+    const net = plainCount * (b.name.length - short.length) - prefixCount * (1 + short.length);
+    if (net <= 0) continue;
+    for (const tokIdx of b.refs) {
+      const t = nonNl[tokIdx];
+      replacements.push({
+        start: t.start,
+        end: t.end,
+        text: t.needsKeyPrefix ? `${b.name}:${short}` : short,
+      });
     }
   }
   return replacements;
@@ -885,7 +1074,7 @@ export function minifyFactoryLocals(code, { prelude = '', validate = true } = {}
           if (typeof nextMod[k] !== 'function') return code;
           continue;
         }
-        if (!deepEqualAcrossRealms(nextMod[k], origMod[k])) return code;
+        if (!exportParityEqual(nextMod[k], origMod[k])) return code;
         if (!freezeParityEqual(nextMod[k], origMod[k])) return code;
       }
     } catch {

@@ -17,7 +17,7 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
   <style>
     :root{
       --background:#0b0d13; --card:#131722; --popover:#171c2a; --foreground:#eef1f7; --muted-foreground:#94a3b8;
-      --primary:#3186ff; --primary-foreground:#ffffff; --secondary:rgba(148,163,184,.14);
+      --primary:#2563eb; --primary-foreground:#ffffff; --secondary:rgba(148,163,184,.14);
       --border:rgba(148,163,184,.24); --warning:#f59e0b; --error:#ef4444; --success:#34d399;
     }
     html[data-theme="crystal"]{
@@ -51,7 +51,11 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
     .conv-row[data-active="1"]{border-color:color-mix(in srgb,var(--primary) 75%,transparent);background:color-mix(in srgb,var(--primary) 12%,var(--card));font-weight:600;}
     .conv-row[hidden]{display:none!important;}
     .badge{font-size:10px;padding:1px 6px;border-radius:999px;border:1px solid var(--border);color:var(--muted-foreground);flex:0 0 auto;}
-    .badge.run{color:var(--primary);border-color:color-mix(in srgb,var(--primary) 50%,transparent);}
+    .badge.run{color:#93c5fd;border-color:rgba(147,197,253,.45);}
+    html[data-color-scheme="light"]:not([data-ag-sag-theme-scheme="dark"]) .badge.run,
+    html[data-ag-sag-theme-scheme="light"] .badge.run,
+    html[data-theme="crystal"]:not([data-ag-sag-theme-scheme="dark"]) .badge.run,
+    html[data-theme="alabaster"]:not([data-ag-sag-theme-scheme="dark"]) .badge.run{color:#1e40af;border-color:rgba(30,64,175,.48);}
     .badge.await{color:var(--warning);border-color:color-mix(in srgb,var(--warning) 55%,transparent);}
     .badge.ok{color:var(--success);border-color:color-mix(in srgb,var(--success) 55%,transparent);}
     .badge.err{color:var(--error);border-color:color-mix(in srgb,var(--error) 55%,transparent);}
@@ -83,10 +87,12 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
     select,button.ctl{padding:5px 8px;border-radius:8px;border:1px solid var(--border);background:var(--secondary);color:var(--foreground);font:inherit;font-size:12px;cursor:pointer;}
     button.ctl.active{background:var(--primary);border-color:var(--primary);color:var(--primary-foreground);font-weight:600;}
     button.ctl.approve{background:var(--primary);border-color:var(--primary);color:var(--primary-foreground);font-weight:600;font-size:11.5px;padding:4px 10px;}
+    button.ctl:disabled{opacity:.42;filter:grayscale(.45);cursor:default;box-shadow:none;}
     button.ctl.danger{border-color:color-mix(in srgb,var(--error) 55%,var(--border));color:var(--error);}
     .hud-box{padding:7px 9px;border-radius:8px;border:1px solid var(--border);background:var(--background);font-size:11.5px;color:var(--muted-foreground);font-variant-numeric:tabular-nums;}
     .chat{flex:1;display:flex;flex-direction:column;gap:12px;border:1px solid var(--border);border-radius:14px;padding:16px;background:var(--card);max-height:460px;overflow-y:auto;}
-    .bubble-u{align-self:flex-end;display:flex;align-items:center;gap:6px;background:color-mix(in srgb,var(--primary) 16%,transparent);border:1px solid color-mix(in srgb,var(--primary) 34%,transparent);padding:10px 13px;border-radius:12px;max-width:84%;}
+    .bubble-u{align-self:flex-end;display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:6px;background:color-mix(in srgb,var(--primary) 16%,transparent);border:1px solid color-mix(in srgb,var(--primary) 34%,transparent);padding:10px 13px;border-radius:12px;max-width:min(88%,100%);min-width:0;box-sizing:border-box;}
+    .bubble-u > span{min-width:0;flex:1 1 150px;overflow-wrap:anywhere;word-break:break-word;}
     .bubble-a{align-self:flex-start;background:var(--secondary);border:1px solid var(--border);padding:10px 13px;border-radius:12px;max-width:88%;}
     .composer-wrap{margin-top:auto;}
     [data-testid="agent-input-box"]{border:1px solid var(--border);border-radius:14px;padding:10px 12px;background:var(--card);display:flex;flex-direction:column;gap:8px;}
@@ -174,8 +180,8 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
     </div>
 
     <div class="ctl-group" id="host-i18n-panel">
-      <h2>原生 UI 10 国语言热译 (Host i18n)</h2>
-      <label>目标语言（右侧原生英文 UI 区块实时热译）
+      <h2>原生界面 10 国语言实时翻译 (Host i18n)</h2>
+      <label>目标语言（右侧原生英文界面区块实时翻译）
         <select id="host-lang-sel">
           <option value="en">en · English (还原原文)</option>
           <option value="zh-CN" selected>zh-CN · 简体中文</option>
@@ -358,7 +364,7 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
     </div>
 
     <h2>实时事件 / 审计与脱敏导出预览</h2>
-    <pre class="md-out" id="log-out">就绪！上方可体验 10 国原生热译、一键预设、提示词队列、安全自动审批与配额脉冲。</pre>
+    <pre class="md-out" id="log-out">就绪！上方可体验 10 国原生界面实时翻译、一键预设、提示词队列、安全自动审批与配额脉冲。</pre>
   </aside>
 
   <main id="sim-main-pane">
@@ -371,21 +377,21 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
         <button class="ctl" data-pane-w="360">360px (窄屏)</button>
         <button class="ctl" data-pane-w="320">320px (极窄)</button>
         <button class="ctl" id="btn-toggle-native-dlg">隐藏原生设置弹窗 (测降级抽屉)</button>
-        <button class="ctl" id="btn-toggle-browser-hole">开关浏览器嵌洞 (browser-hole)</button>
+        <button class="ctl" id="btn-toggle-browser-hole">开关内嵌浏览器视图占位</button>
         <button class="ctl" id="btn-toggle-aux-pane">开关辅助产物窗格</button>
       </div>
       <div class="ctl-row" data-testid="sim-combo-scenarios" style="margin-top:6px">
         <button class="ctl" id="btn-scenario-i18n-9" data-scenario="i18n-long">场景 1: 9 语种长文案</button>
         <button class="ctl" id="btn-scenario-narrow-code-thought" data-scenario="narrow-code-thought">场景 2: 360px 长代码+流式思考</button>
-        <button class="ctl" id="btn-scenario-prism-hot" data-scenario="prism-hot">场景 3: Prism 共存热切</button>
-        <button class="ctl" id="btn-scenario-nov-fault" data-scenario="nov-fault">场景 4: NOV 未装与断连写锁</button>
+        <button class="ctl" id="btn-scenario-prism-hot" data-scenario="prism-hot">场景 3: Prism 共存实时切换</button>
+        <button class="ctl" id="btn-scenario-nov-fault" data-scenario="nov-fault">场景 4: agy-NOV 未安装与断连保护</button>
         <button class="ctl" id="btn-scenario-pl-queue-outline" data-scenario="pl-queue-outline">场景 5: 模板排队与320px大纲</button>
       </div>
     </div>
-    <!-- 模拟 Antigravity 原生英文 UI 区块（供 Host i18n 实时热译与物理免疫验证） -->
+    <!-- 模拟 Antigravity 原生英文 UI 区块（供 Host i18n 实时翻译与物理免疫验证） -->
     <section class="host-ui-zone" id="sim-host-ui-zone" data-testid="sim-host-ui-zone">
       <div class="host-ui-head" data-ag-no-i18n="1">
-        <strong>模拟 Antigravity 原生英文 UI 区块 · Host i18n 热译与长文案折行</strong>
+        <strong>模拟 Antigravity 原生英文界面区块 · 实时翻译与长文案折行</strong>
         <span id="host-i18n-badge" class="badge ok">10 Locales Live</span>
       </div>
       <div class="host-nav-row">
@@ -513,6 +519,8 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
     const convView = document.getElementById('conv-view');
     const approvalStage = document.getElementById('sim-approval-stage');
     const quotaAlertEl = document.getElementById('sim-quota-alert');
+    let demoApprovalSeq = 0;
+    try { document.documentElement.setAttribute('data-workspace', 'agy-Sag'); } catch {}
     let clockOffsetMs = 0;
     let demoTaskSeq = 0;
     function clearChildren(el) {
@@ -587,12 +595,53 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
 
     let activeCid = '11111111-2222-4333-8444-555555555555';
 
+    const WB_STORAGE_PREFIX = 'agSag.wb::';
+    const wbMemStore = new Map();
+    const wbStorage = {
+      get length() {
+        try {
+          let count = 0;
+          for (let i = 0; i < window.localStorage.length; i += 1) {
+            const k = window.localStorage.key(i);
+            if (typeof k === 'string' && k.startsWith(WB_STORAGE_PREFIX)) count += 1;
+          }
+          return count;
+        } catch {
+          return wbMemStore.size;
+        }
+      },
+      key(index) {
+        try {
+          const keys = [];
+          for (let i = 0; i < window.localStorage.length; i += 1) {
+            const k = window.localStorage.key(i);
+            if (typeof k === 'string' && k.startsWith(WB_STORAGE_PREFIX)) {
+              keys.push(k.slice(WB_STORAGE_PREFIX.length));
+            }
+          }
+          return index >= 0 && index < keys.length ? keys[index] : null;
+        } catch {
+          const keys = Array.from(wbMemStore.keys());
+          return index >= 0 && index < keys.length ? keys[index] : null;
+        }
+      },
+      getItem(k) {
+        try { return window.localStorage.getItem(WB_STORAGE_PREFIX + k); } catch { return wbMemStore.get(String(k)) ?? null; }
+      },
+      setItem(k, v) {
+        try { window.localStorage.setItem(WB_STORAGE_PREFIX + k, String(v)); } catch { wbMemStore.set(String(k), String(v)); }
+      },
+      removeItem(k) {
+        try { window.localStorage.removeItem(WB_STORAGE_PREFIX + k); } catch { wbMemStore.delete(String(k)); }
+      },
+    };
+
     (function seedDemoVault() {
       const demoCid = 'cccccccc-3333-4333-8333-333333333333';
-      if (window.__agSgBookmarkVault && !window.__agSgBookmarkVault.loadSessionMeta(localStorage, demoCid)) {
-        window.__agSgPrecompactExport.saveBookmarks(localStorage, demoCid, [1]);
+      if (window.__agSgBookmarkVault && !window.__agSgBookmarkVault.loadSessionMeta(wbStorage, demoCid)) {
+        window.__agSgPrecompactExport.saveBookmarks(wbStorage, demoCid, [1]);
         window.__agSgBookmarkVault.syncSessionMeta({
-          storage: localStorage,
+          storage: wbStorage,
           cascadeId: demoCid,
           bookmarks: [1],
           title: 'v2.35 兼容性核验',
@@ -623,6 +672,8 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
       if (sess.awaitingPrompt && rowEl && rowEl.getAttribute('data-status') === 'awaiting_decision') {
         const card = document.createElement('div');
         card.className = 'approval-card';
+        card.setAttribute('data-request-id', 'wb-conv-approval-' + cid.slice(0, 8));
+        card.setAttribute('data-workspace', 'agy-Sag');
         card.setAttribute('data-ag-no-i18n', '1');
         const txt = document.createElement('span');
         txt.textContent = '⏳ 待确认：' + sess.awaitingPrompt;
@@ -761,7 +812,7 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
       const hi = dbg.hostI18n;
       if (hi) {
         hostI18nHud.textContent = hi.active
-          ? '已热译 -> ' + hi.locale + '（追踪文本节点 ' + hi.trackedTextCount + '，代码块与 /compact 免疫）'
+          ? '已切换界面语言 -> ' + hi.locale + '（追踪文本节点 ' + hi.trackedTextCount + '，代码块与 /compact 跳过）'
           : '已还原原文 (' + hi.locale + ') · 追踪节点 ' + hi.trackedTextCount;
         hostI18nBadge.textContent = hi.active ? hi.locale + ' Active' : 'Original EN';
       }
@@ -803,15 +854,62 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
       }
     }
 
+    const simIssuedApprovals = new Map();
+
+    function getSimApprovalLabels() {
+      const lang = String(document.documentElement.getAttribute('data-ag-sag-lang') || hostLangSel?.value || 'zh-CN');
+      if (lang === 'ru') {
+        return {
+          pendingSafe: 'Ожидает (безопасная команда)',
+          pendingDanger: 'Ожидает (опасная команда)',
+          accepted: 'Разрешено',
+          deniedHard: 'Заблокировано (требуется ручное подтверждение)',
+          executed: '[КОМАНДА ВЫПОЛНЕНА] ',
+        };
+      }
+      if (lang === 'zh-TW') {
+        return {
+          pendingSafe: '待審批 (安全指令)',
+          pendingDanger: '待審批 (高危指令)',
+          accepted: '已放行',
+          deniedHard: '已阻止自動放行（需手動確認）',
+          executed: '[APPROVAL EXECUTED] 已執行指令: ',
+        };
+      }
+      if (lang === 'zh-CN' || lang === 'yue') {
+        return {
+          pendingSafe: '待审批 (安全命令)',
+          pendingDanger: '待审批 (高危命令)',
+          accepted: '已放行',
+          deniedHard: '已阻止自动放行（需手动确认）',
+          executed: '[APPROVAL EXECUTED] 命令已执行: ',
+        };
+      }
+      return {
+        pendingSafe: 'Awaiting (safe command)',
+        pendingDanger: 'Awaiting (high-risk command)',
+        accepted: 'Approved',
+        deniedHard: 'Blocked by safety list (manual confirmation required)',
+        executed: '[APPROVAL EXECUTED] ',
+      };
+    }
+
     function spawnDemoApprovalCard(kind) {
       const isSafe = kind === 'safe';
       const cmdText = isSafe ? 'npm test' : 'rm -rf /tmp/prod';
+      const reqId = 'wb-approval-' + (++demoApprovalSeq);
+      simIssuedApprovals.set(reqId, { cmd: cmdText, workspace: 'agy-sag', used: false });
+      const labels = getSimApprovalLabels();
+      const wrap = document.createElement('div');
+      wrap.setAttribute('data-ag-no-i18n', '1');
       const card = document.createElement('div');
       card.className = 'approval-card';
       card.setAttribute('data-testid', 'demo-approval-card-' + kind);
-      card.setAttribute('data-ag-no-i18n', '1');
+      card.setAttribute('data-request-id', reqId);
+      card.setAttribute('data-workspace', 'agy-sag');
 
       const body = document.createElement('div');
+      body.setAttribute('data-ag-no-i18n', '1');
       body.textContent = cmdText;
 
       const acts = document.createElement('div');
@@ -819,18 +917,22 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
 
       const statusBadge = document.createElement('span');
       statusBadge.className = 'badge ' + (isSafe ? 'await' : 'err');
-      statusBadge.textContent = isSafe ? '待审批 (安全命令)' : '待审批 (高危命令)';
+      statusBadge.setAttribute('data-ag-no-i18n', '1');
+      statusBadge.textContent = isSafe ? labels.pendingSafe : labels.pendingDanger;
 
       const runBtn = document.createElement('button');
       runBtn.type = 'button';
       runBtn.className = 'ctl approve';
       runBtn.textContent = 'Run';
       runBtn.addEventListener('click', () => {
+        const rec = simIssuedApprovals.get(reqId);
+        if (rec) rec.used = true;
         card.setAttribute('data-demo-result', 'accepted');
+        card.setAttribute('data-approval-state', 'accepted');
         statusBadge.className = 'badge ok';
-        statusBadge.textContent = '已放行';
+        statusBadge.textContent = labels.accepted;
         runBtn.disabled = true;
-        appendLog('[APPROVAL EXECUTED] 命令已执行: ' + cmdText);
+        appendLog(labels.executed + cmdText);
       });
 
       const denyBtn = document.createElement('button');
@@ -838,23 +940,28 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
       denyBtn.className = 'ctl';
       denyBtn.textContent = 'Deny';
       denyBtn.addEventListener('click', () => {
-        card.remove();
+        wrap.remove();
         guard.promptQueue?.sync?.();
       });
 
-      acts.appendChild(statusBadge);
       acts.appendChild(runBtn);
       acts.appendChild(denyBtn);
       card.appendChild(body);
       card.appendChild(acts);
-      approvalStage.appendChild(card);
+      const statusRow = document.createElement('div');
+      statusRow.className = 'ctl-row';
+      statusRow.style.margin = '4px 0 8px';
+      statusRow.appendChild(statusBadge);
+      wrap.appendChild(card);
+      wrap.appendChild(statusRow);
+      approvalStage.appendChild(wrap);
 
       if (guard.getConfig().modules?.safeAutoAccept) {
         const res = guard.safeAutoAccept.scanNow();
         if (!isSafe && res.deniedHard > 0) {
           card.setAttribute('data-demo-result', 'denied');
           statusBadge.className = 'badge err';
-          statusBadge.textContent = '高危命令已拦截';
+          statusBadge.textContent = labels.deniedHard;
         }
       }
       refreshModuleHuds();
@@ -1147,21 +1254,48 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
       return mountFn({
         win: window,
         doc: document,
+        storage: wbStorage,
         autoPoll: false,
         autoObserve: false,
         now: () => Date.now() + clockOffsetMs,
         promptQueueDispatchDelayMs: 400,
         autoAcceptCooldownMs: 250,
+        verifyApprovalRequest: ({ rawRequestId, workspace, cardText }) => {
+          const rec = simIssuedApprovals.get(String(rawRequestId || ''));
+          if (!rec || rec.used) return { verified: false, reason: 'host-verify-rejected' };
+          if (!workspace?.ok || rec.workspace.toLowerCase() !== String(workspace.cardWs || '').trim().toLowerCase()) {
+            return { verified: false, reason: 'cross-workspace-mismatch' };
+          }
+          if (!String(cardText || '').includes(rec.cmd)) return { verified: false, reason: 'request-changed-aborted' };
+          return { verified: true, requestId: rawRequestId, workspace: rec.workspace };
+        },
+        isRequestConfirmed: ({ container }) =>
+          String(container?.getAttribute?.('data-approval-state') || '').toLowerCase() === 'accepted',
         onTranslatorBridge: (type, payload) => {
+          if (type === 'sag:translate_cancel' && payload?.requestId) {
+            const entry = simPendingTranslates.get(payload.requestId);
+            if (entry) {
+              clearTimeout(entry.timer);
+              simPendingTranslates.delete(payload.requestId);
+              entry.resolve({ ok: false, error: 'Cancelled' });
+            }
+            return { ok: true, data: { cancelled: Boolean(entry), requestId: payload.requestId } };
+          }
           if (type === 'sag:translate_text' && payload?.requestId) {
             return new Promise((resolve) => {
               const reqId = payload.requestId;
-              simPendingTranslates.set(reqId, resolve);
+              const prev = simPendingTranslates.get(reqId);
+              if (prev) {
+                clearTimeout(prev.timer);
+                prev.resolve({ ok: false, error: 'Superseded' });
+              }
               const timer = setTimeout(() => {
-                if (!simPendingTranslates.has(reqId)) return;
+                const entry = simPendingTranslates.get(reqId);
+                if (!entry) return;
                 simPendingTranslates.delete(reqId);
-                resolve({ ok: true, data: { translated: '正在检查跨分屏输入框的监听防抖机制，避免流式输出期间触发布局重算。', engine: 'mt' } });
+                entry.resolve({ ok: true, data: { translated: '正在检查跨分屏输入框的监听防抖机制，避免流式输出期间触发布局重算。', engine: 'mt' } });
               }, 3600);
+              simPendingTranslates.set(reqId, { resolve, timer });
             });
           }
           if (type === 'sag:translate_status') return { ok: true, data: { engine: 'mt', configured: true } };
@@ -1636,7 +1770,16 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
       guard.sessionRadar.syncFromDom();
       document.documentElement.removeAttribute('data-ag-cs-win-blur');
     });
+    const cancelAllSimPendingTranslates = (reason = 'Cancelled') => {
+      for (const [reqId, entry] of simPendingTranslates.entries()) {
+        clearTimeout(entry.timer);
+        simPendingTranslates.delete(reqId);
+        try { entry.resolve({ ok: false, error: reason }); } catch {}
+      }
+    };
+    window.addEventListener('beforeunload', () => cancelAllSimPendingTranslates('Unloaded'));
     document.getElementById('btn-remount').addEventListener('click', () => {
+      cancelAllSimPendingTranslates('Remounted');
       guard.destroy();
       const leftover = document.querySelectorAll('[data-ag-sg-owned="1"], [data-ag-sag-owned="1"]').length;
       guard = mountGuard();
@@ -1757,15 +1900,30 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
       }
       const translatePromise = guard.thoughtTranslator.translatePanel(tp, { force: true });
       await new Promise((r) => setTimeout(r, 60));
+      const settleSimTranslate = (reqId, payload) => {
+        const entry = reqId ? simPendingTranslates.get(reqId) : null;
+        if (!entry) return;
+        clearTimeout(entry.timer);
+        simPendingTranslates.delete(reqId);
+        entry.resolve?.(payload);
+      };
       const reqId = Array.from(simPendingTranslates.keys()).pop();
       if (reqId) {
-        guard.thoughtTranslator.applyStreamChunk(reqId, '正在检查跨分屏输入框的…');
+        const tgt = String(guard.getConfig().hostI18nLocale || document.documentElement.getAttribute('data-ag-sag-lang') || 'zh-CN');
+        const chunk1 = tgt === 'ru'
+          ? 'Проверяю защиту от дребезга наблюдателя…'
+          : '正在检查跨分屏输入框的…';
+        const chunk2 = tgt === 'ru'
+          ? 'Проверяю защиту от дребезга наблюдателя в разделённых окнах…'
+          : '正在检查跨分屏输入框的监听防抖机制…';
+        const finalTxt = tgt === 'ru'
+          ? 'Проверяю защиту от дребезга наблюдателя в разделённых окнах, чтобы исключить пересчёт макета во время потокового вывода.'
+          : '正在检查跨分屏输入框的监听防抖机制，避免流式输出期间触发布局重算。';
+        guard.thoughtTranslator.applyStreamChunk(reqId, chunk1);
         await new Promise((r) => setTimeout(r, 120));
-        guard.thoughtTranslator.applyStreamChunk(reqId, '正在检查跨分屏输入框的监听防抖机制…');
+        guard.thoughtTranslator.applyStreamChunk(reqId, chunk2);
         await new Promise((r) => setTimeout(r, 120));
-        const res = simPendingTranslates.get(reqId);
-        simPendingTranslates.delete(reqId);
-        res?.({ ok: true, data: { translated: '正在检查跨分屏输入框的监听防抖机制，避免流式输出期间触发布局重算。', engine: 'mt' } });
+        settleSimTranslate(reqId, { ok: true, data: { translated: finalTxt, engine: 'mt' } });
       }
       await translatePromise;
       appendLog('[STREAM THOUGHT] 思考链由 Thinking... 转入 Thought for 5s，分段流式译文渲染完成');
@@ -1783,9 +1941,10 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
       await new Promise((r) => setTimeout(r, 40));
       const reqId = Array.from(simPendingTranslates.keys()).find((k) => !before.has(k));
       if (reqId) {
-        const res = simPendingTranslates.get(reqId);
+        const entry = simPendingTranslates.get(reqId);
+        clearTimeout(entry?.timer);
         simPendingTranslates.delete(reqId);
-        res?.({ ok: false, error: 'HTTP 401 Unauthorized: invalid API key' });
+        entry?.resolve?.({ ok: false, error: 'HTTP 401 Unauthorized: invalid API key' });
       }
       await translatePromise;
       appendLog('[THOUGHT TRANSLATE ERROR] 已触发 401 本土化错误提示卡片（支持一键重试）');
@@ -1809,9 +1968,12 @@ export function buildHtmlPage({ bundleMode = false } = {}) {
       renderConversation('aaaaaaaa-1111-4111-8111-111111111111');
       await guard.evaluateNow();
       const appliedAfterSwitch = staleReqId ? guard.thoughtTranslator.applyStreamChunk(staleReqId, '旧会话迟到分片不应污染此处') : false;
-      const res = staleReqId ? simPendingTranslates.get(staleReqId) : null;
-      if (staleReqId) simPendingTranslates.delete(staleReqId);
-      res?.({ ok: true, data: { translated: 'stale', engine: 'mt' } });
+      const entry = staleReqId ? simPendingTranslates.get(staleReqId) : null;
+      if (staleReqId) {
+        clearTimeout(entry?.timer);
+        simPendingTranslates.delete(staleReqId);
+      }
+      entry?.resolve?.({ ok: true, data: { translated: 'stale', engine: 'mt' } });
       await pendingPromise;
       window.__agSagStreamRaceResult = { staleReqId, appliedBeforeSwitch, appliedAfterSwitch };
       appendLog(

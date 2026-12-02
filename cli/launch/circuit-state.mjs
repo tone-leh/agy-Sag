@@ -5,7 +5,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { assertNoSymlinkAncestors, atomicRenameWithRetry, safeChmodSync } from '../platform-utils.mjs';
+import { expandTildePath, assertNoSymlinkAncestors, atomicRenameWithRetry, safeChmodSync } from '../platform-utils.mjs';
+import { readSafeJsonFile } from '../shared/bounded-io.mjs';
 import { isPrismDaemonActive } from '../watch-daemon.mjs';
 import {
   DEFAULT_COOLDOWN_MS,
@@ -15,27 +16,35 @@ import {
   PRISM_START_TOLERANCE_MS,
 } from './args-and-spec.mjs';
 
-export function readJsonFileRejectSymlink(filePath) {
-  let st;
-  try {
-    st = fs.lstatSync(filePath);
-  } catch (err) {
-    if (err?.code === 'ENOENT') return { ok: false, exists: false, symlinkRejected: false, data: null };
-    return { ok: false, exists: false, symlinkRejected: false, error: err?.message || String(err), data: null };
+export function readJsonFileRejectSymlink(
+  filePath,
+  { maxBytes = 512 * 1024, homeDir = os.homedir(), platform = process.platform } = {}
+) {
+  const resolved = path.resolve(String(filePath || ''));
+  const dir = path.dirname(resolved);
+  const resolvedHome = homeDir ? path.resolve(String(homeDir)) : null;
+  const res = readSafeJsonFile(resolved, {
+    maxBytes,
+    baseDir: dir,
+    homeDir: resolvedHome,
+    platform,
+    rejectForbiddenKeys: false,
+  });
+  if (res.ok && res.exists) {
+    return { ok: true, exists: true, symlinkRejected: false, data: res.data };
   }
-  if (st.isSymbolicLink()) {
-    return { ok: false, exists: true, symlinkRejected: true, error: `Refusing symlink: ${filePath}`, data: null };
+  if (!res.exists && res.status === 'missing') {
+    return { ok: false, exists: false, symlinkRejected: false, data: null };
   }
-  if (!st.isFile()) {
-    return { ok: false, exists: true, symlinkRejected: false, error: `Not a regular file: ${filePath}`, data: null };
-  }
-  try {
-    const raw = fs.readFileSync(filePath, 'utf8');
-    const data = JSON.parse(raw);
-    return { ok: true, exists: true, symlinkRejected: false, data };
-  } catch (err) {
-    return { ok: false, exists: true, symlinkRejected: false, error: err?.message || String(err), data: null };
-  }
+  const symlinkRejected =
+    res.status === 'security' && /symbolic\s*link|symlink|non-regular|unsafe path|outside base/i.test(String(res.error || ''));
+  return {
+    ok: false,
+    exists: Boolean(res.exists || symlinkRejected),
+    symlinkRejected,
+    error: res.error || `Failed to read ${resolved}`,
+    data: null,
+  };
 }
 
 export function assertNoSymlinkPath(targetPath) {
@@ -70,50 +79,86 @@ export function writeJsonAtomic0600(
   return resolved;
 }
 
-export function readPrismRelaunchState(homeDir = os.homedir()) {
-  const filePath = path.join(
-    path.resolve(homeDir),
-    '.gemini',
-    'config',
-    'plugins',
-    'obsidian-prism',
-    '.relaunch-prompt-state.json'
-  );
-  const res = readJsonFileRejectSymlink(filePath);
-  return {
-    path: filePath,
-    ok: res.ok,
-    exists: res.exists,
-    symlinkRejected: res.symlinkRejected,
-    error: res.error || null,
-    state: res.ok && res.data && typeof res.data === 'object' ? res.data : null,
-  };
+function resolveGeminiDirs(homeDir = os.homedir(), env = process.env, platform = process.platform) {
+  const effectiveHome = path.resolve(expandTildePath(String(homeDir || env?.HOME || env?.USERPROFILE || os.homedir())));
+  const dirs = [];
+  const rawGemini = typeof env?.GEMINI_HOME === 'string' && env.GEMINI_HOME.trim() ? expandTildePath(env.GEMINI_HOME.trim(), effectiveHome) : '';
+  if (rawGemini) {
+    dirs.push(path.resolve(rawGemini));
+  }
+  const defaultGemini = path.join(effectiveHome, '.gemini');
+  if (!dirs.includes(defaultGemini)) {
+    dirs.push(defaultGemini);
+  }
+  if (platform === 'linux' && typeof env?.XDG_CONFIG_HOME === 'string' && env.XDG_CONFIG_HOME.trim()) {
+    const xdgDir = path.join(path.resolve(expandTildePath(env.XDG_CONFIG_HOME.trim(), effectiveHome)), 'gemini');
+    if (!dirs.includes(xdgDir)) dirs.push(xdgDir);
+  }
+  return { effectiveHome, geminiDirs: dirs };
 }
 
-export function readGeminiConfigReadOnly(homeDir = os.homedir()) {
-  const filePath = path.join(path.resolve(homeDir), '.gemini', 'config', 'config.json');
-  const res = readJsonFileRejectSymlink(filePath);
-  const data = res.ok && res.data && typeof res.data === 'object' ? res.data : null;
-  const prismPluginCfg = data?.plugins?.['obsidian-prism'];
+export function readPrismRelaunchState(homeDir = os.homedir(), opts = {}) {
+  const platform = opts.platform || process.platform;
+  const { effectiveHome, geminiDirs } = resolveGeminiDirs(homeDir, opts.env, platform);
+  for (const gDir of geminiDirs) {
+    const filePath = path.join(gDir, 'config', 'plugins', 'obsidian-prism', '.relaunch-prompt-state.json');
+    const res = readJsonFileRejectSymlink(filePath, { homeDir: effectiveHome, platform });
+    if (res.exists || res.symlinkRejected) {
+      return {
+        path: filePath,
+        ok: res.ok,
+        exists: res.exists,
+        symlinkRejected: res.symlinkRejected,
+        error: res.error || null,
+        state: res.ok && res.data && typeof res.data === 'object' ? res.data : null,
+      };
+    }
+  }
+  const fallbackPath = path.join(geminiDirs[0], 'config', 'plugins', 'obsidian-prism', '.relaunch-prompt-state.json');
+  return { path: fallbackPath, ok: false, exists: false, symlinkRejected: false, error: null, state: null };
+}
+
+export function readGeminiConfigReadOnly(homeDir = os.homedir(), opts = {}) {
+  const platform = opts.platform || process.platform;
+  const { effectiveHome, geminiDirs } = resolveGeminiDirs(homeDir, opts.env, platform);
+  for (const gDir of geminiDirs) {
+    const filePath = path.join(gDir, 'config', 'config.json');
+    const res = readJsonFileRejectSymlink(filePath, { homeDir: effectiveHome, platform });
+    if (res.exists || res.symlinkRejected) {
+      const data = res.ok && res.data && typeof res.data === 'object' ? res.data : null;
+      const prismPluginCfg = data?.plugins?.['obsidian-prism'];
+      return {
+        path: filePath,
+        ok: res.ok,
+        exists: res.exists,
+        symlinkRejected: res.symlinkRejected,
+        obsidianPrismEnabled:
+          prismPluginCfg && typeof prismPluginCfg === 'object' ? prismPluginCfg.enabled !== false : null,
+      };
+    }
+  }
+  const fallbackPath = path.join(geminiDirs[0], 'config', 'config.json');
   return {
-    path: filePath,
-    ok: res.ok,
-    exists: res.exists,
-    symlinkRejected: res.symlinkRejected,
-    obsidianPrismEnabled:
-      prismPluginCfg && typeof prismPluginCfg === 'object' ? prismPluginCfg.enabled !== false : null,
+    path: fallbackPath,
+    ok: false,
+    exists: false,
+    symlinkRejected: false,
+    obsidianPrismEnabled: null,
   };
 }
 
 export function shouldYieldToPrism({
-  homeDir = os.homedir(),
+  homeDir = null,
   processes = [],
   killFn = process.kill,
   toleranceMs = PRISM_START_TOLERANCE_MS,
+  env = process.env,
+  platform = process.platform,
 } = {}) {
-  const daemonActive = isPrismDaemonActive(homeDir, killFn);
-  const relaunchRes = readPrismRelaunchState(homeDir);
-  const configRes = readGeminiConfigReadOnly(homeDir);
+  const effectiveHome = homeDir || env?.HOME || env?.USERPROFILE || os.homedir();
+  const daemonActive = isPrismDaemonActive(effectiveHome, killFn, env, platform);
+  const relaunchRes = readPrismRelaunchState(effectiveHome, { env, platform });
+  const configRes = readGeminiConfigReadOnly(effectiveHome, { env, platform });
 
   let stateMatched = false;
   let matchedPid = null;

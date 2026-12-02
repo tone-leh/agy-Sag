@@ -108,11 +108,11 @@
     if (!doc || typeof doc.querySelector !== 'function') return null;
     const projectId = extractProjectId(win);
     if (projectId && typeof doc.querySelectorAll === 'function') {
+      const escapedPid = projectId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const encodedPid = encodeURIComponent(projectId).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const pidParamRe = new RegExp(`(?:^|[?&])project=(?:${escapedPid}|${encodedPid})(?:[&#]|$)`);
       const links = Array.from(doc.querySelectorAll('a') || []);
-      const exact = links.find((a) => {
-        const href = String(a.getAttribute?.('href') || '');
-        return href.includes(`project=${encodeURIComponent(projectId)}`) || href.includes(`project=${projectId}`);
-      });
+      const exact = links.find((a) => pidParamRe.test(String(a.getAttribute?.('href') || '')));
       if (exact) return { el: exact, kind: 'project-link', projectId };
     }
     const generic = doc.querySelector('[data-testid="new-conversation-button"]');
@@ -120,13 +120,44 @@
     return null;
   }
 
+  function collectKnownCascadeIds(doc, excludeCid = '') {
+    if (!doc || typeof doc.querySelectorAll !== 'function') return [];
+    const seen = new Set();
+    try {
+      for (const el of doc.querySelectorAll('[data-cascade-id], a[href*="/c/"]') || []) {
+        const attr = String(el.getAttribute?.('data-cascade-id') || '').trim();
+        if (attr && attr !== excludeCid) seen.add(attr);
+        const href = String(el.getAttribute?.('href') || '');
+        const m = href.match(/\/c\/([a-zA-Z0-9_-]{6,})/);
+        if (m?.[1] && m[1] !== excludeCid) seen.add(m[1]);
+        if (seen.size >= 40) break;
+      }
+    } catch {}
+    return [...seen];
+  }
+
   function savePendingClear(storage, payload, nowTs = Date.now()) {
     if (!storage || !payload) return false;
     try {
-      storage.setItem(PENDING_CLEAR_KEY, JSON.stringify({ ...payload, createdAtMs: nowTs }));
+      const opId = payload.opId || `cs-${nowTs}-${Math.random().toString(36).slice(2, 7)}`;
+      storage.setItem(PENDING_CLEAR_KEY, JSON.stringify({ ...payload, opId, createdAtMs: nowTs }));
       return true;
     } catch {
       return false;
+    }
+  }
+
+  function peekPendingClear(storage, nowTs = Date.now()) {
+    if (!storage) return null;
+    try {
+      const raw = storage.getItem(PENDING_CLEAR_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return null;
+      if (nowTs - (Number(parsed.createdAtMs) || 0) > PENDING_TTL_MS) return null;
+      return parsed;
+    } catch {
+      return null;
     }
   }
 
@@ -144,8 +175,11 @@
         storage.removeItem(PENDING_CLEAR_KEY);
         return null;
       }
-      // Do not consume while still sitting on the old conversation that triggered /clear
+      // Do not consume while still sitting on the old conversation or a pre-existing sidebar session
       if (parsed.fromCascadeId && currentCascadeId && parsed.fromCascadeId === currentCascadeId) {
+        return null;
+      }
+      if (currentCascadeId && Array.isArray(parsed.knownCascadeIds) && parsed.knownCascadeIds.includes(currentCascadeId)) {
         return null;
       }
       if (parsed.projectId && currentProjectId && parsed.projectId !== currentProjectId) {
@@ -177,6 +211,7 @@
 
     let destroyed = false;
     let applyTimer = null;
+    let lastBlockedFrom = null;
     const listeners = [];
 
     const getLang = () => (typeof options.getLang === 'function' ? i18n.normalizeLang(options.getLang()) : i18n.detectLang(doc, win));
@@ -259,6 +294,24 @@
       const scope = targetScope && targetScope.isConnected !== false ? targetScope : getScope();
       const cid = ctxSrc.detectCascadeId(doc, win, scope);
       const pid = extractProjectId(win);
+      const liveConv =
+        scope && scope !== doc && scope.getAttribute?.('data-testid') === 'conversation-view'
+          ? scope
+          : scope?.querySelector?.('[data-testid="conversation-view"]') || doc.querySelector?.('[data-testid="conversation-view"]') || null;
+      const liveEd = ctxSrc.findComposerEditor(doc, scope);
+      // Wait for SPA route/DOM transition when still mounted on the exact unmounted/unnavigated source DOM
+      if (
+        lastBlockedFrom &&
+        !cid &&
+        !lastBlockedFrom.fromCascadeId &&
+        liveConv &&
+        liveConv === lastBlockedFrom.convEl &&
+        liveEd &&
+        liveEd === lastBlockedFrom.editorEl &&
+        nowFn() - lastBlockedFrom.atMs < 4000
+      ) {
+        return false;
+      }
       const existingDraft = ctxSrc.readComposerDraft(doc, scope);
       if (existingDraft) return false;
 
@@ -267,12 +320,17 @@
 
       if (pending.brief) {
         const ok = writeEditor(pending.brief, scope, cid);
-        if (!ok) savePendingClear(storage, pending, pending.createdAtMs);
-        if (ok && typeof options.onCleanRestartApplied === 'function') {
+        if (!ok) {
+          savePendingClear(storage, pending, pending.createdAtMs);
+          return false;
+        }
+        lastBlockedFrom = null;
+        if (typeof options.onCleanRestartApplied === 'function') {
           try { options.onCleanRestartApplied(pending); } catch {}
         }
-        return ok;
+        return true;
       }
+      lastBlockedFrom = null;
       return true;
     }
 
@@ -289,21 +347,46 @@
         if (attempts < 12) {
           applyTimer = setTimeout(step, 180);
           applyTimer?.unref?.();
+          return;
+        }
+        applyTimer = null;
+        const leftover = peekPendingClear(storage, nowFn());
+        if (leftover && typeof options.onCleanRestartTimeout === 'function') {
+          const scope = targetScope && targetScope.isConnected !== false ? targetScope : getScope();
+          const hasDraft = Boolean(ctxSrc.readComposerDraft(doc, scope));
+          try {
+            options.onCleanRestartTimeout({
+              ...leftover,
+              reason: hasDraft ? 'draft-present' : 'timeout',
+            });
+          } catch {}
         }
       };
       applyTimer = setTimeout(step, 120);
       applyTimer?.unref?.();
     }
 
+    function notifyClearBlocked(reason, extra = {}) {
+      if (typeof options.onClearBlocked === 'function') {
+        try { options.onClearBlocked({ reason, ...extra }); } catch {}
+      }
+      return { ok: false, reason, ...extra };
+    }
+
     function triggerCleanClear({ mode = 'keep', focus = '', draftMode, scope = ctxSrc.resolveActivePaneScope?.(doc) || doc } = {}) {
       if (destroyed || !doc || scope?.isConnected === false) return { ok: false, reason: 'destroyed' };
       if (ctxSrc.isTurnStreaming(doc, scope)) {
-        return { ok: false, reason: 'streaming' };
+        return notifyClearBlocked('streaming', { mode });
       }
 
       const fromCid = ctxSrc.detectCascadeId(doc, win, scope);
       const capturedEd = ctxSrc.findComposerEditor(doc, scope);
+      const capturedConv =
+        scope && scope !== doc && scope.getAttribute?.('data-testid') === 'conversation-view'
+          ? scope
+          : scope?.querySelector?.('[data-testid="conversation-view"]') || doc.querySelector?.('[data-testid="conversation-view"]') || null;
       const projectId = extractProjectId(win);
+      const knownCascadeIds = collectKnownCascadeIds(doc, fromCid);
       let brief = '';
 
       if (mode === 'keep') {
@@ -314,32 +397,47 @@
 
       const trigger = findNewConversationTrigger(doc, win);
       if (!trigger?.el && !options.onNavigateNewConversation && !win?.location?.assign) {
-        return { ok: false, reason: 'no-new-trigger' };
+        return notifyClearBlocked('no-new-trigger', { mode, brief });
       }
       if (draftMode) {
         const draft = ctxSrc.readComposerDraft(doc, scope);
         if (draft && !draftMod?.saveDraft?.(storage, fromCid, draft, nowFn())) {
-          return { ok: false, reason: 'draft-not-saved' };
+          return notifyClearBlocked('draft-not-saved', { mode, brief });
         }
         if (draft && draftMode === 'append') brief = [brief, draft].filter(Boolean).join('\n\n');
       }
-      if (brief && !savePendingClear(storage, { mode, fromCascadeId: fromCid, projectId, brief }, nowFn())) {
-        return { ok: false, reason: 'handoff-not-saved' };
+      const hadExistingPending = Boolean(peekPendingClear(storage, nowFn()));
+      if (
+        brief &&
+        !savePendingClear(
+          storage,
+          { mode, fromCascadeId: fromCid, projectId, knownCascadeIds, brief },
+          nowFn()
+        )
+      ) {
+        return notifyClearBlocked('handoff-not-saved', { mode, brief });
       }
       if (!draftMode) {
         draftMod?.clearDraft?.(storage, fromCid);
         clearEditor(scope, fromCid, capturedEd);
       }
+      lastBlockedFrom = { fromCascadeId: fromCid, convEl: capturedConv, editorEl: capturedEd, atMs: nowFn() };
 
-      if (typeof options.onNavigateNewConversation === 'function') {
-        options.onNavigateNewConversation({ mode, fromCascadeId: fromCid, projectId, brief, triggerKind: trigger?.kind || 'callback' });
-      } else if (trigger?.el && typeof trigger.el.click === 'function') {
-        trigger.el.click();
-      } else if (win?.location && typeof win.location.assign === 'function') {
-        const url = projectId ? `/?project=${encodeURIComponent(projectId)}` : '/';
-        win.location.assign(url);
-      } else {
-        return { ok: false, reason: 'no-new-trigger', brief };
+      try {
+        if (typeof options.onNavigateNewConversation === 'function') {
+          options.onNavigateNewConversation({ mode, fromCascadeId: fromCid, projectId, brief, triggerKind: trigger?.kind || 'callback' });
+        } else if (trigger?.el && typeof trigger.el.click === 'function') {
+          trigger.el.click();
+        } else if (win?.location && typeof win.location.assign === 'function') {
+          const url = projectId ? `/?project=${encodeURIComponent(projectId)}` : '/';
+          win.location.assign(url);
+        } else {
+          if (brief && !hadExistingPending) try { storage?.removeItem?.(PENDING_CLEAR_KEY); } catch {}
+          return notifyClearBlocked('no-new-trigger', { mode, brief });
+        }
+      } catch {
+        if (brief && !hadExistingPending) try { storage?.removeItem?.(PENDING_CLEAR_KEY); } catch {}
+        return notifyClearBlocked('navigation-failed', { mode, brief });
       }
 
       if (brief) schedulePendingApply(scope);

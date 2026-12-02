@@ -23,8 +23,11 @@ import {
 } from './constants.mjs';
 import {
   isLoopbackHost,
+  isLoopbackOrPrivateHost,
+  requestDirectSafe,
   requestViaHttpProxy,
   resolveProxyForUrl,
+  resolveVerifiedDnsAddress,
   validateEndpointUrl,
   validateProxyUrl,
 } from './proxy-ssrf.mjs';
@@ -531,11 +534,34 @@ export async function fetchRawSafe(ctx, url, init, timeoutMs = DEFAULT_TIMEOUT_M
               timeoutMs: effectiveTimeout,
               maxBytes,
               allowPrivateHttp: true,
+              trustProxyDns: Boolean(ctx.trustProxyDns),
+              ...(typeof ctx.lookupFn === 'function' ? { lookupFn: ctx.lookupFn } : {}),
             }
           )
         );
         return { res, signal: controller.signal, cleanup: unregister };
       }
+      const res = await awaitWithAbort(() =>
+        requestDirectSafe(
+          url,
+          { ...init, signal: controller.signal },
+          {
+            timeoutMs: effectiveTimeout,
+            maxBytes,
+            allowPrivateHttp: true,
+            ...(typeof ctx.lookupFn === 'function' ? { lookupFn: ctx.lookupFn } : {}),
+          }
+        )
+      );
+      return { res, signal: controller.signal, cleanup: unregister };
+    }
+    if (typeof ctx.lookupFn === 'function') {
+      const parsedTarget = new URL(String(url || ''));
+      const hostBare = parsedTarget.hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+      await resolveVerifiedDnsAddress(hostBare, {
+        allowPrivateLocal: isLoopbackOrPrivateHost(hostBare),
+        lookupFn: ctx.lookupFn,
+      });
     }
     const res = await awaitWithAbort(() =>
       ctx.fetchFn(url, {

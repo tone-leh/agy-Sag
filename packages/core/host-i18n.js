@@ -1852,6 +1852,25 @@
       clearMissingPhrases,
       restoreAll,
       ensureExtendedPack: () => ensureExtendedPack(currentLocale),
+      getOriginalText(node) {
+        if (!node) return '';
+        if (node.nodeType === 3) return textRecords.get(node)?.orig || '';
+        const parts = [];
+        const walk = (cur) => {
+          if (!cur) return;
+          if (cur.nodeType === 3) {
+            const rec = textRecords.get(cur);
+            parts.push(rec ? rec.orig : String(cur.nodeValue || ''));
+            return;
+          }
+          if (cur.nodeType === 1) {
+            const ch = getChildList(cur);
+            for (let i = 0; i < ch.length; i += 1) walk(ch[i]);
+          }
+        };
+        walk(node);
+        return parts.join('').replace(/\s+/g, ' ').trim();
+      },
       getStats: getDebugState,
       getDebugState,
       destroy,

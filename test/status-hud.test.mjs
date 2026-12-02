@@ -146,7 +146,7 @@ test('computeHudSegments omits nov when connected & idle, and surfaces nov warn 
     strings: enStrings,
   });
   assert.deepEqual(segsAlert.map((s) => s.id), ['ctx', 'bookmarks', 'autoAccept', 'nov']);
-  assert.equal(segsAlert[3].text, 'NOV · ⏳2');
+  assert.equal(segsAlert[3].text, '2 pending');
   assert.equal(segsAlert[3].tone, 'warn');
   assert.ok(segsAlert[3].title.includes('agy-NOV'));
 });

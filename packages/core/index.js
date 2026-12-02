@@ -9,7 +9,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : typeof window !== 'undefined' ? window : this, function (globalRoot) {
   'use strict';
 
-  const VERSION = '1.9.0';
+  const VERSION = '1.10.0';
 
   function resolveDep(globalKey, relPath) {
     if (globalRoot && globalRoot[globalKey]) return globalRoot[globalKey];
@@ -28,6 +28,7 @@
     const doc = options.doc || win?.document || null;
     const source = options.source || 'standalone';
     const coexist = options.coexist || resolveDep('__agSgCoexist', './coexist.js');
+    const i18nMod = options.i18n || options.i18nMod || resolveDep('__agSgI18n', './i18n.js');
     const compactMod = options.compactGuardMod || resolveDep('__agSgCompactGuard', './compact-guard.js');
     const draftMod = options.draftGuardMod || resolveDep('__agSgDraftGuard', './draft-guard.js');
     const cleanSlateMod = options.cleanSlateMod || resolveDep('__agSgCleanSlate', './clean-slate.js');
@@ -153,7 +154,13 @@
         quota: qpState,
         quotaSummary,
         autoAccept: aaState
-          ? { enabled: Boolean(aaState.enabled), paused: Boolean(aaState.paused), dryRun: Boolean(aaState.dryRun) }
+          ? {
+              enabled: Boolean(aaState.enabled),
+              paused: Boolean(aaState.paused),
+              dryRun: Boolean(aaState.dryRun),
+              effectiveDryRun: Boolean(aaState.effectiveDryRun ?? (aaState.dryRun || aaState.hasHostVerifier === false)),
+              hasHostVerifier: aaState.hasHostVerifier !== false,
+            }
           : null,
         nov: {
           connected: novConnected,
@@ -388,6 +395,9 @@
         sessionRadar?.notifyStall?.(ev);
         syncStatusPill();
         if (typeof options.onStallDetected === 'function') options.onStallDetected(ev);
+      },
+      onThresholdAlert: (ev) => {
+        sessionRadar?.notifyCompactThreshold?.(ev);
       },
       onConfigChange: (nextCfg) => {
         syncSubModulesFromConfig(nextCfg);
@@ -625,6 +635,12 @@
           getLang: options.getLang,
           isStreaming: () => Boolean(compactGuard.getDebugState()?.lastSnapshot?.streaming),
           isComposerProtected: () => Boolean(compactGuard?.getDebugState?.()?.visible || draftGuard?.getDebugState?.()?.barVisible),
+          getComposerProtectionReason: () =>
+            compactGuard?.getDebugState?.()?.visible
+              ? 'compact-confirm'
+              : draftGuard?.getDebugState?.()?.barVisible
+                ? 'draft-recovery'
+                : '',
           isSpecWriteLocked: () => {
             const feed = novSynergy?.getFeed?.();
             return Boolean(feed?.spec?.writeLockActive);
@@ -642,6 +658,12 @@
           win,
           doc,
           coexist,
+          hostI18n,
+          verifyApprovalRequest: options.verifyApprovalRequest,
+          isRequestConfirmed: options.isRequestConfirmed,
+          requireVerifiedRequest: true,
+          requireWorkspaceMatch: options.requireWorkspaceMatch !== false,
+          forceDryRunWhenUnverified: true,
           enabled: Boolean(cfg.modules?.safeAutoAccept),
           policy: cfg.autoAcceptPolicy || 'readonly-safe',
           customAllowPatterns: cfg.autoAcceptCustomPatterns || [],
@@ -921,8 +943,12 @@
         return options.onTranslatorBridge(type, payload);
       }
       if (!novSynergy || typeof novSynergy.requestRaw !== 'function' || !novSynergy.isBridgeAvailable?.()) {
-        const curLang = compactGuard.getConfig()?.hostI18nLocale || 'zh-CN';
-        const errMsg = i18n?.getSagStrings?.(curLang)?.thoughtOfflineErr || 'Background service unavailable';
+        const confLoc = compactGuard.getConfig()?.hostI18nLocale;
+        const curLang =
+          hostI18n?.getDebugState?.()?.resolvedLocale ||
+          (confLoc && confLoc !== 'auto' ? confLoc : i18nMod?.detectLang?.(doc, win)) ||
+          'zh-CN';
+        const errMsg = i18nMod?.getSagStrings?.(curLang)?.thoughtOfflineErr || 'Background service unavailable';
         return { ok: false, reason: 'bridge-offline', error: errMsg };
       }
       try {
@@ -930,7 +956,7 @@
           type === 'sag:translate_text' ||
           type === 'sag:translate_batch_titles' ||
           type === 'sag:translate_diagnose';
-        const reqOpts = isLongReq ? { timeoutMs: Math.max(30000, Number(options.translatorTimeoutMs) || 35000) } : {};
+        const reqOpts = isLongReq ? { timeoutMs: Math.max(35000, Number(options.translatorTimeoutMs) || 35000) } : {};
         const res = await novSynergy.requestRaw(type, payload, reqOpts);
         const data = res?.raw?.data ?? res?.data ?? null;
         if (res?.ok) return { ok: true, data };
@@ -954,9 +980,17 @@
           translateTitles: Boolean(cfg.thoughtTranslateTitles),
           conflictPolicy: cfg.hostI18nConflictPolicy || 'yield',
           autoObserve: options.autoObserve,
-          getEffectiveLang: () => compactGuard.getConfig()?.hostI18nLocale || 'zh-CN',
+          getEffectiveLang: () =>
+            hostI18n?.getDebugState?.()?.resolvedLocale ||
+            (typeof options.getLang === 'function' ? options.getLang() : null) ||
+            i18nMod?.detectLang?.(doc, win) ||
+            'zh-CN',
           onRequestTranslate: (req) => callTranslatorBridge('sag:translate_text', req),
           onRequestBatchTitles: (req) => callTranslatorBridge('sag:translate_batch_titles', req),
+          onCancelTranslate: (req) => { void callTranslatorBridge('sag:translate_cancel', req).catch(() => {}); },
+          onOpenSettings: () => {
+            try { return prismBridge?.openDrawer?.('conversation', 'thoughtTranslate'); } catch {}
+          },
         })
       : null;
 
@@ -1114,8 +1148,8 @@
       clearAndRestart: (opts) => cleanSlate?.triggerCleanClear?.(opts),
       copyNewSessionHandoff: () => compactGuard.copyNewSessionHandoff(),
       openStatusCard: () => statusPill?.open?.(),
-      openSettingsPopover: (tabId) => prismBridge?.openDrawer?.(tabId),
-      openSettingsDrawer: (tabId) => prismBridge?.openDrawer?.(tabId),
+      openSettingsPopover: (tabId, settingKey) => prismBridge?.openDrawer?.(tabId, settingKey),
+      openSettingsDrawer: (tabId, settingKey) => prismBridge?.openDrawer?.(tabId, settingKey),
       closeSettingsDrawer: () => prismBridge?.closeDrawer?.(),
       openPromptLibrary: () => promptLibrary?.open?.(),
       openBookmarkVault: (q) => bookmarkVault?.open?.(q),

@@ -94,6 +94,7 @@ export class TranslatorService {
     this.inFlight = 0;
     this.waitQueue = [];
     this._activeControllers = new Set();
+    this._requestTracks = new Map();
     this._closed = false;
     this._loadDiskCache();
   }
@@ -194,8 +195,26 @@ export class TranslatorService {
     }
     this.cache.clear();
     this._cacheDirty = true;
-    if (this.cachePath && fs.existsSync(this.cachePath)) {
-      this.flushCacheSync({ force: true });
+    let cacheFileExistsOnDisk = false;
+    if (this.cachePath) {
+      try {
+        fs.lstatSync(this.cachePath);
+        cacheFileExistsOnDisk = true;
+      } catch (statErr) {
+        if (statErr?.code !== 'ENOENT') {
+          return {
+            ok: false,
+            error: `Failed to inspect translator disk cache: ${statErr?.code || statErr?.message || 'IO'}`,
+            data: this.getCacheStats(),
+          };
+        }
+      }
+    }
+    if (cacheFileExistsOnDisk) {
+      const flushRes = this.flushCacheSync({ force: true });
+      if (!flushRes?.ok) {
+        return { ok: false, error: 'Failed to clear translator disk cache', data: this.getCacheStats() };
+      }
     } else {
       this._cacheDirty = false;
     }
@@ -233,11 +252,29 @@ export class TranslatorService {
     };
   }
 
-  _cacheKey(engine, model, targetLang, kind, stylePreset, customPromptHash, text) {
+  _cacheKey(engine, model, targetLang, kind, stylePreset, customPromptHash, text, endpointTag = '', profileId = '') {
     return crypto
       .createHash('sha256')
-      .update(`${engine}|${model}|${targetLang}|${kind}|${stylePreset}|${customPromptHash}|${text}`)
+      .update(`${engine}|${profileId}|${endpointTag}|${model}|${targetLang}|${kind}|${stylePreset}|${customPromptHash}|${text}`)
       .digest('hex');
+  }
+
+  _buildEntryCacheKey(resolved, targetLang, kind, stylePreset, promptHash, text) {
+    const pCfg = resolved?.providerCfg || {};
+    const rawEp = String(pCfg.baseUrl || pCfg.endpoint || '').trim();
+    const endpointTag = rawEp ? crypto.createHash('sha256').update(rawEp).digest('hex').slice(0, 8) : '';
+    const modelTag = pCfg.model || rawEp || 'default';
+    return this._cacheKey(
+      resolved.engine,
+      modelTag,
+      targetLang,
+      kind,
+      stylePreset,
+      promptHash,
+      text,
+      endpointTag,
+      resolved.profileId || ''
+    );
   }
 
   _getCached(key) {
@@ -259,20 +296,65 @@ export class TranslatorService {
     }
   }
 
-  _buildRequestCtx(store) {
+  _buildRequestCtx(store, track = null) {
+    const activeControllers = track
+      ? {
+          add: (c) => {
+            if (!c) return;
+            this._activeControllers.add(c);
+            track.controllers.add(c);
+            if (track.aborted || this._closed) {
+              try { c.abort(makeServiceClosedError()); } catch {}
+            }
+          },
+          delete: (c) => {
+            this._activeControllers.delete(c);
+            track.controllers.delete(c);
+          },
+        }
+      : this._activeControllers;
     return {
       fetchFn: this.fetchFn,
       hasCustomFetch: this.hasCustomFetch,
       proxyMode: store.proxyMode,
       customProxyUrl: store.customProxyUrl,
+      trustProxyDns: Boolean(store.trustProxyDns),
       env: this.options.env || process.env,
       platform: this.options.platform || process.platform,
       execFileSyncFn: this.options.execFileSyncFn || execFileSync,
+      lookupFn: typeof this.options.lookupFn === 'function' ? this.options.lookupFn : undefined,
       nowFn: this.nowFn,
       mtState: this._mtState,
-      activeControllers: this._activeControllers,
-      isClosed: () => this._closed,
+      activeControllers,
+      isClosed: () => this._closed || Boolean(track?.aborted),
     };
+  }
+
+  _makeTrackKey(requestId, scopeKey = '') {
+    const id = typeof requestId === 'string' ? requestId.slice(0, 128) : '';
+    if (!id) return '';
+    const scope = typeof scopeKey === 'string' && scopeKey ? scopeKey.slice(0, 128) : '';
+    return `${scope}:${id}`;
+  }
+
+  cancelRequest(requestId, scopeKey = '') {
+    const id = typeof requestId === 'string' ? requestId.slice(0, 128) : '';
+    const trackKey = this._makeTrackKey(id, scopeKey);
+    if (!trackKey) return { ok: true, data: { cancelled: false } };
+    const track = this._requestTracks.get(trackKey);
+    if (!track) return { ok: true, data: { cancelled: false } };
+    track.aborted = true;
+    if (track.waitEntry) {
+      const idx = this.waitQueue.indexOf(track.waitEntry);
+      if (idx >= 0) this.waitQueue.splice(idx, 1);
+      try { track.waitEntry.abort(Object.assign(new Error('Translation cancelled'), { code: 'ERR_SAG_CANCELLED' })); } catch {}
+      track.waitEntry = null;
+    }
+    for (const c of Array.from(track.controllers)) {
+      try { c.abort(Object.assign(new Error('Translation cancelled'), { code: 'ERR_SAG_CANCELLED' })); } catch {}
+    }
+    this._requestTracks.delete(trackKey);
+    return { ok: true, data: { cancelled: true, requestId: id } };
   }
 
   _resolveEffectiveEngineAndConfig(store, requestedEngine, requestedProfileId) {
@@ -307,8 +389,8 @@ export class TranslatorService {
     };
   }
 
-  async _withSlot(fn) {
-    if (this._closed) throw makeServiceClosedError();
+  async _withSlot(fn, track = null) {
+    if (this._closed || track?.aborted) throw makeServiceClosedError();
     if (this.inFlight < MAX_CONCURRENT_REQUESTS) {
       this.inFlight += 1;
     } else {
@@ -323,6 +405,7 @@ export class TranslatorService {
           grant: () => {
             if (entry.settled) return false;
             entry.settled = true;
+            if (track && track.waitEntry === entry) track.waitEntry = null;
             if (entry.timer !== null) {
               clearTimeout(entry.timer);
               entry.timer = null;
@@ -333,6 +416,7 @@ export class TranslatorService {
           abort: (err) => {
             if (entry.settled) return false;
             entry.settled = true;
+            if (track && track.waitEntry === entry) track.waitEntry = null;
             if (entry.timer !== null) {
               clearTimeout(entry.timer);
               entry.timer = null;
@@ -341,10 +425,12 @@ export class TranslatorService {
             return true;
           },
         };
+        if (track) track.waitEntry = entry;
         entry.timer = setTimeout(() => {
           if (entry.settled) return;
           entry.settled = true;
           entry.timer = null;
+          if (track && track.waitEntry === entry) track.waitEntry = null;
           const idx = this.waitQueue.indexOf(entry);
           if (idx >= 0) this.waitQueue.splice(idx, 1);
           reject(new Error('Translator queue wait timed out'));
@@ -353,7 +439,7 @@ export class TranslatorService {
       });
     }
     try {
-      if (this._closed) throw makeServiceClosedError();
+      if (this._closed || track?.aborted) throw makeServiceClosedError();
       return await fn();
     } finally {
       let handedOff = false;
@@ -500,6 +586,8 @@ export class TranslatorService {
 
   async translate(
     {
+      requestId = '',
+      scopeKey: reqScopeKey = '',
       engine,
       profileId = '',
       targetLang = 'zh-CN',
@@ -510,7 +598,7 @@ export class TranslatorService {
       customPrompt,
       onChunk: reqOnChunk,
     } = {},
-    { onChunk: optOnChunk } = {}
+    { onChunk: optOnChunk, scopeKey: optScopeKey = '' } = {}
   ) {
     if (this._closed) return { ok: false, error: 'Translator service closed' };
     const onChunk = typeof optOnChunk === 'function' ? optOnChunk : typeof reqOnChunk === 'function' ? reqOnChunk : null;
@@ -535,8 +623,7 @@ export class TranslatorService {
     const promptHash = effectiveCustomPrompt
       ? crypto.createHash('sha256').update(effectiveCustomPrompt).digest('hex').slice(0, 12)
       : '';
-    const modelTag = pCfg.model || pCfg.endpoint || 'default';
-    const key = this._cacheKey(eng, modelTag, lang, normKind, effectiveStyle, promptHash, cleanText);
+    const key = this._buildEntryCacheKey(resolved, lang, normKind, effectiveStyle, promptHash, cleanText);
 
     if (!force) {
       const hit = this._getCached(key);
@@ -548,9 +635,15 @@ export class TranslatorService {
       }
     }
 
+    const reqId = typeof requestId === 'string' && requestId ? requestId.slice(0, 128) : '';
+    const scope = optScopeKey || reqScopeKey || '';
+    const trackKey = this._makeTrackKey(reqId, scope);
+    const track = trackKey ? { aborted: false, controllers: new Set(), waitEntry: null } : null;
+    if (trackKey) this._requestTracks.set(trackKey, track);
+
     const startedAt = Date.now();
     const deadline = startedAt + this.timeoutMs;
-    const ctx = this._buildRequestCtx(store);
+    const ctx = this._buildRequestCtx(store, track);
     const promptOpts = {
       targetLang: lang,
       kind: normKind,
@@ -562,7 +655,7 @@ export class TranslatorService {
       const translated = await this._withSlot(async () => {
         if (eng === 'mt') return translateViaMt(cleanText, lang, pCfg, ctx, deadline);
         return translateViaLlm(eng, cleanText, promptOpts, pCfg, ctx, deadline, onChunk);
-      });
+      }, track);
       this._setCached(key, translated);
       return {
         ok: true,
@@ -576,6 +669,10 @@ export class TranslatorService {
       };
     } catch (err) {
       return { ok: false, error: redactErrorMessage(err) };
+    } finally {
+      if (trackKey && this._requestTracks.get(trackKey) === track) {
+        this._requestTracks.delete(trackKey);
+      }
     }
   }
 
@@ -632,7 +729,7 @@ export class TranslatorService {
     const uncached = [];
     for (const item of normalized) {
       if (!item.original) continue;
-      const key = this._cacheKey(eng, modelTag, lang, 'title', effectiveStyle, promptHash, item.original);
+      const key = this._buildEntryCacheKey(resolved, lang, 'title', effectiveStyle, promptHash, item.original);
       if (!force) {
         const hit = this._getCached(key);
         if (hit) {
@@ -788,6 +885,8 @@ export class TranslatorService {
       out = this.saveConfig(payload);
     } else if (type === 'sag:translate_text') {
       out = await this.translate(payload, opts);
+    } else if (type === 'sag:translate_cancel') {
+      out = this.cancelRequest(payload?.requestId, opts?.scopeKey || payload?.scopeKey || '');
     } else if (type === 'sag:translate_batch_titles') {
       out = await this.translateBatchTitles(payload);
     } else if (type === 'sag:translate_diagnose') {

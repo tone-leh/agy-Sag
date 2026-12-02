@@ -3,6 +3,7 @@
  * and HTTP/CONNECT tunnel transport with timeout & abort cleanup.
  */
 import { execFileSync } from 'node:child_process';
+import dns from 'node:dns';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
@@ -25,7 +26,138 @@ export function isLoopbackHost(hostname) {
   return h === 'localhost' || h === '::1' || h === '127.0.0.1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
 }
 
-function isLoopbackOrPrivateHost(hostname) {
+function isBlockedIpv4Octets(a, b, c, d, { allowPrivateLocal = false, allowBenchmarkRange = false } = {}) {
+  if (a === 0) return true; // 0.0.0.0/8
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local / cloud metadata
+  if (a === 100 && b === 100 && c === 100 && d === 200) return true; // Alibaba Cloud metadata
+  if (a >= 224) return true; // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved/broadcast
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true; // 192.0.0.0/24, TEST-NET-1
+  if (!allowBenchmarkRange && a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 benchmarking (also used as TUN Fake-IP for proxies)
+  if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2
+  if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3
+  if (allowPrivateLocal) return false;
+
+  if (a === 127) return true; // 127.0.0.0/8 loopback
+  if (a === 10) return true; // 10.0.0.0/8 RFC1918
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 RFC1918
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16 RFC1918
+  return false;
+}
+
+function parseIpv6ToWords(bare) {
+  const halves = bare.split('::');
+  if (halves.length > 2) return null;
+  const parseSide = (str) => {
+    if (!str) return [];
+    const parts = str.split(':');
+    const out = [];
+    for (let i = 0; i < parts.length; i += 1) {
+      const part = parts[i];
+      if (!part) return null;
+      if (part.includes('.')) {
+        if (i !== parts.length - 1 || !net.isIPv4(part)) return null;
+        const oct = part.split('.').map(Number);
+        out.push(((oct[0] << 8) | oct[1]) >>> 0, ((oct[2] << 8) | oct[3]) >>> 0);
+      } else if (/^[0-9a-f]{1,4}$/i.test(part)) {
+        out.push(Number.parseInt(part, 16));
+      } else {
+        return null;
+      }
+    }
+    return out;
+  };
+  const left = parseSide(halves[0]);
+  if (!left) return null;
+  if (halves.length === 1) return left.length === 8 ? left : null;
+  const right = parseSide(halves[1]);
+  if (!right) return null;
+  const fill = 8 - (left.length + right.length);
+  if (fill < 1) return null;
+  return [...left, ...new Array(fill).fill(0), ...right];
+}
+
+function isNat64Words(words) {
+  return Boolean(
+    Array.isArray(words) &&
+      words.length === 8 &&
+      words[0] === 0x0064 &&
+      words[1] === 0xff9b &&
+      words[2] === 0 &&
+      words[3] === 0 &&
+      words[4] === 0 &&
+      words[5] === 0
+  );
+}
+
+function extractEmbeddedIpv4Octets(words) {
+  if (!Array.isArray(words) || words.length !== 8) return null;
+  const isAllZeroPrefix5 =
+    words[0] === 0 && words[1] === 0 && words[2] === 0 && words[3] === 0 && words[4] === 0;
+  if ((isAllZeroPrefix5 && (words[5] === 0xffff || words[5] === 0)) || isNat64Words(words)) {
+    return [
+      (words[6] >>> 8) & 0xff,
+      words[6] & 0xff,
+      (words[7] >>> 8) & 0xff,
+      words[7] & 0xff,
+    ];
+  }
+  return null;
+}
+
+function isBenchmarkFakeIp(rawIp) {
+  const bare = String(rawIp || '').trim().replace(/^\[|\]$/g, '').split('%')[0].toLowerCase();
+  if (!bare) return false;
+  if (net.isIPv4(bare)) {
+    const [a, b] = bare.split('.').map(Number);
+    return a === 198 && (b === 18 || b === 19);
+  }
+  if (!net.isIPv6(bare)) return false;
+  const words = parseIpv6ToWords(bare);
+  const embedded = extractEmbeddedIpv4Octets(words);
+  return Boolean(embedded && embedded[0] === 198 && (embedded[1] === 18 || embedded[1] === 19));
+}
+
+export function isBlockedResolvedIp(rawIp, { allowPrivateLocal = false, allowBenchmarkRange = false } = {}) {
+  const str = String(rawIp || '').trim().replace(/^\[|\]$/g, '');
+  if (!str) return true;
+  const zoneIdx = str.indexOf('%');
+  const hasZone = zoneIdx >= 0;
+  const bare = (hasZone ? str.slice(0, zoneIdx) : str).toLowerCase();
+  if (!bare) return true;
+
+  if (net.isIPv4(bare)) {
+    const [a, b, c, d] = bare.split('.').map(Number);
+    return isBlockedIpv4Octets(a, b, c, d, { allowPrivateLocal, allowBenchmarkRange });
+  }
+  if (!net.isIPv6(bare)) return true;
+
+  const words = parseIpv6ToWords(bare);
+  if (!words) return true;
+
+  const isAllZeroPrefix5 = words[0] === 0 && words[1] === 0 && words[2] === 0 && words[3] === 0 && words[4] === 0;
+  if (isAllZeroPrefix5 && words[5] === 0 && words[6] === 0 && words[7] === 0) return true; // ::
+  if (isAllZeroPrefix5 && words[5] === 0 && words[6] === 0 && words[7] === 1) {
+    return !allowPrivateLocal; // ::1 loopback
+  }
+  const embedded = extractEmbeddedIpv4Octets(words);
+  if (embedded) {
+    // NAT64 (64:ff9b::/96) translates remote addresses and must never inherit allowPrivateLocal.
+    const allowEmbeddedPrivate = isNat64Words(words) ? false : allowPrivateLocal;
+    return isBlockedIpv4Octets(embedded[0], embedded[1], embedded[2], embedded[3], {
+      allowPrivateLocal: allowEmbeddedPrivate,
+      allowBenchmarkRange,
+    });
+  }
+  if ((words[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((words[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+  if (hasZone) return !allowPrivateLocal;
+  if (words[0] === 0x2001 && words[1] === 0x0db8) return true; // 2001:db8::/32 documentation
+  if ((words[0] & 0xfe00) === 0xfc00) return !allowPrivateLocal; // fc00::/7 ULA
+  return false;
+}
+
+export function isLoopbackOrPrivateHost(hostname) {
   const h = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
   if (!h) return false;
   if (isLoopbackHost(h)) return true;
@@ -35,6 +167,9 @@ function isLoopbackOrPrivateHost(hostname) {
   if (m172) {
     const oct = Number(m172[1]);
     if (oct >= 16 && oct <= 31) return true;
+  }
+  if (net.isIPv6(h) && isBlockedResolvedIp(h, { allowPrivateLocal: true }) === false && isBlockedResolvedIp(h, { allowPrivateLocal: false }) === true) {
+    return true;
   }
   return false;
 }
@@ -77,6 +212,12 @@ export function validateEndpointUrl(rawUrl, { allowPrivateHttp = false } = {}) {
     return { ok: false, error: `Blocked unsafe host: ${host}` };
   }
   const isLocal = isLoopbackOrPrivateHost(host);
+  if (net.isIP(host) > 0) {
+    const allowLocalIp = Boolean(allowPrivateHttp && isLocal);
+    if (isBlockedResolvedIp(host, { allowPrivateLocal: allowLocalIp })) {
+      return { ok: false, error: `Blocked unsafe host: ${host}` };
+    }
+  }
   if (parsed.protocol === 'http:' && !(allowPrivateHttp && isLocal)) {
     return { ok: false, error: 'HTTPS is required for non-local endpoints' };
   }
@@ -248,7 +389,130 @@ export function resolveProxyForUrl(targetUrl, opts = {}) {
   return null;
 }
 
-export function requestViaHttpProxy(
+function defaultDnsLookupAll(hostname, opts) {
+  return dns.promises.lookup(hostname, { all: true, verbatim: true, ...(opts || {}) });
+}
+
+export async function resolveVerifiedDnsAddress(
+  hostname,
+  { allowPrivateLocal = false, lookupFn = defaultDnsLookupAll } = {}
+) {
+  const hostBare = String(hostname || '').trim().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (!hostBare) {
+    throw new Error('SSRF blocked: empty target host');
+  }
+  const ipKind = net.isIP(hostBare);
+  if (ipKind > 0) {
+    if (isBlockedResolvedIp(hostBare, { allowPrivateLocal })) {
+      throw new Error(`SSRF blocked: target IP ${hostBare} is not allowed`);
+    }
+    return { address: hostBare, family: ipKind };
+  }
+
+  let records;
+  try {
+    const raw = await lookupFn(hostBare, { all: true, verbatim: true });
+    records = Array.isArray(raw) ? raw : raw && raw.address ? [raw] : [];
+  } catch (err) {
+    throw new Error(`DNS resolution failed for ${hostBare}: ${err?.message || String(err)}`);
+  }
+  if (records.length === 0) {
+    throw new Error(`DNS resolution returned no addresses for ${hostBare}`);
+  }
+  for (const rec of records) {
+    const addr = String(rec?.address || '').trim();
+    if (!addr || isBlockedResolvedIp(addr, { allowPrivateLocal })) {
+      throw new Error(`SSRF blocked: resolved IP ${addr || 'unknown'} is not permitted for ${hostBare}`);
+    }
+  }
+  const first = records[0];
+  const addr = String(first.address).trim();
+  const fam = Number(first.family) || net.isIP(addr) || 4;
+  return { address: addr, family: fam };
+}
+
+function buildStreamResponseWrapper(
+  res,
+  {
+    status,
+    maxBytes,
+    finishBodyLifecycle,
+    setAbortBodyHandler,
+    onAbortStream,
+    unexpectedCloseMessage = 'Upstream stream closed unexpectedly',
+  }
+) {
+  const headersApi = {
+    get(name) {
+      const key = String(name || '').toLowerCase();
+      const val = res.headers?.[key];
+      if (Array.isArray(val)) return val.join(', ');
+      return val === undefined ? null : String(val);
+    },
+  };
+
+  let totalBytes = 0;
+  let streamClosed = false;
+  const webStream = new ReadableStream({
+    start(controller) {
+      setAbortBodyHandler((err) => {
+        if (streamClosed) return;
+        streamClosed = true;
+        finishBodyLifecycle(true);
+        onAbortStream();
+        try { controller.error(err); } catch {}
+      });
+      res.on('data', (chunk) => {
+        if (streamClosed) return;
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        totalBytes += buf.length;
+        if (totalBytes > maxBytes) {
+          streamClosed = true;
+          finishBodyLifecycle(true);
+          try { res.destroy(); } catch {}
+          controller.error(new Error(`Upstream response exceeds ${maxBytes} byte limit`));
+          return;
+        }
+        controller.enqueue(buf);
+      });
+      res.on('end', () => {
+        if (streamClosed) return;
+        streamClosed = true;
+        finishBodyLifecycle(true);
+        try { controller.close(); } catch {}
+      });
+      res.on('close', () => {
+        if (streamClosed) return;
+        streamClosed = true;
+        finishBodyLifecycle(true);
+        try { controller.error(new Error(unexpectedCloseMessage)); } catch {}
+      });
+      res.on('error', (err) => {
+        if (streamClosed) return;
+        streamClosed = true;
+        finishBodyLifecycle(true);
+        try { controller.error(err); } catch {}
+      });
+    },
+    cancel() {
+      streamClosed = true;
+      finishBodyLifecycle(true);
+      onAbortStream();
+    },
+  });
+
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: headersApi,
+    body: webStream,
+    async text() {
+      return readResponseTextBounded({ headers: headersApi, body: webStream }, maxBytes);
+    },
+  };
+}
+
+export async function requestViaHttpProxy(
   targetUrl,
   init = {},
   {
@@ -257,6 +521,9 @@ export function requestViaHttpProxy(
     maxBytes = MAX_RESPONSE_BYTES,
     allowPrivateHttp = true,
     tlsOptions = null,
+    lookupFn = defaultDnsLookupAll,
+    requireLocalDnsForProxy = false,
+    trustProxyDns = false,
   } = {}
 ) {
   const targetVal = validateEndpointUrl(targetUrl, { allowPrivateHttp });
@@ -270,6 +537,69 @@ export function requestViaHttpProxy(
 
   const target = targetVal.parsed;
   const proxy = proxyVal.parsed;
+  const proxyHostBare = proxy.hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (net.isIP(proxyHostBare) > 0 && isBlockedResolvedIp(proxyHostBare, { allowPrivateLocal: true })) {
+    return Promise.reject(new Error(`SSRF blocked: unsafe proxy IP ${proxyHostBare}`));
+  }
+
+  const isTrustedPolicyProxy = trustProxyDns === true;
+
+  const targetHostBarePre = target.hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  let pinnedConnectIp = null;
+  if (!isLoopbackOrPrivateHost(targetHostBarePre)) {
+    if (net.isIP(targetHostBarePre) > 0) {
+      if (isBlockedResolvedIp(targetHostBarePre, { allowPrivateLocal: false })) {
+        return Promise.reject(new Error(`SSRF blocked: resolved IP ${targetHostBarePre} is not permitted via proxy`));
+      }
+      pinnedConnectIp = targetHostBarePre;
+    } else {
+      let records = null;
+      let dnsErr = null;
+      try {
+        const raw = await lookupFn(targetHostBarePre, { all: true, verbatim: true });
+        records = Array.isArray(raw) ? raw : raw && raw.address ? [raw] : [];
+      } catch (err) {
+        dnsErr = err;
+      }
+
+      if (dnsErr) {
+        const errCode = String(dnsErr?.code || '');
+        const canDelegateDns =
+          !requireLocalDnsForProxy && isTrustedPolicyProxy && (errCode === 'ENOTFOUND' || errCode === 'EAI_AGAIN');
+        if (!canDelegateDns) {
+          return Promise.reject(
+            new Error(`DNS resolution failed for proxy target ${targetHostBarePre}: ${dnsErr?.message || String(dnsErr)}`)
+          );
+        }
+      } else if (!records || records.length === 0) {
+        return Promise.reject(new Error(`SSRF blocked: empty DNS resolution for proxy target ${targetHostBarePre}`));
+      } else {
+        let firstVerifiedPublicIp = null;
+        for (const rec of records) {
+          const addr = String(rec?.address || '').trim();
+          if (!addr || isBlockedResolvedIp(addr, { allowPrivateLocal: false, allowBenchmarkRange: true })) {
+            return Promise.reject(
+              new Error(`SSRF blocked: resolved IP ${addr || 'unknown'} is not permitted via proxy for ${targetHostBarePre}`)
+            );
+          }
+          if (isBenchmarkFakeIp(addr)) {
+            if (!isTrustedPolicyProxy) {
+              return Promise.reject(
+                new Error(`SSRF blocked: resolved Fake-IP ${addr} requires an explicitly trusted proxy (trustProxyDns)`)
+              );
+            }
+          } else if (!firstVerifiedPublicIp) {
+            firstVerifiedPublicIp = addr;
+          }
+        }
+        // Prefer pinning a verified public IP whenever any non-Fake-IP record exists;
+        // only fall back to delegating the hostname when every record is a Fake-IP under trustProxyDns.
+        if (firstVerifiedPublicIp) {
+          pinnedConnectIp = firstVerifiedPublicIp;
+        }
+      }
+    }
+  }
   const method = String(init.method || 'GET').toUpperCase();
   const headers = { ...(init.headers || {}) };
   const bodyBuf =
@@ -368,15 +698,6 @@ export function requestViaHttpProxy(
       if (settled) return;
       settled = true;
       // Keep timer and signal active until body completes so hanging streams abort and release sockets
-      const headersApi = {
-        get(name) {
-          const key = String(name || '').toLowerCase();
-          const val = res.headers?.[key];
-          if (Array.isArray(val)) return val.join(', ');
-          return val === undefined ? null : String(val);
-        },
-      };
-
       const finishBodyLifecycle = (destroyTunnel = false) => {
         abortBodyHandler = null;
         if (timer) {
@@ -392,67 +713,21 @@ export function requestViaHttpProxy(
         }
       };
 
-      let totalBytes = 0;
-      let streamClosed = false;
-      const webStream = new ReadableStream({
-        start(controller) {
-          abortBodyHandler = (err) => {
-            if (streamClosed) return;
-            streamClosed = true;
-            finishBodyLifecycle(true);
+      resolve(
+        buildStreamResponseWrapper(res, {
+          status,
+          maxBytes,
+          finishBodyLifecycle,
+          setAbortBodyHandler: (fn) => {
+            abortBodyHandler = fn;
+          },
+          onAbortStream: () => {
             try { res.destroy(); } catch {}
             try { upstreamReq?.destroy(); } catch {}
-            try { controller.error(err); } catch {}
-          };
-          res.on('data', (chunk) => {
-            if (streamClosed) return;
-            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-            totalBytes += buf.length;
-            if (totalBytes > maxBytes) {
-              streamClosed = true;
-              finishBodyLifecycle(true);
-              try { res.destroy(); } catch {}
-              controller.error(new Error(`Upstream response exceeds ${maxBytes} byte limit`));
-              return;
-            }
-            controller.enqueue(buf);
-          });
-          res.on('end', () => {
-            if (streamClosed) return;
-            streamClosed = true;
-            finishBodyLifecycle(true);
-            try { controller.close(); } catch {}
-          });
-          res.on('close', () => {
-            if (streamClosed) return;
-            streamClosed = true;
-            finishBodyLifecycle(true);
-            try { controller.error(new Error('Upstream proxy stream closed unexpectedly')); } catch {}
-          });
-          res.on('error', (err) => {
-            if (streamClosed) return;
-            streamClosed = true;
-            finishBodyLifecycle(true);
-            try { controller.error(err); } catch {}
-          });
-        },
-        cancel() {
-          streamClosed = true;
-          finishBodyLifecycle(true);
-          try { res.destroy(); } catch {}
-          try { upstreamReq?.destroy(); } catch {}
-        },
-      });
-
-      resolve({
-        ok: status >= 200 && status < 300,
-        status,
-        headers: headersApi,
-        body: webStream,
-        async text() {
-          return readResponseTextBounded({ headers: headersApi, body: webStream }, maxBytes);
-        },
-      });
+          },
+          unexpectedCloseMessage: 'Upstream proxy stream closed unexpectedly',
+        })
+      );
     };
 
     try {
@@ -462,12 +737,18 @@ export function requestViaHttpProxy(
       if (target.protocol === 'http:') {
         const reqHeaders = { ...headers, Host: target.host };
         if (proxyAuth) reqHeaders['Proxy-Authorization'] = proxyAuth;
+        let forwardUrl = target.toString();
+        if (pinnedConnectIp) {
+          const pinnedParsed = new URL(forwardUrl);
+          pinnedParsed.hostname = pinnedConnectIp.includes(':') ? `[${pinnedConnectIp}]` : pinnedConnectIp;
+          forwardUrl = pinnedParsed.toString();
+        }
         upstreamReq = proxyTransport.request(
           {
             host: proxy.hostname.replace(/^\[|\]$/g, ''),
             port: proxyPort,
             method,
-            path: target.toString(),
+            path: forwardUrl,
             headers: reqHeaders,
             ...(tlsOptions && proxy.protocol === 'https:' ? tlsOptions : {}),
           },
@@ -482,7 +763,8 @@ export function requestViaHttpProxy(
       // HTTPS target via HTTP CONNECT tunnel
       const targetPort = Number(target.port || 443);
       const targetHostBare = target.hostname.replace(/^\[|\]$/g, '');
-      const authority = `${targetHostBare.includes(':') ? `[${targetHostBare}]` : targetHostBare}:${targetPort}`;
+      const connectHost = pinnedConnectIp || targetHostBare;
+      const authority = `${connectHost.includes(':') ? `[${connectHost}]` : connectHost}:${targetPort}`;
       const connectHeaders = { Host: authority };
       if (proxyAuth) connectHeaders['Proxy-Authorization'] = proxyAuth;
 
@@ -541,6 +823,181 @@ export function requestViaHttpProxy(
 
       proxyReq.on('error', fail);
       proxyReq.end();
+    } catch (syncErr) {
+      fail(syncErr);
+    }
+  });
+}
+
+export async function requestDirectSafe(
+  targetUrl,
+  init = {},
+  {
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    maxBytes = MAX_RESPONSE_BYTES,
+    tlsOptions = null,
+    allowPrivateHttp = true,
+    allowPrivateLocal = null,
+    lookupFn = defaultDnsLookupAll,
+  } = {}
+) {
+  const urlCheck = validateEndpointUrl(targetUrl, { allowPrivateHttp });
+  if (!urlCheck.ok) {
+    throw new Error(urlCheck.error || 'Invalid target URL');
+  }
+  const target = urlCheck.parsed;
+  const hostBare = target.hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  const permitPrivate =
+    typeof allowPrivateLocal === 'boolean' ? allowPrivateLocal : Boolean(urlCheck.isLocal);
+  const pinned = await resolveVerifiedDnsAddress(hostBare, {
+    allowPrivateLocal: permitPrivate,
+    lookupFn,
+  });
+
+  const method = String(init.method || 'GET').toUpperCase();
+  const headers = { ...(init.headers || {}) };
+  let bodyBuf = null;
+  if (init.body !== undefined && init.body !== null) {
+    bodyBuf = Buffer.isBuffer(init.body) ? init.body : Buffer.from(String(init.body), 'utf8');
+    if (headers['Content-Length'] === undefined && headers['content-length'] === undefined) {
+      headers['Content-Length'] = String(bodyBuf.length);
+    }
+  }
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timedOut = false;
+    let upstreamReq = null;
+    let agent = null;
+    let timer = null;
+    let abortBodyHandler = null;
+    const signal = init.signal || null;
+
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (signal && onAbort) {
+        try { signal.removeEventListener('abort', onAbort); } catch {}
+      }
+      try { upstreamReq?.destroy(); } catch {}
+      try { agent?.destroy(); } catch {}
+    };
+
+    const fail = (err) => {
+      const errorObj = err instanceof Error ? err : new Error(String(err || 'Upstream request failed'));
+      if (settled) {
+        if (abortBodyHandler) {
+          const fn = abortBodyHandler;
+          abortBodyHandler = null;
+          fn(errorObj);
+        } else {
+          cleanup();
+        }
+        return;
+      }
+      settled = true;
+      cleanup();
+      reject(errorObj);
+    };
+
+    const onAbort = () => {
+      fail(new Error(timedOut ? 'Request timed out' : 'Request aborted'));
+    };
+
+    if (signal?.aborted) {
+      fail(new Error('Request aborted'));
+      return;
+    }
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    timer = setTimeout(() => {
+      timedOut = true;
+      fail(new Error('Request timed out'));
+    }, Math.max(1, Number(timeoutMs) || DEFAULT_TIMEOUT_MS));
+
+    const pinnedLookup = (_hostname, lookupOpts, cb) => {
+      const callback = typeof lookupOpts === 'function' ? lookupOpts : cb;
+      const optsObj = typeof lookupOpts === 'object' && lookupOpts ? lookupOpts : {};
+      if (optsObj.all) {
+        process.nextTick(() => callback(null, [{ address: pinned.address, family: pinned.family }]));
+      } else {
+        process.nextTick(() => callback(null, pinned.address, pinned.family));
+      }
+    };
+
+    try {
+      const isHttps = target.protocol === 'https:';
+      const transport = isHttps ? https : http;
+      const targetPort = Number(target.port || (isHttps ? 443 : 80));
+      agent = new transport.Agent({ keepAlive: false });
+      upstreamReq = transport.request(
+        {
+          agent,
+          hostname: hostBare,
+          port: targetPort,
+          path: `${target.pathname}${target.search}`,
+          method,
+          headers: { ...headers, Host: target.host },
+          lookup: pinnedLookup,
+          ...(isHttps && !net.isIP(hostBare) ? { servername: hostBare } : {}),
+          ...(isHttps && tlsOptions ? tlsOptions : {}),
+        },
+        (res) => {
+          const status = Number(res.statusCode || 0);
+          if (status >= 300 && status < 400) {
+            try { res.destroy(); } catch {}
+            fail(new Error(`Upstream redirect blocked (HTTP ${status})`));
+            return;
+          }
+          const clHeader = res.headers?.['content-length'];
+          if (clHeader !== undefined && clHeader !== null && String(clHeader).trim() !== '') {
+            const cl = Number(clHeader);
+            if (Number.isFinite(cl) && cl > maxBytes) {
+              try { res.destroy(); } catch {}
+              fail(new Error(`Upstream response exceeds ${maxBytes} byte limit`));
+              return;
+            }
+          }
+          if (settled) return;
+          settled = true;
+
+          const finishBodyLifecycle = (destroyAgent = false) => {
+            abortBodyHandler = null;
+            if (timer) {
+              clearTimeout(timer);
+              timer = null;
+            }
+            if (signal && onAbort) {
+              try { signal.removeEventListener('abort', onAbort); } catch {}
+            }
+            if (destroyAgent) {
+              try { agent?.destroy(); } catch {}
+            }
+          };
+
+          resolve(
+            buildStreamResponseWrapper(res, {
+              status,
+              maxBytes,
+              finishBodyLifecycle,
+              setAbortBodyHandler: (fn) => {
+                abortBodyHandler = fn;
+              },
+              onAbortStream: () => {
+                try { res.destroy(); } catch {}
+                try { upstreamReq?.destroy(); } catch {}
+              },
+              unexpectedCloseMessage: 'Upstream response stream closed unexpectedly',
+            })
+          );
+        }
+      );
+      upstreamReq.on('error', fail);
+      if (bodyBuf) upstreamReq.write(bodyBuf);
+      upstreamReq.end();
     } catch (syncErr) {
       fail(syncErr);
     }

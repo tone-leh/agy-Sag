@@ -22,16 +22,20 @@
       guard: t('groupGuard', 'Protection'),
     };
     const destinations = {
-      themeStudio: ['ui', 'theme', 'themeLabel'],
-      compactGuard: ['conversation', 'compactThreshold', 'cfgThreshold'],
-      thoughtTranslate: ['conversation', 'thought', 'thoughtAdvSummary'],
-      hostI18n: ['ui', 'hostI18n', 'hostI18nLabel'],
-      readingNav: ['conversation', 'readingNav', 'uiReadingCollapseLabel'],
-      sessionWatchdog: ['guard', 'sessionWatchdog', 'cfgStall'],
-      sessionRadar: ['guard', 'sessionRadar', 'cfgRadarNotify'],
-      quotaPulse: ['guard', 'quotaPulse', 'quotaLabel'],
-      safeAutoAccept: ['guard', 'safeAutoAccept', 'autoAcceptLabel'],
-      promptLibrary: ['conversation', 'promptLibrary', 'modPromptLibrary'],
+      themeStudio: ['ui', 'theme', 'goToTheme', 'Adjust theme'],
+      hostI18n: ['ui', 'hostI18n', 'goToLanguage', 'Adjust language'],
+      compactGuard: ['conversation', 'compactThreshold', 'goToCompact', 'Set compact rule'],
+      draftGuard: ['conversation', 'draftGuard', 'goToDrafts', 'Check drafts'],
+      promptQueue: ['conversation', 'promptQueue', 'goToQueue', 'Queue rules'],
+      promptLibrary: ['conversation', 'promptLibrary', 'goToPrompts', 'Manage templates'],
+      outlineBookmarks: ['conversation', 'outlineBookmarks', 'goToBookmarks', 'Bookmark actions'],
+      readingNav: ['conversation', 'readingNav', 'goToReading', 'Code folding'],
+      thoughtTranslate: ['conversation', 'thought', 'goToThought', 'Set translation'],
+      precompactExport: ['conversation', 'precompactExport', 'goToExport', 'Export chat'],
+      sessionWatchdog: ['guard', 'sessionWatchdog', 'goToWatchdog', 'Stall alerts'],
+      sessionRadar: ['guard', 'sessionRadar', 'goToRadar', 'Completion alerts'],
+      quotaPulse: ['guard', 'quotaPulse', 'goToQuota', 'Quota limits'],
+      safeAutoAccept: ['guard', 'safeAutoAccept', 'goToAutoAccept', 'Approval scope'],
     };
     for (const grp of groups) {
       const grid = el('div', 'ag-sag-mod-grid');
@@ -39,6 +43,13 @@
         const isOn = Boolean(cfg.modules?.[m.id]);
         const mTitle = t(m.labelKey, m.id);
         const subMods = allMeta.filter((sub) => sub.parentId === m.id);
+        const aaState = m.id === 'safeAutoAccept' && typeof ctx.options?.getAutoAcceptState === 'function' ? ctx.options.getAutoAcceptState() : null;
+        const hasHostVerifier = aaState ? aaState.hasHostVerifier !== false : true;
+        const effectiveDryRun = Boolean(aaState?.effectiveDryRun ?? (cfg.autoAcceptDryRun || !hasHostVerifier));
+        const aaNote =
+          m.id === 'safeAutoAccept' && isOn
+            ? el('span', 'ag-sag-badge-note', cfg.autoAcceptPaused ? t('approvalPausedShort', 'Paused') : effectiveDryRun ? t('autoAcceptDryRun', 'Test mode') : t('aaStatusLiveShort', 'Auto active'))
+            : null;
         const card = el('div', 'ag-sag-mod-card', '', { 'data-ag-sag-mod-card': m.id, 'data-active': isOn ? '1' : '0' }, [
           el('div', 'ag-sag-mod-card-head', '', { 'data-ag-sag-setting': m.id }, [
             el('span', 'ag-sag-mod-card-title', mTitle),
@@ -48,10 +59,18 @@
               val: m.id,
               risk: m.aggressive ? 'high' : '',
               title: mTitle,
-              onClick: () => updateConfig({ modules: { ...cfg.modules, [m.id]: !isOn } }),
+              onClick: () =>
+                updateConfig(
+                  m.id === 'safeAutoAccept' && !isOn
+                    ? { modules: { ...cfg.modules, safeAutoAccept: true }, autoAcceptDryRun: true }
+                    : m.id === 'themeStudio'
+                      ? { modules: { ...cfg.modules, themeStudio: !isOn }, themeUserDisabled: isOn }
+                      : { modules: { ...cfg.modules, [m.id]: !isOn } }
+                ),
             }),
           ]),
           el('div', 'ag-sag-mod-card-desc', t(m.descKey, '')),
+          aaNote,
           ...subMods.map((sub) => {
             const subOn = Boolean(cfg.modules?.[sub.id]);
             const subLbl = t(sub.labelKey, sub.id);
@@ -67,7 +86,12 @@
             ]);
           }),
           destinations[m.id]
-            ? btn('ag-sag-link-btn', t(destinations[m.id][2]), { 'data-ag-sag-goto': destinations[m.id][0] }, () => gotoTab(destinations[m.id][0], destinations[m.id][1]))
+            ? btn(
+                'ag-sag-link-btn',
+                t(destinations[m.id][2], destinations[m.id][3]),
+                { 'data-ag-sag-goto': destinations[m.id][0] },
+                () => gotoTab(destinations[m.id][0], destinations[m.id][1])
+              )
             : null,
         ]);
         grid.appendChild(card);

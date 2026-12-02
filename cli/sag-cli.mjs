@@ -20,10 +20,11 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { readSafeJsonFile } from './shared/bounded-io.mjs';
 import { resolveRepoRoot } from './shared/paths.mjs';
 import { EXT_PACK_LOCALES } from './bundle.mjs';
 import { runCdpAttachCli } from './cdp-attach.mjs';
-import { runDoctorCli } from './doctor.mjs';
+import { evaluateDoctorHealth, runDoctorCli } from './doctor.mjs';
 import { runInstallPluginCli } from './install-plugin.mjs';
 import {
   ALLOWED_NOV_LOCALES,
@@ -89,13 +90,13 @@ export function formatHelpText() {
     '  presets [--json]             List essential / i18n-only / power / full-auto presets & enabled modules',
     '  i18n list [--json]           List all 10 native host UI translation locales with pack counts',
     '  i18n validate [--json]       Validate all built-in host i18n packs (exit 0 on pass, 1 on error)',
-    '  storage <cmd> [...]          Offline storage doctor: audit | backup | export | search (read-only & redacted)',
-    '  attach [...]                 Attach agy-Sag to Antigravity CDP windows (--preset=, --lang=, --port=)',
-    '  status [...]                 Inspect mounted agy-Sag state on Antigravity CDP windows',
-    '  remove [...]                 Losslessly detach & clean agy-Sag from Antigravity CDP windows',
-    '  watch [...]                  Start Zero-ASAR auto-attach watch daemon (--preset=, --lang=, --once)',
-    '  launch [...]                 Zero-intrusive CDP launch helper (--port=, --dry-run, --print-launchagent)',
-    '  keepalive [...]              CDP keepalive + SagWatchDaemon supervisor (--port=, --interval=, --once)',
+    '  storage <cmd> [...]          Offline storage tools: audit | search | export (read-only & redacted), backup (raw isolated copy)',
+    '  attach [...]                 Attach agy-Sag to running Antigravity windows (--preset=, --lang=, --port=)',
+    '  status [...]                 Inspect mounted agy-Sag state on Antigravity windows',
+    '  remove [...]                 Losslessly detach & clean agy-Sag from Antigravity windows',
+    '  watch [...]                  Start auto-attach watch daemon (--preset=, --lang=, --once)',
+    '  launch [...]                 Zero-intrusive launch helper (--port=, --dry-run, --print-launchagent)',
+    '  keepalive [...]              Debug connection keepalive + watch supervisor (--port=, --interval=, --once)',
     '  migrate-from-prism [...]     Inspect or migrate Obsidian Prism settings & thought provider (--dry-run | --apply)',
     '  doctor [...]                 Run environment, Obsidian Prism & agy-NOV dual-star diagnostics',
     '  nov <cmd> [...]              Dual-star agy-NOV control: status | enable | disable | preset | locale',
@@ -149,8 +150,8 @@ function formatPresetsHuman(data) {
     '===============================',
   ];
   for (const p of data.presets) {
-    const policyTag = p.autoAcceptPolicy ? ` [autoAcceptPolicy: ${p.autoAcceptPolicy}]` : '';
-    lines.push(`• ${p.id} (${p.enabledCount}/${p.totalModules} modules)${policyTag}`);
+    const policyTag = p.autoAcceptPolicy ? ` [auto-approve: ${p.autoAcceptPolicy}]` : '';
+    lines.push(`• ${p.id} (${p.enabledCount} features enabled)${policyTag}`);
     if (p.description) lines.push(`  ${p.description}`);
     lines.push(`  Enabled: ${p.enabledModules.join(', ')}`);
   }
@@ -204,9 +205,17 @@ function validateExtendedPacksOnDisk(repoRoot = REPO_ROOT) {
   const errors = [];
   const extStats = {};
   if (!fs.existsSync(extDir)) {
+    errors.push(`[ext] Missing extended packs directory: ${extDir}`);
     return { errors, extStats };
   }
-  for (const file of fs.readdirSync(extDir).sort()) {
+  const dirEntries = fs.readdirSync(extDir).sort();
+  for (const reqLoc of EXT_PACK_LOCALES) {
+    const expectedFile = `${reqLoc}.json`;
+    if (!dirEntries.includes(expectedFile)) {
+      errors.push(`[ext:${reqLoc}] Missing extended pack file: ${expectedFile}`);
+    }
+  }
+  for (const file of dirEntries) {
     if (!file.endsWith('.json')) continue;
     const loc = file.slice(0, -'.json'.length);
     if (!EXT_PACK_LOCALES.includes(loc)) {
@@ -214,13 +223,17 @@ function validateExtendedPacksOnDisk(repoRoot = REPO_ROOT) {
       continue;
     }
     const full = path.join(extDir, file);
-    let parsed;
-    try {
-      parsed = JSON.parse(fs.readFileSync(full, 'utf8'));
-    } catch (e) {
-      errors.push(`[ext:${loc}] Invalid JSON: ${e.message}`);
+    const readRes = readSafeJsonFile(full, {
+      maxBytes: 1024 * 1024,
+      baseDir: extDir,
+      homeDir: repoRoot,
+      rejectForbiddenKeys: false,
+    });
+    if (!readRes.ok || !readRes.exists) {
+      errors.push(`[ext:${loc}] ${readRes.error || `Failed to load (${readRes.status})`}`);
       continue;
     }
+    const parsed = readRes.data;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       errors.push(`[ext:${loc}] Root must be an object`);
       continue;
@@ -282,14 +295,19 @@ function validateExtendedPacksOnDisk(repoRoot = REPO_ROOT) {
 
 function validateSagUiStrings() {
   const UI_LOCALES = ['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de', 'ru', 'pt-BR'];
+  const EXTRA_UI_LOCALES = ['ja', 'ko', 'es', 'fr', 'de', 'ru', 'pt-BR'];
   const errors = [];
   const pipeTables = [
     ['STATUS_COPY', sagUiI18n.STATUS_COPY],
+    ['STATUS_EXTRA_COPY', sagUiI18n.STATUS_EXTRA_COPY],
     ['SETTINGS_ACTIONS', sagUiI18n.SETTINGS_ACTIONS],
     ['INTERACTION_COPY', sagUiI18n.INTERACTION_COPY],
     ['QUEUE_COPY', sagUiI18n.QUEUE_COPY],
     ['RNAV_COPY', sagUiI18n.RNAV_COPY],
     ['PL_UI_COPY', sagUiI18n.PL_UI_COPY],
+    ['UX_COPY', sagUiI18n.UX_COPY],
+    ['D3_UX_COPY', sagUiI18n.D3_UX_COPY],
+    ['STRINGS_EXTRA_COPY', sagUiI18n.STRINGS_EXTRA_COPY],
   ];
   for (const [name, table] of pipeTables) {
     if (!table || typeof table.en !== 'string') {
@@ -314,6 +332,42 @@ function validateSagUiStrings() {
       }
     }
   }
+  const extraUi = sagUiI18n.SAG_UI_EXTRA_COPY;
+  if (!extraUi || typeof extraUi.ja !== 'string') {
+    errors.push('[ui:SAG_UI_EXTRA_COPY] Missing extended locale table');
+  } else {
+    const extraLen = extraUi.ja.split('|').length;
+    for (const loc of EXTRA_UI_LOCALES) {
+      const raw = extraUi[loc];
+      if (typeof raw !== 'string') {
+        errors.push(`[ui:SAG_UI_EXTRA_COPY:${loc}] Missing locale row`);
+        continue;
+      }
+      const parts = raw.split('|');
+      if (parts.length !== extraLen) {
+        errors.push(`[ui:SAG_UI_EXTRA_COPY:${loc}] Pipe column mismatch (expected ${extraLen}, got ${parts.length})`);
+      }
+      for (let idx = 0; idx < parts.length; idx += 1) {
+        const val = String(parts[idx] || '').trim();
+        if (!val) {
+          errors.push(`[ui:SAG_UI_EXTRA_COPY:${loc}] Empty column at index ${idx}`);
+        } else if (/\bPrism\b/i.test(val)) {
+          errors.push(`[ui:SAG_UI_EXTRA_COPY:${loc}] Disallowed "Prism" mention at column ${idx}`);
+        }
+      }
+    }
+  }
+  const SHARED_EXACT_ALLOW = new Set([
+    'foldBrand', 'tabNov', 'advImportPlaceholder',
+    'codeFontJetbrains', 'codeFontCascadia', 'codeFontFira', 'codeFontSfmono', 'codeFontSarasa',
+    'chatFontPingfang', 'chatFontNoto', 'thoughtEngineAnthropic', 'thoughtEngineGemini',
+  ]);
+  const LOCALE_EXACT_ALLOW = {
+    es: new Set(['plTriggerBtn', 'novPrivacyOffline']),
+    fr: new Set(['plTriggerBtn', 'plBadgeSlash', 'accentCobalt', 'themeLigatures', 'densityCompact', 'novPrivacyOffline']),
+    de: new Set(['tabConversation', 'plTriggerBtn', 'plBadgeSlash', 'cfgModeCountdown']),
+    'pt-BR': new Set(['plTriggerBtn', 'cfgModeCountdown', 'novPrivacyOffline']),
+  };
   const enSag = sagUiI18n.getSagStrings('en') || {};
   const enSagKeys = Object.keys(enSag);
   const enPackKeys = Object.keys(sagUiI18n.PACKS?.en || {});
@@ -324,6 +378,8 @@ function validateSagUiStrings() {
     for (const k of enSagKeys) {
       if (typeof sagMap[k] !== 'string' || !sagMap[k].trim()) {
         errors.push(`[ui:sag:${loc}] Missing or empty key "${k}"`);
+      } else if (loc !== 'en' && sagMap[k] === enSag[k] && !SHARED_EXACT_ALLOW.has(k) && !LOCALE_EXACT_ALLOW[loc]?.has(k)) {
+        errors.push(`[ui:sag:${loc}] Key "${k}" fell back to English ("${sagMap[k]}")`);
       }
     }
     const packMap = sagUiI18n.getStrings(loc) || {};
@@ -338,10 +394,13 @@ function validateSagUiStrings() {
         errors.push(`[ui:queue:${loc}] Missing or empty key "${k}"`);
       }
     }
+    const enSt = sagUiI18n.getStatusStrings('en') || {};
     const stMap = sagUiI18n.getStatusStrings(loc) || {};
     for (const k of enStatusKeys) {
       if (typeof stMap[k] !== 'string' || !stMap[k].trim()) {
         errors.push(`[ui:status:${loc}] Missing or empty key "${k}"`);
+      } else if (loc !== 'en' && stMap[k] === enSt[k]) {
+        errors.push(`[ui:status:${loc}] Key "${k}" fell back to English ("${stMap[k]}")`);
       }
     }
     if (loc !== 'en' && sagMap.novBridgeWaiting === enSag.novBridgeWaiting) {
@@ -480,6 +539,8 @@ function parseNovSubArgs(argv = []) {
       }
       opts.dataDir = String(next).trim();
       i += 1;
+    } else if (a.startsWith('-')) {
+      throw new Error(`Unknown nov option: ${a}`);
     } else {
       opts.positional.push(a);
     }
@@ -498,9 +559,14 @@ function formatNovStateHuman(state, actionBanner = null) {
   const installTxt = state.installed
     ? `installed${state.version ? ` v${state.version}` : ''} (${state.pluginDir})`
     : 'not detected (config still readable/writable)';
+  const cfgStatusTxt = state.configCorrupt
+    ? `corrupt (${state.configError || 'malformed JSON'}; fallback defaults in effect)`
+    : state.configExists
+      ? 'configured'
+      : 'defaults / read-only';
   lines.push(`Plugin:   ${installTxt}`);
   lines.push(`Data Dir: ${state.dataDir}`);
-  lines.push(`Config:   ${state.configPath} (${state.configExists ? 'exists' : 'defaults / read-only'})`);
+  lines.push(`Config:   ${state.configPath} (${cfgStatusTxt})`);
   lines.push(
     `Preset:   ${state.config.preset} | Locale: ${state.config.locale} | Enabled: ${state.enabledModules.length}/${NOV_MODULE_IDS.length} (${state.enabledToolsCount} tools)`
   );
@@ -521,7 +587,19 @@ function runNovForward(rest, out, io = {}) {
   const sub = (rest[0] || '').trim().toLowerCase();
   const subRest = rest.slice(1);
 
-  if (!sub || sub === 'help' || sub === '--help' || sub === '-h') {
+  if (sub === 'help' || sub === '--help' || sub === '-h' || subRest.includes('--help') || subRest.includes('-h')) {
+    const text = [
+      'Usage:',
+      '  agy-sag nov status [--json] [--data-dir=<dir>]',
+      `  agy-sag nov enable <${NOV_MODULE_IDS.join('|')}> [--json] [--data-dir=<dir>]`,
+      `  agy-sag nov disable <${NOV_MODULE_IDS.join('|')}> [--json] [--data-dir=<dir>]`,
+      `  agy-sag nov preset <${NOV_PRESET_IDS.join('|')}> [--json] [--data-dir=<dir>]`,
+      `  agy-sag nov locale <${ALLOWED_NOV_LOCALES.join('|')}> [--json] [--data-dir=<dir>]`,
+    ].join('\n');
+    out.stdout(text);
+    return { ok: true, exitCode: 0, data: text };
+  }
+  if (!sub) {
     const text = [
       'Usage:',
       '  agy-sag nov status [--json] [--data-dir=<dir>]',
@@ -622,7 +700,26 @@ export async function runSagCli(argv = process.argv.slice(2), io = {}) {
     return { ok: true, exitCode: 0, data: text };
   }
 
+  const checkSimpleFlags = (argvList, allowedFlags, helpText, cmdName) => {
+    for (const raw of argvList) {
+      const a = String(raw ?? '');
+      if (a === '--help' || a === '-h') {
+        out.stdout(helpText);
+        return { help: true };
+      }
+      if (!allowedFlags.includes(a)) {
+        const msg = `Unknown ${cmdName} option: ${a}`;
+        out.stderr(`[agy-Sag] ${msg}`);
+        return { error: msg };
+      }
+    }
+    return { help: false };
+  };
+
   if (cmd === 'presets') {
+    const chk = checkSimpleFlags(rest, ['--json'], 'Usage: agy-sag presets [--json] [--help]', 'presets');
+    if (chk.help) return { ok: true, exitCode: 0, help: true };
+    if (chk.error) return { ok: false, exitCode: 1, error: chk.error };
     const jsonMode = rest.includes('--json');
     const data = buildPresetsData();
     out.stdout(jsonMode ? JSON.stringify(data, null, 2) : formatPresetsHuman(data));
@@ -632,6 +729,19 @@ export async function runSagCli(argv = process.argv.slice(2), io = {}) {
   if (cmd === 'i18n') {
     const sub = (rest[0] || '').trim().toLowerCase();
     const subRest = rest.slice(1);
+    if (!sub || sub === 'help' || sub === '--help' || sub === '-h') {
+      const usage = 'Usage: agy-sag i18n <list|validate> [--json] [--help]';
+      out.stdout(usage);
+      return { ok: true, exitCode: 0, data: usage };
+    }
+    if (sub !== 'list' && sub !== 'validate') {
+      const msg = `Unknown i18n subcommand: "${rest[0] || ''}" (expected list | validate)`;
+      out.stderr(`[agy-Sag] ${msg}`);
+      return { ok: false, exitCode: 1, error: msg };
+    }
+    const chk = checkSimpleFlags(subRest, ['--json'], `Usage: agy-sag i18n ${sub} [--json] [--help]`, `i18n ${sub}`);
+    if (chk.help) return { ok: true, exitCode: 0, help: true };
+    if (chk.error) return { ok: false, exitCode: 1, error: chk.error };
     const jsonMode = subRest.includes('--json');
 
     if (sub === 'list') {
@@ -640,49 +750,51 @@ export async function runSagCli(argv = process.argv.slice(2), io = {}) {
       return { ok: true, exitCode: 0, data };
     }
 
-    if (sub === 'validate') {
-      const coreRes = packsMod.validatePacks();
-      const extCheck = validateExtendedPacksOnDisk();
-      const uiCheck = validateSagUiStrings();
-      const allErrors = [...(coreRes.errors || []), ...extCheck.errors, ...uiCheck.errors];
-      const res = {
-        ok: Boolean(coreRes.ok && allErrors.length === 0),
-        errors: allErrors,
-        stats: {
-          ...(coreRes.stats || {}),
-          extendedLocales: extCheck.extStats,
-          uiKeyCount: uiCheck.uiKeyCount,
-        },
-      };
-      out.stdout(jsonMode ? JSON.stringify(res, null, 2) : formatI18nValidateHuman(res));
-      return { ok: Boolean(res.ok), exitCode: res.ok ? 0 : 1, data: res };
-    }
-
-    const msg = `Unknown i18n subcommand: "${rest[0] || ''}" (expected list | validate)`;
-    out.stderr(`[agy-Sag] ${msg}`);
-    return { ok: false, exitCode: 1, error: msg };
+    const coreRes = packsMod.validatePacks();
+    const extCheck = validateExtendedPacksOnDisk(io.repoRoot || REPO_ROOT);
+    const uiCheck = validateSagUiStrings();
+    const allErrors = [...(coreRes.errors || []), ...extCheck.errors, ...uiCheck.errors];
+    const res = {
+      ok: Boolean(coreRes.ok && allErrors.length === 0),
+      errors: allErrors,
+      stats: {
+        ...(coreRes.stats || {}),
+        extendedLocales: extCheck.extStats,
+        uiKeyCount: uiCheck.uiKeyCount,
+      },
+    };
+    out.stdout(jsonMode ? JSON.stringify(res, null, 2) : formatI18nValidateHuman(res));
+    return { ok: Boolean(res.ok), exitCode: res.ok ? 0 : 1, data: res };
   }
 
   if (cmd === 'storage') {
     return runStorageForward(rest, out);
   }
 
+  const subDeps = {
+    ...(io.deps || {}),
+    out,
+    log: out.stdout,
+    error: out.stderr,
+  };
+
   if (cmd === 'attach' || cmd === 'status' || cmd === 'remove') {
-    const flag = `--${cmd}`;
-    const forwarded = rest.includes(flag) ? rest : [flag, ...rest];
-    const data = await runCdpAttachCli(forwarded);
+    const data = await runCdpAttachCli(rest, { ...subDeps, fixedAction: cmd });
     const ok = data ? data.ok !== false : true;
     return { ok, exitCode: ok ? 0 : 1, data };
   }
 
   if (cmd === 'watch') {
-    const data = await startWatchDaemonCli(rest);
+    const data = await startWatchDaemonCli(rest, subDeps);
     const failed = Boolean(data && (data.ok === false || (data.status && data.status !== 'ok')));
     return { ok: !failed, exitCode: failed ? 1 : 0, data };
   }
 
   if (cmd === 'launch') {
     if (rest.includes('--print-launchagent')) {
+      const chk = checkSimpleFlags(rest, ['--print-launchagent', '--json'], 'Usage: agy-sag launch --print-launchagent', 'launch');
+      if (chk.help) return { ok: true, exitCode: 0, help: true };
+      if (chk.error) return { ok: false, exitCode: 1, error: chk.error };
       const plist = buildLaunchAgentPlist({
         nodePath: process.execPath,
         cliPath: path.join(REPO_ROOT, 'cli', 'sag-cli.mjs'),
@@ -690,15 +802,29 @@ export async function runSagCli(argv = process.argv.slice(2), io = {}) {
       out.stdout(plist);
       return { ok: true, exitCode: 0, data: { plist } };
     }
-    const data = await runLaunchCli(rest, { out });
+    const data = await runLaunchCli(rest, subDeps);
     const ok = data ? data.ok !== false : true;
     return { ok, exitCode: ok ? 0 : 1, data };
   }
 
   if (cmd === 'migrate-from-prism') {
+    const chk = checkSimpleFlags(
+      rest,
+      ['--json', '--dry-run', '--apply'],
+      'Usage: agy-sag migrate-from-prism [--dry-run | --apply] [--json] [--help]',
+      'migrate-from-prism'
+    );
+    if (chk.help) return { ok: true, exitCode: 0, help: true };
+    if (chk.error) return { ok: false, exitCode: 1, error: chk.error };
+    if (rest.includes('--apply') && rest.includes('--dry-run')) {
+      const msg = 'Conflicting flags: --apply and --dry-run cannot be used together';
+      out.stderr(`[agy-Sag] ${msg}`);
+      return { ok: false, exitCode: 1, error: msg };
+    }
     const jsonMode = rest.includes('--json');
-    const applyMode = rest.includes('--apply') && !rest.includes('--dry-run');
-    const data = applyMode ? applyPrismMigration({ dryRun: false }) : inspectPrismMigration({});
+    const applyMode = rest.includes('--apply');
+    const baseMigOpts = { ...subDeps, ...(io.migrateOpts || {}) };
+    const data = applyMode ? applyPrismMigration({ ...baseMigOpts, dryRun: false }) : inspectPrismMigration(baseMigOpts);
     if (jsonMode) {
       out.stdout(JSON.stringify(data, null, 2));
     } else {
@@ -725,7 +851,7 @@ export async function runSagCli(argv = process.argv.slice(2), io = {}) {
         for (const n of data.recommendations) lines.push(`  • ${n}`);
       }
       if (!applyMode) {
-        lines.push('Run with --apply to write mapped agy-Sag config & 0600 translator-secrets.json (Prism files are never modified).');
+        lines.push('Run with --apply to write mapped agy-Sag config & translator credentials (Prism files are never modified).');
       }
       out.stdout(lines.join('\n'));
     }
@@ -734,20 +860,16 @@ export async function runSagCli(argv = process.argv.slice(2), io = {}) {
   }
 
   if (cmd === 'keepalive') {
-    const data = await runKeepaliveCli(rest, { out });
+    const data = await runKeepaliveCli(rest, subDeps);
     const failed = Boolean(data && data.status === 'blocked');
     return { ok: !failed, exitCode: failed ? 1 : 0, data };
   }
 
   if (cmd === 'doctor') {
-    const data = await runDoctorCli(rest);
-    const failed = Boolean(
-      data &&
-        (!data.node?.ok ||
-          (data.cdp?.port && !data.cdp?.reachable) ||
-          (Array.isArray(data.windows) && data.windows.some((w) => !w.ok)))
-    );
-    return { ok: !failed, exitCode: failed ? 1 : 0, data };
+    const data = await runDoctorCli(rest, subDeps);
+    if (data?.help) return { ok: true, exitCode: 0, data };
+    const health = evaluateDoctorHealth(data);
+    return { ok: health.ok, exitCode: health.exitCode, data };
   }
 
   if (cmd === 'nov') {
@@ -755,7 +877,7 @@ export async function runSagCli(argv = process.argv.slice(2), io = {}) {
   }
 
   if (cmd === 'install') {
-    const data = runInstallPluginCli(rest);
+    const data = runInstallPluginCli(rest, { stdout: out.stdout, ...(io.installOpts || {}) });
     return { ok: Boolean(data?.ok), exitCode: data?.ok ? 0 : 1, data };
   }
 

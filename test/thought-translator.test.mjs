@@ -722,11 +722,18 @@ test('Batch 5: TranslatorService HTTPS proxy uses CONNECT tunnel exclusively, cu
         requestViaHttpProxy(
           'https://api.openai.com/v1/models',
           { method: 'GET', headers: {} },
-          { proxyUrl: `http://127.0.0.1:${proxyPort}`, timeoutMs: 2000 }
+          {
+            proxyUrl: `http://127.0.0.1:${proxyPort}`,
+            timeoutMs: 2000,
+            lookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+          }
         ),
         /HTTP CONNECT tunnel failed|502/i
       );
-      assert.deepEqual(connectTargets, ['api.openai.com:443']);
+      assert.equal(connectTargets.length, 1);
+      assert.match(connectTargets[0], /^(?:\[[0-9a-f:]+\]|[^:]+):443$/i);
+      const connectHost = connectTargets[0].slice(0, -4).replace(/^\[|\]$/g, '');
+      assert.equal(connectHost, '93.184.216.34');
     } finally {
       proxySrv.close();
     }
@@ -778,10 +785,17 @@ test('Batch 5: TranslatorService HTTPS proxy uses CONNECT tunnel exclusively, cu
 
     // 5. SagWatchDaemon stop() closes TranslatorService, and subsequent start() recreates a live instance
     const daemon = new SagWatchDaemon({
-      cdpPort: 9999,
-      discoverFn: async () => [],
-      hostDir: tmp,
-      secretsPath: path.join(tmp, 'daemon-secrets.json'),
+      port: 9999,
+      discoverPort: () => null,
+      listTargets: async () => [],
+      evalTarget: async () => null,
+      enableHostBridge: false,
+      homeDir: tmp,
+      env: {},
+      translatorOpts: {
+        explicitPath: path.join(tmp, 'daemon-secrets.json'),
+        cachePath: false,
+      },
     });
     const firstSvc = daemon.translatorService;
     daemon.stop();

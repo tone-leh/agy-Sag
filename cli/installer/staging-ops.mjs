@@ -137,7 +137,17 @@ export function copyTreeIntoStaging(planned, stagingRoot, realStagingRoot) {
     if (!isPathWithinBase(realParent, realStagingRoot)) {
       throw new Error(`Security violation: staging destination escapes staging root (${stageDest})`);
     }
-    copyFileSafeAtomic(item.src, stageDest, realStagingRoot);
+    const relPosix = String(item.rel || '').replace(/\\/g, '/');
+    let mode = 0o644;
+    if (relPosix === 'cli/sag-cli.mjs' || relPosix.endsWith('.sh')) {
+      mode = 0o755;
+    } else {
+      try {
+        const st = fs.lstatSync(item.src);
+        if (st && (st.mode & 0o111) !== 0) mode = 0o755;
+      } catch {}
+    }
+    copyFileSafeAtomic(item.src, stageDest, realStagingRoot, { mode });
   }
 }
 

@@ -227,6 +227,9 @@ test('SessionRadar Phase 5: WebAudio chime & local TTS fire only when blurred, r
     },
     speechSynthesis: {
       cancel() {},
+      getVoices() {
+        return [{ lang: 'zh-CN', localService: true }];
+      },
       speak(u) { spokenTexts.push(u.text); },
     },
   };

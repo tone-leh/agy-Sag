@@ -5,7 +5,7 @@
 import { BoundedIoError } from '../shared/errors.mjs';
 import { disposeResponseBody, readResponseTextBounded } from '../shared/bounded-io.mjs';
 import { MAX_QUOTA_RESPONSE_BYTES, isLoopbackHostAddress } from '../shared/protocol.mjs';
-import { buildLoopbackEndpointUrl } from '../shared/transport.mjs';
+import { buildLoopbackEndpointUrl, postLoopbackJsonTextBounded } from '../shared/transport.mjs';
 
 const QUOTA_ENDPOINT_PATH = '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary';
 
@@ -88,15 +88,54 @@ export function normalizeLocalQuotaSummary(raw, nowMs = Date.now(), { redactToke
     if (!g || typeof g !== 'object') continue;
     const meta = classifyQuotaGroup(g, i, redactTokens);
     const buckets = Array.isArray(g.buckets) ? g.buckets : [];
+    const parseStrictResetIso = (rawVal) => {
+      const s = typeof rawVal === 'string' ? rawVal.trim() : '';
+      if (!s) return null;
+      const isoRe = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(Z|[+-]\d{2}:\d{2}))?$/;
+      const m = isoRe.exec(s);
+      if (!m) return null;
+      const y = Number(m[1]);
+      const mo = Number(m[2]);
+      const d = Number(m[3]);
+      if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+      const h = m[4] !== undefined ? Number(m[4]) : 0;
+      const mi = m[5] !== undefined ? Number(m[5]) : 0;
+      const se = m[6] !== undefined ? Number(m[6]) : 0;
+      if (h > 23 || mi > 59 || se > 59) return null;
+      const probe = new Date(Date.UTC(y, mo - 1, d, h, mi, se));
+      if (probe.getUTCFullYear() !== y || probe.getUTCMonth() !== mo - 1 || probe.getUTCDate() !== d) {
+        return null;
+      }
+      if (m[7] && m[7] !== 'Z') {
+        const tzH = Number(m[7].slice(1, 3));
+        const tzM = Number(m[7].slice(4, 6));
+        if (tzH > 23 || tzM > 59) return null;
+      }
+      const parsed = Date.parse(s);
+      return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
+    };
     const normBucket = (b) => {
       if (!b || typeof b !== 'object') return null;
-      const frac = Number(b.remainingFraction ?? b.remaining);
-      if (!Number.isFinite(frac) || frac < 0 || frac > 1) return null;
-      const resetAt = typeof b.resetTime === 'string' && b.resetTime.trim() ? b.resetTime.trim() : null;
-      const parsedReset = resetAt ? Date.parse(resetAt) : NaN;
+      const rawFrac = b.remainingFraction !== undefined ? b.remainingFraction : b.remaining;
+      let remainingPct = null;
+      if (typeof rawFrac === 'number') {
+        if (Number.isFinite(rawFrac) && rawFrac >= 0 && rawFrac <= 1) {
+          remainingPct = Math.round(rawFrac * 100);
+        }
+      } else if (typeof rawFrac === 'string') {
+        const s = rawFrac.trim();
+        if (/^(?:0(?:\.\d+)?|1(?:\.0+)?|\.\d+)$/.test(s)) {
+          const frac = Number(s);
+          if (Number.isFinite(frac) && frac >= 0 && frac <= 1) {
+            remainingPct = Math.round(frac * 100);
+          }
+        }
+      }
+      const resetAt = parseStrictResetIso(b.resetTime);
+      if (remainingPct === null && resetAt === null) return null;
       return {
-        remainingPct: Math.round(frac * 100),
-        resetAt: Number.isFinite(parsedReset) ? new Date(parsedReset).toISOString() : null,
+        remainingPct,
+        resetAt,
       };
     };
     let fiveHour = null;
@@ -133,7 +172,7 @@ export function normalizeLocalQuotaSummary(raw, nowMs = Date.now(), { redactToke
 export async function fetchLocalQuotaSummary({
   lsAddress = process.env.ANTIGRAVITY_LS_ADDRESS || '',
   csrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN || '',
-  fetchFn = globalThis.fetch,
+  fetchFn = null,
   nowFn = () => Date.now(),
   timeoutMs = 3000,
   maxBytes = MAX_QUOTA_RESPONSE_BYTES,
@@ -154,7 +193,8 @@ export async function fetchLocalQuotaSummary({
   } catch {
     return { available: false, reason: 'non-loopback', fetchedAt: nowMs, groups: [] };
   }
-  if (typeof fetchFn !== 'function') {
+  const hasExplicitFetch = fetchFn !== null && fetchFn !== undefined;
+  if (hasExplicitFetch && typeof fetchFn !== 'function') {
     return { available: false, reason: 'no-fetch', fetchedAt: nowMs, groups: [] };
   }
   if (signal?.aborted) {
@@ -172,59 +212,76 @@ export async function fetchLocalQuotaSummary({
   }
 
   try {
-    const res = await new Promise((resolve, reject) => {
-      let settled = false;
-      const onAbort = () => {
-        if (settled) return;
-        settled = true;
-        reject(new BoundedIoError(signal?.aborted ? 'Quota fetch aborted' : 'Quota fetch timed out', { code: 'ERR_SAG_TIMEOUT' }));
-      };
-      if (ac.signal.aborted) {
-        onAbort();
-        return;
-      }
-      ac.signal.addEventListener('abort', onAbort, { once: true });
-      Promise.resolve()
-        .then(() => {
-          if (settled || ac.signal.aborted || signal?.aborted) {
-            onAbort();
-            return null;
-          }
-          return fetchFn(url, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-codeium-csrf-token': token,
-            },
-            body: '{}',
-            redirect: 'error',
-            signal: ac.signal,
-          });
-        })
-        .then(
-          (val) => {
-            ac.signal.removeEventListener('abort', onAbort);
+    let text;
+    if (typeof fetchFn === 'function') {
+      const res = await new Promise((resolve, reject) => {
+        let settled = false;
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          reject(new BoundedIoError(signal?.aborted ? 'Quota fetch aborted' : 'Quota fetch timed out', { code: 'ERR_SAG_TIMEOUT' }));
+        };
+        if (ac.signal.aborted) {
+          onAbort();
+          return;
+        }
+        ac.signal.addEventListener('abort', onAbort, { once: true });
+        Promise.resolve()
+          .then(() => {
             if (settled || ac.signal.aborted || signal?.aborted) {
-              if (val) disposeResponseBody(val);
               onAbort();
-              return;
+              return null;
             }
-            settled = true;
-            resolve(val);
-          },
-          (err) => {
-            ac.signal.removeEventListener('abort', onAbort);
-            if (settled) return;
-            settled = true;
-            reject(err);
-          }
-        );
-    });
-    if (!res || !res.ok) {
-      await disposeResponseBody(res);
-      return { available: false, reason: `http-${res?.status || 0}`, fetchedAt: nowMs, groups: [] };
+            return fetchFn(url, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-codeium-csrf-token': token,
+              },
+              body: '{}',
+              redirect: 'error',
+              signal: ac.signal,
+            });
+          })
+          .then(
+            (val) => {
+              ac.signal.removeEventListener('abort', onAbort);
+              if (settled || ac.signal.aborted || signal?.aborted) {
+                if (val) disposeResponseBody(val);
+                onAbort();
+                return;
+              }
+              settled = true;
+              resolve(val);
+            },
+            (err) => {
+              ac.signal.removeEventListener('abort', onAbort);
+              if (settled) return;
+              settled = true;
+              reject(err);
+            }
+          );
+      });
+      if (!res || !res.ok) {
+        await disposeResponseBody(res);
+        return { available: false, reason: `http-${res?.status || 0}`, fetchedAt: nowMs, groups: [] };
+      }
+      text = await readResponseTextBounded(res, maxBytes, { signal: ac.signal });
+    } else {
+      const directRes = await postLoopbackJsonTextBounded(
+        url,
+        {
+          'Content-Type': 'application/json',
+          'x-codeium-csrf-token': token,
+        },
+        '{}',
+        { timeoutMs: clampedTimeout, maxBytes, signal: ac.signal }
+      );
+      if (!directRes || !directRes.ok) {
+        return { available: false, reason: `http-${directRes?.status || 0}`, fetchedAt: nowMs, groups: [] };
+      }
+      text = directRes.text;
     }
-    const text = await readResponseTextBounded(res, maxBytes, { signal: ac.signal });
     if (!text) {
       return { available: false, reason: 'oversize', fetchedAt: nowMs, groups: [] };
     }

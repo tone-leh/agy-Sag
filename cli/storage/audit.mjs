@@ -5,11 +5,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { expandTildePath } from '../platform-utils.mjs';
+import { readSafeTextFileNoFollow } from '../shared/bounded-io.mjs';
 import {
   DEFAULT_DATA_DIR,
   MAX_WALK_DEPTH,
   formatBytes,
   getBaseSqliteDbPathFromWalOrShm,
+  inspectSqliteCompanions,
   isSqliteDbFilename,
   safeLstat,
   toPosixRel,
@@ -79,19 +81,21 @@ function probeSqliteHeaderReadOnly(dbPath, fileBytes) {
   }
 }
 
-function inspectMetadataAnomalies(fullPath, relPath, bytes, anomalies) {
+function inspectMetadataAnomalies(fullPath, relPath, bytes, anomalies, rootDir = null) {
   if (bytes <= 0 || bytes > MAX_METADATA_SCAN_BYTES) return;
   const lower = relPath.toLowerCase();
   const isJson = lower.endsWith('.json');
   const isPbtxt = lower.endsWith('.pbtxt') || lower.endsWith('.txt');
   if (!isJson && !isPbtxt) return;
 
-  let text;
-  try {
-    text = fs.readFileSync(fullPath, 'utf8');
-  } catch {
-    return;
-  }
+  const parentDir = path.dirname(fullPath);
+  const readRes = readSafeTextFileNoFollow(fullPath, {
+    maxBytes: MAX_METADATA_SCAN_BYTES,
+    baseDir: parentDir,
+    homeDir: rootDir || parentDir,
+  });
+  if (!readRes.ok || !readRes.exists || typeof readRes.text !== 'string') return;
+  const text = readRes.text;
 
   if (/(?:["']?project_id["']?\s*:\s*""|"project_id"\s*:\s*null)/i.test(text)) {
     anomalies.push({
@@ -114,13 +118,25 @@ function inspectMetadataAnomalies(fullPath, relPath, bytes, anomalies) {
   }
 }
 
-function inspectSqliteStatus(resolvedDir, discoveredDbPaths = []) {
+function inspectSqliteStatus(
+  resolvedDir,
+  discoveredDbPaths = [],
+  firstProbeIssues = null,
+  firstPassActiveSignals = null
+) {
   const candidateSet = new Set();
   for (const p of discoveredDbPaths || []) {
     if (p) candidateSet.add(path.resolve(p));
   }
   const defaultDb = path.join(resolvedDir, 'conversation_summaries.db');
-  if (safeLstat(defaultDb) || safeLstat(`${defaultDb}-wal`) || safeLstat(`${defaultDb}-shm`)) {
+  const defaultComp = inspectSqliteCompanions(defaultDb);
+  if (
+    defaultComp.dbExists ||
+    defaultComp.walExists ||
+    defaultComp.shmExists ||
+    defaultComp.journalExists ||
+    defaultComp.active
+  ) {
     candidateSet.add(defaultDb);
   }
 
@@ -133,19 +149,17 @@ function inspectSqliteStatus(resolvedDir, discoveredDbPaths = []) {
   const warnings = [];
 
   for (const dbPath of sortedPaths) {
-    const dbStat = safeLstat(dbPath);
-    const walStat = safeLstat(`${dbPath}-wal`);
-    const shmStat = safeLstat(`${dbPath}-shm`);
+    const comp = inspectSqliteCompanions(dbPath);
+    const initialIssues =
+      firstProbeIssues && firstProbeIssues.has(dbPath) ? [...firstProbeIssues.get(dbPath)] : [];
+    const initialSignals =
+      firstPassActiveSignals && firstPassActiveSignals.has(dbPath) ? [...firstPassActiveSignals.get(dbPath)] : [];
+    const combinedErrors = Array.from(new Set([...(comp.companionErrors || []), ...initialIssues]));
+    const disappearedActiveSignals = !comp.active ? initialSignals : [];
+    const effectiveActive = Boolean(comp.active || combinedErrors.length > 0 || disappearedActiveSignals.length > 0);
+    if (!comp.dbExists && !comp.walExists && !comp.shmExists && !comp.journalExists && !effectiveActive) continue;
 
-    const dbExists = Boolean(dbStat && !dbStat.isSymbolicLink() && dbStat.isFile());
-    const walExists = Boolean(walStat && !walStat.isSymbolicLink() && walStat.isFile());
-    const shmExists = Boolean(shmStat && !shmStat.isSymbolicLink() && shmStat.isFile());
-    if (!dbExists && !walExists && !shmExists) continue;
-
-    const dbBytes = dbExists ? dbStat.size : 0;
-    const walBytes = walExists ? walStat.size : 0;
-    const shmBytes = shmExists ? shmStat.size : 0;
-    const walActive = Boolean((walExists && walBytes > 0) || (shmExists && shmBytes > 0));
+    const { dbExists, dbBytes, walExists, walBytes, shmExists, shmBytes, journalExists, journalBytes } = comp;
     const relDbPath = toPosixRel(resolvedDir, dbPath);
 
     databases.push({
@@ -156,13 +170,21 @@ function inspectSqliteStatus(resolvedDir, discoveredDbPaths = []) {
       walBytes,
       shmExists,
       shmBytes,
-      walActive,
+      journalExists,
+      journalBytes,
+      walActive: effectiveActive,
     });
 
-    if (walActive) {
+    if (effectiveActive) {
       activeDbPaths.push(relDbPath);
+      const notes = [];
+      if (combinedErrors.length > 0) notes.push(`probe issues: ${combinedErrors.join(', ')}`);
+      if (disappearedActiveSignals.length > 0) {
+        notes.push(`initial scan observed: ${disappearedActiveSignals.join(', ')}`);
+      }
+      const errSuffix = notes.length > 0 ? `; ${notes.join('; ')}` : '';
       warnings.push(
-        `SQLite WAL/SHM active (${relDbPath}: wal=${walBytes} B, shm=${shmBytes} B). Close Antigravity before modifying or copying SQLite files directly.`
+        `SQLite journal/WAL active (${relDbPath}: wal=${walBytes} B, shm=${shmBytes} B, journal=${journalBytes} B${errSuffix}). Close Antigravity before modifying or copying SQLite files directly.`
       );
     }
   }
@@ -181,6 +203,8 @@ function inspectSqliteStatus(resolvedDir, discoveredDbPaths = []) {
     walBytes: databases.reduce((sum, d) => sum + d.walBytes, 0),
     shmExists: databases.some((d) => d.shmExists),
     shmBytes: databases.reduce((sum, d) => sum + d.shmBytes, 0),
+    journalExists: databases.some((d) => d.journalExists),
+    journalBytes: databases.reduce((sum, d) => sum + d.journalBytes, 0),
     walActive: activeDbPaths.length > 0,
     activeDbPaths,
     databases,
@@ -266,6 +290,20 @@ export function auditAntigravityStorage({
   const corruptFiles = [];
   const anomalies = [];
   const discoveredDbPaths = new Set();
+  const firstProbeIssues = new Map();
+  const recordFirstProbeIssue = (targetDb, note) => {
+    if (!targetDb || !note) return;
+    const key = path.resolve(targetDb);
+    if (!firstProbeIssues.has(key)) firstProbeIssues.set(key, new Set());
+    firstProbeIssues.get(key).add(note);
+  };
+  const firstPassActiveSignals = new Map();
+  const recordFirstPassActiveSignal = (targetDb, note) => {
+    if (!targetDb || !note) return;
+    const key = path.resolve(targetDb);
+    if (!firstPassActiveSignals.has(key)) firstPassActiveSignals.set(key, new Set());
+    firstPassActiveSignals.get(key).add(note);
+  };
 
   let convExists = false;
   const convFiles = [];
@@ -301,11 +339,50 @@ export function auditAntigravityStorage({
     onDepthLimit: ({ relPath }) => {
       truncatedDirs.push(relPath);
     },
-    onSymlink: () => {
+    onSymlink: ({ fullPath, name } = {}) => {
       skippedSymlinks += 1;
+      if (name && isSqliteDbFilename(name)) {
+        discoveredDbPaths.add(fullPath);
+        recordFirstProbeIssue(fullPath, `${name}: symlink target skipped`);
+      } else if (fullPath) {
+        const baseDb = getBaseSqliteDbPathFromWalOrShm(fullPath);
+        if (baseDb) {
+          discoveredDbPaths.add(baseDb);
+          recordFirstProbeIssue(baseDb, `${name || path.basename(fullPath)}: symlink companion skipped`);
+        }
+      }
     },
-    onDir: ({ relPath, name, depth }) => {
+    onUnreadable: ({ fullPath, name, code } = {}) => {
+      if (name && isSqliteDbFilename(name)) {
+        discoveredDbPaths.add(fullPath);
+        recordFirstProbeIssue(fullPath, `${name}: probe failed (${code || 'ERR_PROBE'})`);
+      } else if (fullPath) {
+        const baseDb = getBaseSqliteDbPathFromWalOrShm(fullPath);
+        if (baseDb) {
+          discoveredDbPaths.add(baseDb);
+          recordFirstProbeIssue(baseDb, `${name || path.basename(fullPath)}: probe failed (${code || 'ERR_PROBE'})`);
+        }
+      }
+    },
+    onSpecial: ({ fullPath, name } = {}) => {
+      if (name && isSqliteDbFilename(name)) {
+        discoveredDbPaths.add(fullPath);
+        recordFirstProbeIssue(fullPath, `${name}: non-regular special file`);
+      } else if (fullPath) {
+        const baseDb = getBaseSqliteDbPathFromWalOrShm(fullPath);
+        if (baseDb) {
+          discoveredDbPaths.add(baseDb);
+          recordFirstProbeIssue(baseDb, `${name || path.basename(fullPath)}: non-regular special companion file`);
+        }
+      }
+    },
+    onDir: ({ fullPath, relPath, name, depth }) => {
       totalDirs += 1;
+      if (isSqliteDbFilename(name)) discoveredDbPaths.add(fullPath);
+      else {
+        const baseDb = getBaseSqliteDbPathFromWalOrShm(fullPath);
+        if (baseDb) discoveredDbPaths.add(baseDb);
+      }
       if (depth === 0) {
         if (name === 'conversations') convExists = true;
         else if (name === 'brain') brainExists = true;
@@ -339,7 +416,16 @@ export function auditAntigravityStorage({
         discoveredDbPaths.add(fullPath);
       } else {
         const companionBase = getBaseSqliteDbPathFromWalOrShm(fullPath);
-        if (companionBase) discoveredDbPaths.add(companionBase);
+        if (companionBase) {
+          discoveredDbPaths.add(companionBase);
+          const lowerName = String(name || '').toLowerCase();
+          if (
+            lowerName.endsWith('-shm') ||
+            ((lowerName.endsWith('-wal') || lowerName.endsWith('-journal')) && stat.size > 0)
+          ) {
+            recordFirstPassActiveSignal(companionBase, `${name} (${stat.size} B)`);
+          }
+        }
       }
 
       if (name.toLowerCase().endsWith('.jsonl') && stat.size === 0) {
@@ -353,7 +439,7 @@ export function auditAntigravityStorage({
       if (isScannableMetadataFile(relPath, stat.size)) {
         if (metadataScanned < metadataLimit) {
           metadataScanned += 1;
-          inspectMetadataAnomalies(fullPath, relPath, stat.size, anomalies);
+          inspectMetadataAnomalies(fullPath, relPath, stat.size, anomalies, resolvedDir);
         } else {
           truncated = true;
           truncationReasons.add('max-metadata-scans');
@@ -455,7 +541,7 @@ export function auditAntigravityStorage({
 
   brainSessions.sort((a, b) => b.bytes - a.bytes || a.sessionId.localeCompare(b.sessionId));
 
-  const sqlite = inspectSqliteStatus(resolvedDir, [...discoveredDbPaths]);
+  const sqlite = inspectSqliteStatus(resolvedDir, [...discoveredDbPaths], firstProbeIssues, firstPassActiveSignals);
 
   // Pure read-only 16-byte magic header probe on inactive SQLite databases (skip active WAL/SHM to avoid lock contention & false positives)
   for (const db of sqlite.databases) {
@@ -560,9 +646,10 @@ export function formatStorageAuditHuman(report) {
   );
 
   const sq = report.sqlite;
-  if (sq.dbExists || sq.walExists || sq.shmExists) {
+  if (sq.dbExists || sq.walExists || sq.shmExists || sq.journalExists) {
+    const journalPart = sq.journalBytes > 0 ? `, journal=${formatBytes(sq.journalBytes)}` : '';
     const walTag = sq.walActive
-      ? `⚠ WAL ACTIVE (wal=${formatBytes(sq.walBytes)}, shm=${formatBytes(sq.shmBytes)})`
+      ? `⚠ WAL ACTIVE (wal=${formatBytes(sq.walBytes)}, shm=${formatBytes(sq.shmBytes)}${journalPart})`
       : '✔ WAL clean';
     const activeSuffix =
       Array.isArray(sq.activeDbPaths) && sq.activeDbPaths.length > 1

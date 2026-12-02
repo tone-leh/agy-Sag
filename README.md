@@ -6,7 +6,7 @@
 
 Live **10-language native UI translation** (~5,400 entries per locale), unified **five-section Control Hub & Global Drawer (`Ctrl/Cmd+Alt+,`)**, **segmented status capsule HUD**, **Prompt Library & Command Palette (`Ctrl/Cmd+Alt+P`)**, configurable auto `/compact` guard with viewport scroll shield, streaming **Prompt Queue**, crash-proof **Draft Vault**, turn bookmarks & cross-session archive, **policy-gated Auto-Accept** with a non-bypassable hard deny blacklist, zero-`:has()` **Optical Theme Studio**, read-only **Quota Pulse**, and offline **Storage Doctor** — **pick only the modules you want**.
 
-> **Version:** `v1.9.0` · **License:** [MIT](./LICENSE) · **Runtime:** Node.js >= 22 · **Dependencies:** Zero runtime npm deps · **Architecture:** Zero-ASAR CDP (Lossless) · **Companion:** [`agy-NOV`](https://github.com/tone-leh/agy-NOV)
+> **Version:** `v1.10.0` · **License:** [MIT](./LICENSE) · **Runtime:** Node.js >= 22 · **Dependencies:** Zero runtime npm deps · **Architecture:** Zero-ASAR CDP (Lossless) · **Companion:** [`agy-NOV`](https://github.com/tone-leh/agy-NOV)
 
 > **Non-Affiliation Disclaimer:** `agy-Sag` is an independent open-source community project and is not affiliated with, sponsored by, or endorsed by Google LLC. References to "Antigravity" and "Google" are used solely to describe software compatibility.
 
@@ -21,7 +21,7 @@ We maintain **two complementary, zero-overlap plugins** built specifically for G
 | **Architecture** | 100% official MCP Apps (SEP-1865) + Lifecycle Hooks; **zero ASAR, zero CDP** | Zero-ASAR Electron CDP renderer layer + Watch Sidecar + offline Storage CLI |
 | **Upgrade Resilience** | Survives every Antigravity update natively via official plugin protocols | Leaves `app.asar` & Apple notarization untouched; auto re-attaches via Watch Daemon |
 | **Core Scope** | Side-pane / global engineering workbench, pre-tool hooks, verify gates, worktrees, spec lock, artifacts & remote IM | Native five-section Settings Hub & global drawer, segmented HUD, 10-language UI translation, main chat DOM, composer palette/queue & local storage hygiene |
-| **Included Modules** | **13 native zero-CDP modules** across 5 categories (5 presets, 6–47 tools): `review`, `guard`, `xray`, `turbo`, `radar`, `verify`, `worktree`, `spec`, `studio`, `canvas`, `mem`, `ops`, `remote` | **14 renderer modules + Storage CLI** (4 presets): `hostI18n`, `thoughtTranslate` (opt-in), `themeStudio`, `readingNav`, `compactGuard`, `precompactExport`, `draftGuard`, `promptQueue`, `promptLibrary`, `outlineBookmarks`, `sessionWatchdog`, `sessionRadar`, `safeAutoAccept`, `quotaPulse`, `storage-doctor` |
+| **Included Modules** | **13 native zero-CDP modules** across 5 categories (5 presets, 6–47 tools): `review`, `guard`, `xray`, `turbo`, `radar`, `verify`, `worktree`, `spec`, `studio`, `canvas`, `mem`, `ops`, `remote` | **14 renderer modules + Storage CLI** (4 presets): `hostI18n`, `thoughtTranslate` (off by default), `themeStudio`, `readingNav`, `compactGuard`, `precompactExport`, `draftGuard`, `promptQueue`, `promptLibrary`, `outlineBookmarks`, `sessionWatchdog`, `sessionRadar`, `safeAutoAccept`, `quotaPulse`, `storage-doctor` |
 
 ### Built-In Dual-Star Synergy (Zero Extra Ports)
 
@@ -29,7 +29,7 @@ When both plugins are installed, open **More → Companion plugin** to manage ag
 
 - **Control `agy-NOV` (`v0.5–v1.3.3`) directly inside Antigravity Settings**: Toggle all **13 `agy-NOV` modules** organized by 5 categories, switch its **5 presets** (`minimal` 6 / `core` 12 / `power` 32 / `local-all` 43 / `full` 47 tools), enforce `expectedUpdatedAt` optimistic concurrency checks across multi-window edits, and auto-sync `hostI18nLocale` across the 8 shared locales in real time. Communication runs over CDP `Runtime.addBinding` (zero extra HTTP ports) to `agy-Sag`'s Watch Sidecar, which atomically updates `agy-NOV`'s `config.json` (`0600`) while `agy-NOV`'s native hot-sync updates `tools/list` live without adding any CDP code to `agy-NOV`.
 - **Read-Only `agy-NOV` Template Sharing (`promptLibrary` × `agy-NOV ops`)**: Reads `agy-NOV`'s `ops/prompts.json` over the zero-port `sag:nov_templates` channel (strictly read-only, symlink-guarded, `<= 256 KB`) and surfaces 5 native NOV playbooks (`/nov-spec`, `/nov-debug`, `/nov-review`, `/nov-handoff`, `/nov-workflow`) right inside the `Ctrl/Cmd+Alt+P` palette.
-- **Read-Only Live Feed & Per-Turn Rollback (`sag:nov_feed` × `guard` / `verify` / `spec` / `mem` / `radar` / `xray`)**: Aggregates read-only snapshots (`feed-snapshot.json` nested `summary` + `health-sweep.json`, `<= 64 KiB` each; module snapshots `<= 256 KB`, symlink-guarded, zero writes) to pause `promptQueue` automatically while `spec` write-lock is active, detect `configUpdatedAt` sync drift & per-module `setupStates`, display `remote` channel counts/bind mode, `turbo.autoRtk`, `verify` command counts, `radar` observed sessions & `mem`/`spec` totals in **More → Companion plugin** and HUD (`NOV 🔒` / `NOV ⛔` / `NOV · ΔN`), and add an optional per-turn `↺` rollback prompt filler (only when `agy-NOV guard` is active; appends safely without overwriting drafts).
+- **Read-Only Live Feed & Per-Turn Rollback (`sag:nov_feed` × `guard` / `verify` / `spec` / `mem` / `radar` / `xray`)**: Aggregates read-only snapshots (`feed-snapshot.json` nested `summary` + `health-sweep.json`, `<= 64 KiB` each; module snapshots `<= 256 KB`, symlink-guarded, zero writes) to pause `promptQueue` automatically while `spec` write-lock is active, detect `configUpdatedAt` sync drift & per-module `setupStates`, display `remote` channel counts/bind mode, `turbo.autoRtk`, `verify` command counts, `radar` observed sessions & `mem`/`spec` totals in **More → Companion plugin** and HUD (`NOV 🔒` / `NOV ⛔` / `NOV · ΔN`), and add an optional per-turn `↺` button that pre-fills an `agy-NOV` rollback request in the composer (visible only when `agy-NOV guard` is active; appends safely without overwriting drafts).
 - **Safety Shield Synergy (`safeAutoAccept` × `agy-NOV guard` / `verify`)**: Pairs frontend hard-deny auto-accept with `agy-NOV`'s PreToolUse secret shield, pre-edit file snapshots, and Stop verify gate.
 - **Compaction × Memory & X-Ray (`compactGuard` × `agy-NOV mem` / `xray`)**: Coordinates auto-compaction with code-anchored architectural memory and token breakdown.
 - **Zero-Duplicate Alert Arbitration (`sessionRadar` × `agy-NOV radar`)**: Detects when both alert engines are active and offers a 1-click deduplication toggle.
@@ -48,7 +48,7 @@ When both plugins are installed, open **More → Companion plugin** to manage ag
 ## Unified Control Hub & Segmented Status HUD
 
 - **Settings** opens from **Settings → Appearance**, `Ctrl/Cmd+Alt+,`, or the status card. The five sections are **Common**, **Appearance and language**, **Chat**, **Alerts and approvals**, and **More**. Common holds the module switches. Appearance offers 15 window themes, eight looks, and a live color preview. More contains the companion plugin, import/export, and local storage checks.
-- **Composer status** shows the 5-hour and weekly quota remaining alongside context used. Open the capsule for reset times, context usage and its compaction threshold, and the actions **Compact**, **New chat with summary**, and **Settings**.
+- **Composer status** shows the 5-hour and weekly quota remaining alongside context used. Open the capsule for reset times, context usage and its compaction threshold, folded details (including **New chat with summary**), and quick actions **Compact** and **Settings**.
 
 ---
 
@@ -58,8 +58,8 @@ Every module in **`agy-Sag`** is independently toggleable from the **Common** ta
 
 | Layer | Module | Default | Risk / Isolation | What It Does |
 | :---: | :--- | :---: | :--- | :--- |
-| **L1** | **Native UI Translation** (`hostI18n`) | **ON** | 100% Offline · Lossless | Real-time multi-language localization for Antigravity 2.36+ UI across **10 languages** (`zh-CN`, `zh-TW`, `ja`, `ko`, `es`, `fr`, `de`, `ru`, `pt-BR`, `en`). ~5,464–5,580 entries per target locale (534 core + layered extended packs + 444 regex patterns covering composite steps & Swarm labels), 6 whitelisted attributes, shortcut/punctuation assembly, 5ms + 600-node dual slicing, per-node React write-conflict fuse, physical skip isolation (code / CLI cmds / chat bubbles / KaTeX & MathJax / slash commands), Shadow DOM recursion, and custom JSON pack import. |
-| **L1** | **Thought & Title Translation** (`thoughtTranslate`) | OFF | **Strict Opt-in** · Sidecar Proxy | Real-time translation for agent thinking blocks and optional sidebar/breadcrumb titles. Supports **5 engines**: keyless dual-route MT (Google GTX + Bing failover with backtick/path protection), BYO API Key **OpenAI-compatible multi-profile** (OpenAI / Gemini / DeepSeek / OpenRouter / Groq / LM Studio), **Anthropic**, **Gemini**, and offline local **Ollama**. Features `0600` disk-persisted cache (600 entries), macOS/env system proxy HTTP CONNECT tunneling, 9-language technical manuscript prompts (`technical`/`concise`), reasoning-model no-thinking guard, 48k chunking, zero-port SSE streaming, 20-title batch translation, target-language skip, and Prism auto-yield. |
+| **L1** | **Native UI Translation** (`hostI18n`) | **ON** | 100% Offline · Lossless | Real-time multi-language localization for Antigravity 2.36+ UI across **10 languages** (`zh-CN`, `zh-TW`, `ja`, `ko`, `es`, `fr`, `de`, `ru`, `pt-BR`, `en`). ~5,472–5,588 entries per target locale (542 core + layered extended packs + 444 regex patterns covering composite steps & Swarm labels), 6 whitelisted attributes, shortcut/punctuation assembly, 5ms + 600-node dual slicing, per-node React write-conflict fuse, physical skip isolation (code / CLI cmds / chat bubbles / KaTeX & MathJax / slash commands), Shadow DOM recursion, and custom JSON pack import. |
+| **L1** | **Thought & Title Translation** (`thoughtTranslate`) | OFF | **Off by default** · Sidecar Proxy | Real-time translation for agent thinking blocks and optional sidebar/breadcrumb titles. Supports **5 engines**: keyless dual-route MT (Google GTX + Bing failover with backtick/path protection), BYO API Key **OpenAI-compatible multi-profile** (OpenAI / Gemini / DeepSeek / OpenRouter / Groq / LM Studio), **Anthropic**, **Gemini**, and offline local **Ollama**. Features `0600` disk-persisted cache (600 entries), macOS/env system proxy HTTP CONNECT tunneling, 9-language technical note prompts (`technical`/`concise`), reasoning-model no-thinking guard, 48k chunking, zero-port SSE streaming, 20-title batch translation, target-language skip, and Prism auto-yield. |
 | **L1** | **Theme & Aesthetics** (`themeStudio`) | OFF | 100% Offline | Zero-`:has()` full-surface optical theme & motion engine: **15 dark/light/stylized skins** with unified light/dark semantic tokens across all drawers/capsules, **8 one-click visual looks**, responsive non-truncated skin cards, automatic dark/light pairing (auto-locked when you pick a specific skin) with self-healing style/attribute re-sync, dark-mode dialog contrast fixes, right-side **Auxiliary Pane** (Subagents / Background Tasks / Files Changed / Terminals) surface styling, 7 accent overrides, 4 surface materials (Clean / Smoked Facets / Paper & Ink / Aurora Glass), 4 corner styles, 6 monospace stacks (incl. Sarasa SC) + ligatures, CJK tuning, `CSS.highlights` 5-step velvet stream fade, FastDOM smooth typing caret, 0fps semantic horizon glow (Browser-Hole safe), sanitized custom CSS, and `plugin://` extension iframe sync. |
 | **L1** | **Reading Navigation** (`readingNav`) | OFF | 100% Offline | Streaming-safe auto-folding for long code blocks (`>= 40` lines default, configurable `20/40/60/80`, covering chat, `artifact-view`, `auxiliary-pane` & `terminal-panel`) with `scrollTop` fold compensation, sticky line-count/expand/wrap/copy bar, `Alt+↑/↓` turn navigation, uncapped rail with smooth scroll-to-bottom (`⤓`), responsive `Alt+F` searchable outline (wraps cleanly down to `320px` panes with empty-state reset & focus restore), 1-click fold-all code/steps, and zero-`innerHTML` Mermaid zoom modal (`+` / `-` / `0` keyboard zoom, focus trap & SVG export; auto-yields to Prism outline nav). |
 | **L2** | **Auto-Compact Guard** (`compactGuard`) | **ON** | 100% Offline | Configurable compaction threshold (`off` or `50%–98%`, default `80%`), silent auto-compact with viewport scroll shield, Lexical two-step slash menu support, `/clear` clean-slate restart, and post-compact anchor recovery. |
@@ -67,12 +67,12 @@ Every module in **`agy-Sag`** is independently toggleable from the **Common** ta
 | **L2** | **Draft Guard** (`draftGuard`) | **ON** | 100% Offline | Debounced per-session auto-save for unsent composer prompts (7-day TTL, 16 KB cap) with one-line restore, composer image/file attachment count reminder (`re-attach manually`), plus a 30-item redacted sent prompt history recalled via `Ctrl+↑/↓` in empty composers. |
 | **L2** | **Prompt Queue** (`promptQueue`) | **ON** | 100% Offline | Queue 1–20 follow-up prompts (`<= 4,000` chars per item) while the Agent is streaming with direct handoff from `promptLibrary` (`+ Queue`), inline editing, 1-click jump-to-top priority (`⏫`), and **5 safety circuit-breakers** (streaming active, composer draft occupied, blocking approval card, `agy-NOV spec` write-lock active, or native `Send Now` queue active). |
 | **L2** | **Prompt Library** (`promptLibrary`) | OFF | 100% Offline · Read-Only NOV | Composer button, `Ctrl/Cmd+Alt+P` palette & empty-composer `//` trigger featuring slash shortcuts, 6 bilingual `{{var=default}}` templates, local snippets (CRUD + 128 KB import/export), read-only `agy-NOV` `ops` templates & 5 native playbooks (`/nov-spec`, `/nov-debug`, `/nov-review`, `/nov-handoff`, `/nov-workflow` when NOV is connected), selection quote/template pill, two-click overwrite confirmation when replacing drafts, session-switch rebind prompt, direct `+ Queue` enqueue, and a Prism-yielding standalone conversation/path context menu (with `/btw` side question, `/plan`, `/compact`, template fill & cross-platform POSIX/Windows `@path` insertion). Never overwrites drafts silently or auto-submits. |
-| **L2** | **Turn Bookmarks & Vault** (`outlineBookmarks`) | OFF | 100% Offline · Read-Only Search | Inline star button, per-turn `⤺` 3-way recovery menu (NOV rollback / `/compact` focus / up-to-turn handoff copy), floating `★ N` quick-jump drawer, and `Ctrl/Cmd+Shift+B` archive switching between `★ Bookmarks` and zero-port read-only `🔍 All Sessions` sanitized transcript search. |
+| **L2** | **Turn Bookmarks & Vault** (`outlineBookmarks`) | OFF | 100% Offline · Read-Only Search | Inline star button, per-turn `⤺` 3-way recovery menu (pre-fill `agy-NOV` rollback request / `/compact` focus / up-to-turn handoff copy), floating `★ N` quick-jump drawer, and `Ctrl/Cmd+Shift+B` archive switching between `★ Bookmarks` and zero-port read-only `🔍 All Sessions` sanitized transcript search. |
 | **L3** | **Stall & Burn Watchdog** (`sessionWatchdog`) | **ON** | 100% Offline | Rolling burn-rate estimator (`≈N turns` in HUD), single-turn spike indicator, and streaming stall detector (default 3 min) with `+5m` snooze. |
-| **L3** | **Sidebar Radar & Alerts** (`sessionRadar`) | OFF | 100% Offline | Sidebar `All / Running / Awaiting` filter bar with blurred-window OS notifications, opt-in zero-network WebAudio synthesized chimes, local browser `speechSynthesis` voice alerts, and `HH:MM-HH:MM` quiet hours. |
-| **L3** | **Safe Auto-Accept** (`safeAutoAccept`) | OFF | **Strict Opt-in** · Local | Policy-gated automatic clicking for low-risk inline approval cards (`readonly-safe`, `dev-flow`, `custom`) protected by a **non-bypassable hard deny blacklist** (`rm -rf`, `git push --force`, `git reset --hard`, `DROP TABLE`, `curl\|sh`, `sudo`, `.env`, `~/.ssh`, plus Windows PowerShell/CMD destructive commands), dry-run mode, pause toggle, and 50-entry audit log. |
-| **L3** | **Quota Pulse** (`quotaPulse`) | OFF | Local · Read-Only | Zero external outbound network requests: tracks local 5h/7d turn estimates and UI rate-limit / `Resets in ...` countdowns, plus read-only loopback queries to the local Antigravity Language Server when active (no external token pool or cloud sync). |
-| **CLI** | **Storage Doctor** (`storage-doctor`) | CLI | Read-Only Audit | Offline CLI (`agy-sag storage audit\|backup\|export\|search`) that inspects `~/.gemini/antigravity/` disk usage, orphan folders, SQLite `.db-wal` lock safety, runs read-only sanitized cross-session keyword search, and exports secret-redacted Markdown/JSON archives. |
+| **L3** | **Sidebar Radar & Alerts** (`sessionRadar`) | OFF | 100% Offline | Sidebar `All / Running / Awaiting` filter bar with blurred-window OS notifications, off-by-default zero-network WebAudio synthesized chimes, local browser `speechSynthesis` voice alerts, and `HH:MM-HH:MM` quiet hours. |
+| **L3** | **Safe Auto-Accept** (`safeAutoAccept`) | OFF | **Off by default** · Local | Policy-gated inline approval checker (`readonly-safe`, `dev-flow`, `custom`) protected by a **non-bypassable hard deny blacklist** (`rm -rf`, `git push --force`, `git reset --hard`, `DROP TABLE`, `curl\|sh`, `sudo`, `.env`, `~/.ssh`, plus Windows PowerShell/CMD destructive commands), dry-run trial mode, pause toggle, and 50-entry audit log. Live clicking stays disabled until a trusted host request verification callback is supplied. |
+| **L3** | **Quota Pulse** (`quotaPulse`) | OFF | Local · Read-Only | Zero external outbound network requests & zero cloud/OAuth credentials: tracks local 5h/7d turn estimates and UI rate-limit / `Resets in ...` countdowns, and optionally sends loopback (`127.0.0.1`) read-only quota queries to the local Antigravity Language Server using only the local process anti-CSRF header. |
+| **CLI** | **Storage Doctor** (`storage-doctor`) | CLI | Read-Only Audit & Raw Backup | Offline CLI (`agy-sag storage audit\|backup\|export\|search`) that inspects `~/.gemini/antigravity/` disk usage, orphan folders, and SQLite `.db-wal` lock status, runs read-only sanitized search/Markdown/JSON exports (`audit`/`search`/`export`), and creates isolated raw local backups of covered files via `storage backup` (copies root-level regular files plus `conversations/`, `annotations/`, and `brain/`; skips symlinks, plain `.lock` files, active locked SQLite WAL/SHM databases, other subdirectories, deep subtrees past traversal limits, unreadable/special entries, and files exceeding 512 MiB per-file or 2 GiB total caps — run with `--json` to inspect full `skipped` and `warnings` details; use `storage export` before sharing). |
 
 ### One-Click Scene Presets
 
@@ -81,7 +81,7 @@ Switch presets anytime in Settings or via CLI (`--preset=<name>`):
 - **`essential` (default)**: `hostI18n` + `compactGuard` + `precompactExport` + `draftGuard` + `promptQueue` + `sessionWatchdog`
 - **`i18n-only`**: Only `hostI18n` enabled for pure native multi-language UI translation
 - **`power`**: `essential` + `readingNav` + `promptLibrary` + `outlineBookmarks` + `themeStudio` + `quotaPulse`
-- **`full-auto`**: 13 modules enabled (`thoughtTranslate` stays opt-in; `safeAutoAccept` defaults policy to `readonly-safe`, switchable in Settings)
+- **`full-auto`**: 13 modules enabled (`thoughtTranslate` stays off until manually enabled; `safeAutoAccept` defaults to `readonly-safe` trial mode)
 
 ---
 
@@ -93,7 +93,7 @@ Antigravity 2.x bundles its web UI inside the notarized Go `language_server` bin
 - **Strict Content Isolation**: Physically skips `<code>`, `<pre>`, Monaco editors, `.xterm` terminals, Lexical inputs, user/assistant message bubbles, git branch pills, workspace names, and `/slash` command names (translating only the description beside commands).
 - **Zero Memory Leaks & Lossless Hot-Switch**: Stores original node text and whitelisted attributes (`placeholder`, `title`, `aria-label`) in `WeakMap` snapshots with a bounded 8,000-entry FIFO cache. Switching back to `en` or calling `destroy()` restores 100% of the DOM immediately.
 - **Coexistence Arbitration**: Detects Obsidian Prism's host translator (`html[data-ag-prism-host-i18n="active"]`) and yields cleanly by default, or lets you switch to `takeover` in Settings.
-- **Layered Extended Dictionaries (~5,500 entries/locale)**: Uses a 3-tier merge hierarchy (`Custom Imported Pack > Built-in 534 Core > Extended Pack`). Built-in extended packs (`packages/core/locales/ext/*.json`, derived from MIT [`yiheng8023/antigravity-chinese`](https://github.com/yiheng8023/antigravity-chinese) plus multi-language translations) load via three paths: single-locale CDP preload (`<= 1.6 MB` cap), on-demand zero-port `sag:ext_pack` Watch Bridge requests, and read-only Workbench `/ext/<locale>.json` routes. Validate anytime with `npm run i18n:validate`. See [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
+- **Layered Extended Dictionaries (~5,500 entries/locale)**: Uses a 3-tier merge hierarchy (`Custom Imported Pack > Built-in 542 Core > Extended Pack`). Built-in extended packs (`packages/core/locales/ext/*.json`, derived from MIT [`yiheng8023/antigravity-chinese`](https://github.com/yiheng8023/antigravity-chinese) plus multi-language translations) load via three paths: single-locale CDP preload (`<= 1.6 MB` cap), on-demand zero-port `sag:ext_pack` Watch Bridge requests, and read-only Workbench `/ext/<locale>.json` routes. Validate anytime with `npm run i18n:validate`. See [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
 
 ---
 
@@ -154,11 +154,11 @@ node cli/sag-cli.mjs doctor
 node cli/sag-cli.mjs i18n validate
 node cli/sag-cli.mjs i18n list
 
-# Audit local Antigravity storage, WAL lock status, backup, search or export redacted sessions
+# Audit local Antigravity storage, WAL lock status, redacted search/export, or raw local backup
 node cli/sag-cli.mjs storage audit
 node cli/sag-cli.mjs storage search --q="Auxiliary Pane" --limit=10
 node cli/sag-cli.mjs storage backup --out=/tmp/agy-backup --dry-run
-node cli/sag-cli.mjs storage export --session=<SESSION_ID> --format=md
+node cli/sag-cli.mjs storage export --session="<SESSION_ID>" --format=md
 
 # Control companion agy-NOV modules & presets directly from agy-Sag CLI (zero CDP added to NOV)
 node cli/sag-cli.mjs nov status
@@ -185,8 +185,8 @@ Antigravity 2.0 Host (Electron 44 + language_server localhost UI)
  │    └── workbench/{http,page,scenarios,checks}/ — Modular offline interactive sandbox (`workbench/server.mjs` facade, 5 scenarios & `320px`–`920px` pane presets)
  └── Renderer UMD Modules (packages/core/, 100% lossless destroy())
       ├── coexist.js             — Config schema, 4 presets, 14-module catalog, owner yield & hibernation
-      ├── host-i18n*.js          — 10-language WeakMap DOM translator + 534 core + layered ~4.5k/locale ext packs (locales/ext/)
-      ├── thought-translator.js  — Strict opt-in thought & sidebar title translator (bilingual / translated-only, Prism yield)
+      ├── host-i18n*.js          — 10-language WeakMap DOM translator + 542 core + layered ~4.5k/locale ext packs (locales/ext/)
+      ├── thought-translator.js  — Off-by-default thought & sidebar title translator (bilingual / translated-only, Prism yield)
       ├── compact-guard.js       — Auto-silent /compact, scroll shield, clean-slate /clear & recovery
       ├── draft-guard.js         — Per-session unsent draft vault
       ├── prompt-queue.js        — Streaming follow-up queue with 5 safety circuit-breakers (incl. NOV spec lock & Send Now)
@@ -202,7 +202,7 @@ Antigravity 2.0 Host (Electron 44 + language_server localhost UI)
 
 **Hard Safety Boundaries**:
 1. **Zero `app.asar` modification**: Preserves Google Developer ID signatures, macOS notarization, and automatic updates.
-2. **Zero external network requests & zero credential access**: `quotaPulse` is strictly read-only and never touches OAuth tokens or account rotation.
+2. **Zero external network requests & zero account credentials**: `quotaPulse` never reads Google/OpenAI OAuth tokens, cookies, API keys, or rotates accounts; local quota queries connect directly to `127.0.0.1` via Node core HTTP/HTTPS bypassing environment proxies and sending only the local process anti-CSRF header.
 3. **Non-bypassable `safeAutoAccept` blacklist**: Destructive shell/Git/SQL/secret patterns are rejected even when `policy: "custom"` allows `.*`.
 4. **Zero `:has()`, zero `innerHTML`, zero residue**: Full CSS stays free of `:has()` and `.ag-cs-` collisions; every module renders safely via `textContent` and tears down cleanly via `destroy()` / `remove`.
 5. **Peaceful coexistence**: Detects and honors `agy-NOV` (zero functional overlap) and Obsidian Prism (shared settings panel, context-card embed, right-click menu yield & translator/theme yield policy).
@@ -212,8 +212,8 @@ Antigravity 2.0 Host (Electron 44 + language_server localhost UI)
 ## Development & Verification
 
 ```bash
-npm test                 # Run full native node:test suite (322 tests across 51 test files, zero external deps)
-npm run gate:release     # Verify 4-point version alignment, CLI workbench isolation, CSS/eval/bundle budgets & staged install
+npm test                 # Run isolated native node:test suite (347 tests across 54 test files; 346 run + 1 external-checkout skip in sandbox)
+npm run gate:release     # Verify version alignment, CLI workbench isolation, minifier parity, CSS/eval/bundle budgets, docs sync & staged install
 npm run i18n:validate    # Validate all 10 built-in + 9 extended UI translation packs (0 errors)
 npm run workbench:smoke  # Run automated HTTP smoke check against the offline workbench (30 markers)
 npm run doctor           # Read-only local environment diagnostics
@@ -231,7 +231,7 @@ Open-source ecosystems move forward by standing on the shoulders of generous bui
 
 Full upstream copyright headers and license texts are preserved verbatim in [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md):
 
-- **[`yiheng8023/antigravity-chinese`](https://github.com/yiheng8023/antigravity-chinese)** (`v3.3.65`, `MIT License`) — `packages/core/locales/ext/zh-CN.json` adapts its Simplified Chinese UI dictionary and dynamic pattern templates (converted to `{N}` capture syntax and deduplicated against `agy-Sag`'s 534-entry core pack), and the remaining 8 extended language packs were independently translated from the deduplicated English source table. In `agy-Sag`, UI localization runs through a Zero-ASAR DOM engine with `WeakMap` lossless restore.
+- **[`yiheng8023/antigravity-chinese`](https://github.com/yiheng8023/antigravity-chinese)** (`v3.3.65`, `MIT License`) — `packages/core/locales/ext/zh-CN.json` adapts its Simplified Chinese UI dictionary and dynamic pattern templates (converted to `{N}` capture syntax and deduplicated against `agy-Sag`'s 542-entry core pack), and the remaining 8 extended language packs were independently translated from the deduplicated English source table. In `agy-Sag`, UI localization runs through a Zero-ASAR DOM engine with `WeakMap` lossless restore.
 
 ### 2. Design Inspiration & Ecosystem References
 

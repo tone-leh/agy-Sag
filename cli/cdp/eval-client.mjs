@@ -100,12 +100,23 @@ export function evalViaCdp(wsUrl, expression, timeoutMs = 4000, WebSocketImpl = 
 }
 
 export async function runCdpAttachCli(argv = process.argv.slice(2), deps = {}) {
-  const opts = parseCliArgs(argv);
-  const discoverFn = deps.discoverPort || ((p) => discoverCdpPort(p));
+  const opts = parseCliArgs(argv, { fixedAction: deps.fixedAction || null });
+  const discoverFn = deps.discoverPort || ((p) => discoverCdpPort(p, deps.platform, deps.homeDir, deps.env));
   const listFn = deps.listTargets || ((port) => httpGetJson(`http://127.0.0.1:${port}/json/list`));
   const evalFn = deps.evalTarget || ((wsUrl, expr) => evalViaCdp(wsUrl, expr));
   const logOut = deps.log || ((s) => console.log(s));
   const logErr = deps.error || ((s) => console.error(s));
+
+  if (opts.help) {
+    const usage = [
+      'Usage:',
+      '  agy-sag attach [--port=<port>] [--preset=<name>] [--lang=<locale>] [--threshold=<50..98|off>] [--mode=<mode>] [--dry-run] [--json]',
+      '  agy-sag status [--port=<port>] [--json]',
+      '  agy-sag remove [--port=<port>] [--dry-run] [--json]',
+    ].join('\n');
+    logOut(usage);
+    return { ok: true, help: true, data: usage };
+  }
 
   const port = discoverFn(opts.port);
   if (!port) {
@@ -120,7 +131,14 @@ export async function runCdpAttachCli(argv = process.argv.slice(2), deps = {}) {
   const isMockedCall = Boolean(deps.discoverPort || deps.listTargets || deps.evalTarget);
   const shouldLoadLocal =
     deps.loadLocalConfig === true || (deps.loadLocalConfig !== false && !isMockedCall);
-  const localCfg = shouldLoadLocal ? readLocalSagConfig({ explicitPath: deps.localConfigPath || null }) : null;
+  const localCfg = shouldLoadLocal
+    ? readLocalSagConfig({
+        explicitPath: deps.localConfigPath || null,
+        platform: deps.platform,
+        homeDir: deps.homeDir,
+        env: deps.env,
+      })
+    : null;
   const rawCliPatch = buildConfigPatchFromOpts(opts, localCfg);
   const cfgPatch = mergeMigratedConfigPatch(rawCliPatch, localCfg);
 

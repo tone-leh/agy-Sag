@@ -401,18 +401,21 @@ test('v1.7.2 fix 3: readingNav invalidates preLineCache when equal-length text c
 test('v1.7.2 fix 4 & 5: workbench script caches do not evict each other, skip file re-reads on hit, and sag:nov_feed reflects installed state', async (t) => {
   resetWorkbenchScriptCaches();
   const readSpy = t.mock.method(fs, 'readFileSync');
+  const openSpy = t.mock.method(fs, 'openSync');
+  const totalReads = () => readSpy.mock.callCount() + openSpy.mock.callCount();
 
   const core1 = getWorkbenchCoreScript();
-  const readsAfterCore1 = readSpy.mock.callCount();
+  const readsAfterCore1 = totalReads();
   assert.ok(readsAfterCore1 > 0);
   assert.ok(core1.length > 10000);
 
   const bundle1 = getBundleInjectScript();
-  const readsAfterBundle1 = readSpy.mock.callCount();
+  const readsAfterBundle1 = totalReads();
   assert.ok(readsAfterBundle1 > readsAfterCore1);
   assert.ok(bundle1.length > 50000);
 
   readSpy.mock.resetCalls();
+  openSpy.mock.resetCalls();
   // Alternating cache hits must neither evict nor re-read source files
   const core2 = getWorkbenchCoreScript();
   const bundle2 = getBundleInjectScript();
@@ -420,9 +423,10 @@ test('v1.7.2 fix 4 & 5: workbench script caches do not evict each other, skip fi
   assert.equal(core2, core1);
   assert.equal(core3, core1);
   assert.equal(bundle2, bundle1);
-  assert.equal(readSpy.mock.callCount(), 0, 'Warm core & bundle script caches must invoke 0 readFileSync calls');
+  assert.equal(totalReads(), 0, 'Warm core & bundle script caches must invoke 0 file read/open calls');
 
   readSpy.mock.restore();
+  openSpy.mock.restore();
 
   // Also verify workbench HTML exposes 4 combo scenario hooks and fixes compactGuardChk / sag:nov_feed
   const srv = await startWorkbenchServer(0);
