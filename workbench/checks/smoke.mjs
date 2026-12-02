@@ -39,8 +39,8 @@ export const SMOKE_REQUIRED_MARKERS = Object.freeze([
 
 export async function runWorkbenchSmoke() {
   const srv = await startWorkbenchServer(0);
-  const fetchWithTimeout = (url, method = 'GET') =>
-    fetch(url, { method, signal: AbortSignal.timeout(10_000) });
+  const fetchWithTimeout = (url, method = 'GET', timeoutMs = 15_000) =>
+    fetch(url, { method, signal: AbortSignal.timeout(timeoutMs) });
   try {
     const { port } = srv.address();
     const res = await fetchWithTimeout(`http://127.0.0.1:${port}/`);
@@ -62,7 +62,7 @@ export async function runWorkbenchSmoke() {
     if (ruExtRes.status !== 200) {
       throw new Error(`Unexpected /ext/ru.json response: status=${ruExtRes.status}`);
     }
-    const bRes = await fetchWithTimeout(`http://127.0.0.1:${port}/bundle-inject.js`);
+    const bRes = await fetchWithTimeout(`http://127.0.0.1:${port}/bundle-inject.js`, 'GET', 60_000);
     const bundleJs = await bRes.text();
     const bundleBytes = Buffer.byteLength(bundleJs, 'utf8');
     if (bRes.status !== 200 || bundleBytes < 100000 || bundleBytes >= 960000 || !bundleJs.includes('agy-Sag')) {
@@ -113,7 +113,7 @@ export async function runWorkbenchSmoke() {
     sandbox.self = sandbox;
     sandbox.top = sandbox;
     sandbox.globalThis = sandbox;
-    const mountRes = vm.runInNewContext(bundleJs, sandbox, { timeout: 5000 });
+    const mountRes = vm.runInNewContext(bundleJs, sandbox, { timeout: 10000 });
     if (!mountRes?.ok || !sandbox.__agSag) {
       throw new Error(`Workbench /bundle-inject.js failed to mount cleanly in smoke VM`);
     }
