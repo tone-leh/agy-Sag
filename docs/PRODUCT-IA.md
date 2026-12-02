@@ -12,29 +12,30 @@ L0 基础设施（常驻内核，不计入可选模块开关）
  ├── 统一状态胶囊 HUD（分段式实时指标 + 快捷动作浮卡）
  └── 共存仲裁（coexist.js：配置迁移清洗、Prism 礼让切换、失焦低功耗休眠）
 
-L1 界面
+L1 界面（Tab: 外观与语言 | ui）
  ├── hostI18n        — 10 语种弱引用 DOM 原生界面翻译（默认 ON）
- ├── themeStudio     — 零 :has() 15 套深浅与风格光学皮肤、8 套一键外观方案、材质圆角、代码字体、流式淡入与丝滑光标（默认 OFF）
- └── readingNav      — 长代码自动折叠、吸顶复制、Alt+↑/↓ 迷你导航与一键顺滑滚底（默认 OFF，power/full-auto 开启）
+ └── themeStudio     — 零 :has() 15 套深浅与风格光学皮肤、8 套一键外观方案、材质圆角、代码字体、流式淡入与丝滑光标（默认 OFF）
 
 L2 对话控制（Tab: 对话 | conversation）
  ├── compactGuard    — 自动静默 /compact、视口滚动盾与 /clear 轻重开（默认 ON，含 precompactExport 子开关）
  ├── draftGuard      — 按会话未发送草稿保险箱（默认 ON）
- ├── promptQueue     — 流式运行中提示词排队与三重安全熔断（默认 ON）
+ ├── promptQueue     — 流式运行中提示词排队与五重安全熔断（默认 ON）
  ├── promptLibrary   — 斜杠速填、变量片段库与只读 NOV 模板面板（默认 OFF，power/full-auto 开启）
- └── outlineBookmarks— 单轮星标书签与跨会话档案库 Ctrl/Cmd+Shift+B（默认 OFF）
+ ├── readingNav      — 长代码自动折叠、吸顶复制、ResizeObserver 响应式右导轨、Alt+F 搜索大纲与顺滑滚底（默认 OFF，power/full-auto 开启）
+ ├── outlineBookmarks— 单轮星标书签与跨会话档案库 Ctrl/Cmd+Shift+B（默认 OFF）
+ └── thoughtTranslate— 思考块与侧栏标题实时翻译（默认 OFF，5 类引擎独立侧载代理）
 
-L3 提醒与自动确认
+L3 提醒与自动确认（Tab: 提醒与自动确认 | guard）
  ├── sessionWatchdog — 燃尽率剩余轮数预测与流式卡死监测（默认 ON）
  ├── sessionRadar    — 侧栏运行/待确认聚光、失焦桌面与音频/本地语音提醒（默认 OFF）
- ├── safeAutoAccept  — 受铁壁黑名单保护的前端规则自动审批（默认 OFF；缺宿主校验通道时锁定为试运行记录，实机保持人工确认）
+ ├── safeAutoAccept  — 受铁壁黑名单保护的前端规则自动审批（默认 OFF；缺宿主校验通道或 mountSag 公开入口下锁定为试运行记录，实机保持人工确认）
  └── quotaPulse      — 零外网请求、零云端/OAuth/API 凭证 5h/7d 估算台账与倒计时，以及仅随附本地防跨站头的本机 127.0.0.1 回环只读余量摘要查询（默认 OFF）
 
-L4 配套插件（更多 → 配套插件）
+L4 配套插件（更多 → 配套插件，内部由 tab-nov.js 渲染）
  └── agy-NOV 零端口桥 — 13 模块 / 5 预设即时热控 + 只读数据流呈现（guard/radar/mem/spec）
 ```
 
-> **向后兼容与反膨胀约束**：`config.modules` 稳定维持 13 个模块键名（v1.2 阶段 8–12 与 v1.3 阶段 13 坚持 **0 新增顶级模块开关**，全部新能力自然内聚于既有模块与 `高级` 页，避免开关泛滥）。
+> **向后兼容与反膨胀约束**：`config.modules` 稳定维持 14 个模块开关（13 组常规独立开关 + `precompactExport` 嵌套子开关），后续演进坚持以能力内聚于既有模块与 `高级` / `更多` 页为主，避免开关泛滥。
 
 ---
 

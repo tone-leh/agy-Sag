@@ -1,6 +1,8 @@
-# agy-Sag 下一阶段演进路线图（Roadmap）
+# agy-Sag 演进路线图与历史规划（Roadmap Archive）
 
-> 本路线图基于对 **Obsidian Prism（`v1.0.8-beta.3`）**、兄弟项目 **`agy-NOV（v0.5.0）`**、一线 Agent 生态（Claude Code 插件生态、Cline / Roo Code / Kilo Code、DeepSeek Harness 等）及本项目当前设置信息架构的全面对标调研制定。
+> **当前状态说明（`v1.10.0` 基线）**：本路线图中的阶段 0–17 规划条目已于 `v1.4.0` 至 `v1.10.0` 期间全部落地并完成模块化拆分、隔离沙箱测试与三平台 CI 加固（当前 `thoughtTranslate` 已按默认关闭、零渲染外联及凭据隔离红线交付）。现行功能分层与技术现状请以 [docs/PRODUCT-IA.md](./PRODUCT-IA.md)、[docs/ARCHITECTURE.md](./ARCHITECTURE.md)、[docs/HANDOFF.md](./HANDOFF.md) 及 [CHANGELOG.md](../CHANGELOG.md) 为准。
+
+> 以下保留早期对比基准（基于 **Obsidian Prism（`v1.0.8-beta.3`）**、**`agy-NOV（v0.5.0）`** 与一线 Agent 生态）及各阶段推进记录：
 
 ---
 

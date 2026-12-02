@@ -1,6 +1,21 @@
-# agy-Sag Project Handoff Baseline (v1.7.1)
+# agy-Sag Project Handoff Baseline (v1.10.0)
 
-> This handoff document summarizes the verified architecture, module boundaries, dual-star synergy contract, and next priorities for dedicated `agy-Sag` agents.
+> This handoff document summarizes the verified architecture, module boundaries, dual-star synergy contract, and current verification baseline for `agy-Sag`.
+
+## 0. Current Baseline Summary (Verified `v1.10.0`, 2026-12-02)
+
+- **Modules & UI Structure**: 14 toggleable renderer modules (`MODULE_CATALOG` in `packages/core/coexist.js`: `hostI18n`, `themeStudio`, `compactGuard`, `precompactExport`, `draftGuard`, `promptQueue`, `promptLibrary`, `readingNav`, `outlineBookmarks`, `thoughtTranslate`, `sessionWatchdog`, `sessionRadar`, `safeAutoAccept`, `quotaPulse`), 4 presets (`essential`, `i18n-only`, `power`, `full-auto`), 5 user-facing Settings sections (**Common**, **Appearance and language**, **Chat**, **Alerts and approvals**, **More** wrapping internal `settings/tab-*.js`), unified composer HUD capsule (`status-pill.js`), and offline `storage-doctor` CLI.
+- **Post-v1.7.1 Modularization & Hardening (`v1.8.0` – `v1.10.0`)**:
+  - Split CLI internals into modular ESM domain subpackages under `cli/{bundle,cdp,installer,launch,nov,storage,translation,watch}/` + `cli/shared/` while retaining top-level `cli/*.mjs` facades; modularized offline workbench under `workbench/{http,page,scenarios,checks}/`.
+  - Added synchronous zero-`eval` RFC-1951 `_sagInf` inflater + conservative AST/scope local minifier (`cli/bundle/minify-locals.mjs`), reducing `ruDefer` well below the `960,000 B` hard ceiling (`938,064 B`, margin `21,936 B`).
+  - Added zero-dependency isolated test sandbox (`scripts/test-runner.mjs`) isolating `HOME`/`XDG_*`/`APPDATA` per run across **54 test files (347 tests)**, plus multi-stage adversarial UX/security/UI audits (`v1.10.0` verified with Codex `gpt-6.2-sol` read-only loop `VERDICT: PASS` and 3-OS GitHub Actions CI green on Ubuntu / macOS / Windows).
+  - Hardened `safeAutoAccept` (`mountSag` forces `requireVerifiedRequest: true`, converging unverified mode to `effectiveDryRun` across controller/HUD/Settings/import), direct loopback `postLoopbackJsonTextBounded` (`localhost` TLS SNI/SAN preserved bypassing env proxy agents), strict RFC3339 date overflow + numeric checks in `quota-summary.mjs`, `createStorageBackup` `partial` / non-zero exit on `EACCES` unreadable paths + accurate `--dry-run` counts, and `readingNav` pane-level `ResizeObserver` with zero-size multi-pane migration and open outline recovery without focus events.
+- **Current Verification Baseline (`v1.10.0`)**:
+  - `npm test`: `347` tests across `54` test files (`346 pass, 1 skipped` external Prism checkout check in sandbox).
+  - `npm run gate:release` (`EXPECTED_TAG=v1.10.0`): PASS (`ruDefer=938,064 B < 960,000 B`, `53` isolated CLI files, `109` npm files, `108` staged files).
+  - `npm run i18n:validate`: PASS (`10` built-in packs + `9` extended packs, `0` errors).
+  - `npm run workbench:smoke`: PASS (`HTTP 200`, `30` markers, bundle VM mount & destroy clean).
+  - Real desktop Antigravity / Obsidian Prism live-host attachment and Windows/Linux native launcher relaunch remain unverified in this isolated workspace per local environment isolation rules.
 
 ## 1. Repository Identity & Scope Guardrails
 
@@ -118,19 +133,12 @@
 - **Custom Language Pack Import/Export & Hardening**: Added `sanitizeImportedPack()` in `host-i18n-packs.js` (256 KB JSON cap, 2000 exact entries, 500-char key/value/replace caps, 50 patterns, 200-char source cap, prototype-key guard, backreference `\1`..`\9` / `\k<name>` rejection, linear-time nested quantifier / alternation-backtracking rejection), local persistence (`agSag.hostI18n.customPacks.v1` with `options.customHostI18nPacks` precedence), and Settings UI controls (`Import JSON`, collapsible editor + `Apply`, `Export Custom Pack`, opt-in `Collect Missing` + `Export Missing Template`, `Clear Custom Packs`).
   - *Known Conservative Trade-off*: The linear-time regex validator treats any group containing `|`, `?`, `+`, `*`, or `{m,n}` followed by an outer `+`/`*`/`{` (including some benign `(?:...)+` alternations) as unsafe backtracking risk and rejects it intentionally rather than risking main-thread ReDoS.
 
-## 3. Verification Baseline
+## 3. Historical Verification Snapshots (Through v1.5.0)
 
-Run inside repository root:
-```bash
-npm test                                  # 262/262 tests passing (node --test)
-npm run i18n:validate                     # 10 built-in (534 core) + 9 extended packs, 0 errors
-npm run workbench:smoke                   # HTTP 200, 22 markers verified
-npm run doctor                            # Marketplace manifest + environment diagnostics
-node cli/sag-cli.mjs launch --dry-run --json  # Read-only launch plan + Prism yield check
-```
+Prior `v1.5.0` snapshot (`262/262` tests, `534` core entries) has been superseded by Section 0 above (`v1.10.0`, `347` isolated tests across `54` test files, `542` core entries per target locale).
 
-## 4. Recommended Next Priorities for the Dedicated `agy-Sag` Agent
+## 4. Recommended Next Priorities (Deferred to User Live Environment)
 
-1. **Real Windows/Linux Host Verification for Launcher & Keepalive** *(requires user environment)*: Verify `launch` and `keepalive` on native Windows (`powershell.exe` / `wmic` / `taskkill`) and Linux desktops alongside live Antigravity restarts (verified only via mocked tests and macOS `--dry-run` so far).
-2. **Human Spot-Check & Terminology Polish of Extended Packs**: Audit and refine the generated 8-locale extended dictionaries (`packages/core/locales/ext/*.json`) against live Antigravity 2.35+ UI contexts.
-3. **Collect Real Antigravity 2.35+ UI Strings** *(requires user authorization to attach to live Antigravity)*: Run `npm run doctor`, attach with `hostI18nCollectMissing: true` or export missing templates via the Settings UI to capture any new phrases beyond v3.3.65.
+1. **Real Windows/Linux Host Verification for Launcher & Keepalive** *(requires native desktop environment)*: Verify `launch` and `keepalive` on native Windows and Linux desktops alongside live Antigravity restarts.
+2. **Human Spot-Check & Terminology Polish of Extended Packs**: Audit and refine the generated 8-locale extended dictionaries (`packages/core/locales/ext/*.json`) against live Antigravity 2.36+ UI contexts.
+3. **Collect Real Antigravity 2.36+ UI Strings** *(requires explicit user authorization to attach to live Antigravity)*: Run `npm run doctor`, attach with `hostI18nCollectMissing: true` or export missing templates via the Settings UI to capture any new upstream phrases.
