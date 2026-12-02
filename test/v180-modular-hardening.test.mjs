@@ -1481,18 +1481,19 @@ test('v1.8.0 P1-2: WatchDaemon passes explicitDataDir telemetry, tracks path shi
     tightOpenaiSvc.close();
 
     // Multi-step OpenAI HTTP 400 -> SSE -> bare shares original budget across all 3 requests
+    // Keep 80ms step-1 delay + 200ms shared budget (< 260ms vs >= 280ms if fallback resets budget) so Windows 15.6ms timer jitter never flakes
     let budgetCalls = 0;
     const budgetSvc = new translatorImpl.TranslatorService({
       homeDir: tmp,
       env: {},
       cachePath: false,
-      timeoutMs: 60,
+      timeoutMs: 200,
       maxConcurrent: 3,
       fetchFn: async () => {
         budgetCalls += 1;
         const n = budgetCalls % 3;
         if (n === 1) {
-          await new Promise((r) => setTimeout(r, 15));
+          await new Promise((r) => setTimeout(r, 80));
           return { ok: false, status: 400, headers: { get: () => null }, text: async () => 'unsupported param' };
         }
         if (n === 2) {
@@ -1512,7 +1513,7 @@ test('v1.8.0 P1-2: WatchDaemon passes explicitDataDir telemetry, tracks path shi
     const budgetElapsed = Date.now() - tBudget0;
     assert.equal(budgetResList.every((r) => !r.ok), true);
     assert.equal(budgetSvc.inFlight, 0);
-    assert.ok(budgetElapsed < 95, `Shared HTTP 400 fallback budget took ${budgetElapsed}ms (must honor original 60ms deadline)`);
+    assert.ok(budgetElapsed < 260, `Shared HTTP 400 fallback budget took ${budgetElapsed}ms (must honor original 200ms deadline)`);
     budgetSvc.close();
 
     // Round-9/10/11: Bridge E2E HTTP 500 returning serialized `token:\t SYN`, `token\t: SYN`, `"token\t": "SYN"`, and `"token\v": "SYN"`
